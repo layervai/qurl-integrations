@@ -2182,7 +2182,7 @@ qurl publish https://example.com/app --name "Team app" \
 qurl rules create "Team access" --mode email_domain \
   --email-domain example.com --require-passkey
 qurl access configure <CRID> --mode email_domain \
-  --email-domain example.com --require-passkey=false
+  --email-domain example.com --version 3 --require-passkey=false
 ```
 
 The last command makes passkey setup optional again; pass the current policy
