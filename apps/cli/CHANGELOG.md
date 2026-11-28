@@ -1,5 +1,18 @@
 # Changelog
 
+## [4.8.0](https://github.com/layervai/qurl-integrations/compare/v4.7.1...v4.8.0) (2026-11-28)
+
+
+### Features
+
+* **cli:** let publishers require passkeys for email access ([#2117](https://github.com/layervai/qurl-integrations/issues/2117)) ([afce8c1](https://github.com/layervai/qurl-integrations/commit/afce8c10cc37715d9e51ad5f9506f85ef1e94c53))
+
+
+### Bug Fixes
+
+* **cli:** avoid identity preflights for supervised requests ([#2112](https://github.com/layervai/qurl-integrations/issues/2112)) ([b5ff82e](https://github.com/layervai/qurl-integrations/commit/b5ff82ebbe849aaadda6c4f8f410fbb410ead926))
+* **cli:** show linked account email in whoami ([#2115](https://github.com/layervai/qurl-integrations/issues/2115)) ([cd4140c](https://github.com/layervai/qurl-integrations/commit/cd4140c2af4625d9d7017d23363b43f572cb8a11))
+
 ## [4.7.1](https://github.com/layervai/qurl-integrations/compare/v4.7.0...v4.7.1) (2026-11-26)
 
 
