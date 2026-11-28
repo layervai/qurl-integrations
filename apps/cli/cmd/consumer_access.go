@@ -67,9 +67,6 @@ Changing the policy can end access granted under the previous version.`,
 			if err := validateConsumerActionFlags(cmd, input.action, allowed); err != nil {
 				return err
 			}
-			if cmd.Flags().Changed(requirePasskeyFlag) && !accessrules.EmailAccess(input.mode) {
-				return exitcode.UsageError(errors.New("--require-passkey needs an email access mode"))
-			}
 			if cmd.Flags().Changed(creditPriceFlag) {
 				return opts.configureCreditPrice(cmd, args, creditPrice, version, yes)
 			}
@@ -178,6 +175,9 @@ func validateConsumerActionFlags(cmd *cobra.Command, action string, allowed map[
 }
 
 func (o *globalOpts) prepareConsumerAccess(cmd *cobra.Command, input *consumerAccessInput, ruleSelector, ruleFile string) error {
+	if cmd.Flags().Changed(requirePasskeyFlag) && !accessrules.EmailAccess(input.mode) {
+		return exitcode.UsageError(errors.New("--require-passkey needs an email access mode"))
+	}
 	if err := validateConsumerDecision(input); err != nil {
 		return err
 	}
