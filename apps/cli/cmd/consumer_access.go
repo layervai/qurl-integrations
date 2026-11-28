@@ -92,6 +92,15 @@ Changing the policy can end access granted under the previous version.`,
 			if err != nil {
 				return err
 			}
+			if input.action == consumerConfigure && input.version > 0 && input.policy == nil && accessrules.EmailAccess(input.mode) && !cmd.Flags().Changed(requirePasskeyFlag) {
+				current, err := client.Resource(cmd.Context(), assessment.Input)
+				if err != nil {
+					return err
+				}
+				if current.ConsumerAccess != nil {
+					input.requirePasskey = current.ConsumerAccess.RequirePasskey
+				}
+			}
 			if err := completeRulePayment(cmd.Context(), client, input.policy); err != nil {
 				return err
 			}
