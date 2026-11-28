@@ -92,14 +92,8 @@ Changing the policy can end access granted under the previous version.`,
 			if err != nil {
 				return err
 			}
-			if input.action == consumerConfigure && input.version > 0 && input.policy == nil && accessrules.EmailAccess(input.mode) && !cmd.Flags().Changed(requirePasskeyFlag) {
-				current, err := client.Resource(cmd.Context(), assessment.Input)
-				if err != nil {
-					return err
-				}
-				if current.ConsumerAccess != nil {
-					input.requirePasskey = current.ConsumerAccess.RequirePasskey
-				}
+			if err := preserveConsumerPasskeyRequirement(cmd.Context(), client, assessment.Input, &input, cmd.Flags().Changed(requirePasskeyFlag)); err != nil {
+				return err
 			}
 			if err := completeRulePayment(cmd.Context(), client, input.policy); err != nil {
 				return err
@@ -261,6 +255,20 @@ func validateConsumerApproval(input *consumerAccessInput) error {
 		if lead := time.Until(*input.expiresAt); lead <= 0 || lead > 365*24*time.Hour {
 			return exitcode.UsageError(errors.New("--expires-at must be in the future and within 365 days"))
 		}
+	}
+	return nil
+}
+
+func preserveConsumerPasskeyRequirement(ctx context.Context, client qurlapi.Client, crid string, input *consumerAccessInput, explicit bool) error {
+	if explicit || input.action != consumerConfigure || input.version == 0 || input.policy != nil || !accessrules.EmailAccess(input.mode) {
+		return nil
+	}
+	current, err := client.Resource(ctx, crid)
+	if err != nil {
+		return err
+	}
+	if current.ConsumerAccess != nil {
+		input.requirePasskey = current.ConsumerAccess.RequirePasskey
 	}
 	return nil
 }
