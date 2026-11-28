@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,7 @@ func publishCmd(opts *globalOpts) *cobra.Command {
 		ruleSelector         string
 		ruleFile             string
 		consumerMode         string
+		requirePasskey       bool
 		emailDomain          string
 		stripeAccount        string
 		stripePrice          string
@@ -176,7 +178,7 @@ owns the share and turns it off when it exits.`,
 				Public: public, AllowedDeviceKeys: allowedDeviceKeys, AllowRequests: allowRequests, CreditPrice: creditPrice,
 				KeepExistingPublic: len(named) == 0, NamedAccessFlags: named,
 			}
-			if err := setPublishConsumerPolicy(&access, consumerMode, contractID, emailDomain); err != nil {
+			if err := setPublishConsumerPolicy(&access, consumerMode, contractID, emailDomain, requirePasskey); err != nil {
 				return err
 			}
 			if err := opts.applyPublishRule(cmd, &access, ruleSelector, ruleFile); err != nil {
@@ -221,6 +223,7 @@ owns the share and turns it off when it exits.`,
 	cmd.Flags().StringVar(&stripeAccount, stripeAccountFlag, "", "connected publisher Stripe account")
 	cmd.Flags().StringVar(&stripePrice, stripePriceFlag, "", "Stripe price for paid contract access; LayerV collects 3%")
 	cmd.Flags().Int64Var(&paymentAccessSeconds, paymentAccessSecondsFlag, 0, "one-time access duration; zero lasts for the resource lifetime; subscriptions require zero")
+	cmd.Flags().BoolVar(&requirePasskey, requirePasskeyFlag, false, "email access: require a passkey after email verification")
 	cmd.Flags().StringVar(&emailDomain, consumerEmailDomainFlag, "", "exact lowercase email domain for email_domain access")
 	cmd.Flags().Int64Var(&creditPrice, creditPriceFlag, 0, "price in credits for one hour of access to a private URL (1–10)")
 	cmd.Flags().StringVar(&consumerMode, "access", "", "private access mode: keys, invite_only, email_capture, email_domain, review or contract")
@@ -276,7 +279,7 @@ func (o *globalOpts) runRemotePublish(ctx context.Context, target string, access
 // resource.
 func publishAccessFlags(cmd *cobra.Command) []string {
 	var named []string
-	for _, name := range []string{"public", "private", "allow-device-key", "allow-requests", accessFlag, consumerEmailDomainFlag, consumerContract, ruleFlag, ruleFileFlag, stripeAccountFlag, stripePriceFlag, paymentAccessSecondsFlag, creditPriceFlag} {
+	for _, name := range []string{"public", "private", "allow-device-key", "allow-requests", accessFlag, requirePasskeyFlag, consumerEmailDomainFlag, consumerContract, ruleFlag, ruleFileFlag, stripeAccountFlag, stripePriceFlag, paymentAccessSecondsFlag, creditPriceFlag} {
 		flag := cmd.Flags().Lookup(name)
 		if flag == nil || !flag.Changed {
 			continue
@@ -977,9 +980,12 @@ func validateDeviceKeys(flag string, keys []string) error {
 	return nil
 }
 
-func setPublishConsumerPolicy(access *qurlapi.PublishOptions, mode, contract, emailDomain string) error {
+func setPublishConsumerPolicy(access *qurlapi.PublishOptions, mode, contract, emailDomain string, requirePasskey bool) error {
 	if access.CreditPrice != 0 {
 		mode, contract = consumerContract, qurlapi.CreditContractID
+	}
+	if (requirePasskey || slices.Contains(access.NamedAccessFlags, "--"+requirePasskeyFlag+"=false")) && !accessrules.EmailAccess(mode) {
+		return exitcode.UsageError(errors.New("--require-passkey needs --access with an email access mode"))
 	}
 	if mode == "" {
 		if contract != "" || emailDomain != "" {
@@ -993,7 +999,7 @@ func setPublishConsumerPolicy(access *qurlapi.PublishOptions, mode, contract, em
 	if qurlapi.ValidateConsumerPolicyFields(mode, contract, emailDomain) != nil {
 		return exitcode.UsageError(errors.New("--access must be keys, invite_only, email_capture, email_domain, review or contract; --email-domain requires email_domain mode and an exact lowercase DNS domain; --contract is required only for contract mode and must have at most 128 characters"))
 	}
-	access.ConsumerAccess = &qurl.ConsumerAccessPolicy{Mode: mode, Version: 1, ContractID: contract, EmailDomain: emailDomain}
+	access.ConsumerAccess = &qurl.ConsumerAccessPolicy{RequirePasskey: requirePasskey, Mode: mode, Version: 1, ContractID: contract, EmailDomain: emailDomain}
 	return nil
 }
 
