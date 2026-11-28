@@ -2168,6 +2168,32 @@ qurl share <CRID> -o json | jq '{link: .qurl, publisher: .publisher}'
 Account setup and recovery return `owner_id` and `status` (`linked` or
 `recovered`) with `-o json`. With `--quiet`, they print only the owner ID.
 
+### Optional passkeys for email access
+
+For `email_capture`, `email_domain`, `invite_only` and `review`, recipients verify
+their email first. They can continue without a passkey or choose to save one.
+Domain, invitation and review checks still apply.
+
+Use `--require-passkey` when the application needs it:
+
+```bash
+qurl publish https://example.com/app --name "Team app" \
+  --access email_domain --email-domain example.com --require-passkey
+qurl rules create "Team access" --mode email_domain \
+  --email-domain example.com --require-passkey
+qurl access configure <CRID> --mode email_domain \
+  --email-domain example.com --version 3 --require-passkey=false
+```
+
+The last command makes passkey setup optional again; pass the current policy
+version with `--version`. When editing an existing email policy without a saved
+rule, omitting this flag keeps its current passkey requirement. A saved rule
+replaces the policy with that rule. Changing the policy ends existing grants,
+including passkey grants; recipients must enroll again.
+Inspect with `qurl inspect <CRID> -o json` to check `consumer_access.require_passkey`.
+An omitted or false value permits email-only access. The server enforces true,
+including for older clients. This needs a service that supports the field.
+
 ### Private CRIDs
 
 A resource is private unless you publish it with `--public`
