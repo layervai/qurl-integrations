@@ -1147,14 +1147,18 @@ func (o *globalOpts) openNativeExternalRegisteredClient(
 		return nil, nil, err
 	}
 	deviceIdentity, err := client.Me(ctx)
-	client, deviceIdentity, err = repairExplicitDeviceAuthorization(ctx, nativeRuntime, recovery,
-		func() (qurlapi.Client, error) {
-			recovered, handoffErr := nativeRuntime.Handoff()
-			if handoffErr != nil {
-				return nil, handoffErr
-			}
-			return o.openRegisteredDeviceClient(ctx, origin, recovered)
-		}, client, deviceIdentity, err)
+	// Only recovery omits enrollment authority; anonymous login keeps its refusal provider.
+	if enroll == nil {
+		client, deviceIdentity, err = repairExplicitDeviceAuthorization(ctx, nativeRuntime, recovery,
+			func() (qurlapi.Client, error) {
+				recovered, handoffErr := nativeRuntime.Handoff()
+				if handoffErr != nil {
+					return nil, handoffErr
+				}
+				return o.openRegisteredDeviceClient(ctx, origin, recovered)
+			}, client, deviceIdentity, err)
+	}
+
 	if err != nil {
 		return nil, nil, err
 	}
