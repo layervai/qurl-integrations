@@ -192,9 +192,6 @@ const AUDIT_EVENTS = {
   // from handleAddRecipients on a sendConfig that has both file +
   // location.
   UPLOAD_SUCCESS: 'upload_success',
-  // TODO(upstream-contract): ConnectorNoResourceId matches this event/agent
-  // pair after the producer rollout. Counts missing IDs, including upstream create failures.
-  CONNECTOR_NO_RESOURCE_ID: 'connector_no_resource_id',
   // Entry or atomic slot-claim rejection, once per attempt (including retries).
   // Payload counts are forensic only; the paired alarm counts both gates together.
   // TODO(upstream-contract): paired UploadRejectedCapacityCount filter in infra.
@@ -202,6 +199,11 @@ const AUDIT_EVENTS = {
   SEND_CONFIRM_OPENED: 'send_confirm_opened',
   SEND_CONFIRM_CANCELLED: 'send_confirm_cancelled',
   SEND_CONFIRM_PICKED: 'send_confirm_picked',
+  // Failed pre-DM record writes; link_count counts attempts, not confirmed orphans.
+  // TODO(upstream-contract): SendPersistFailed filters this exact event/agent pair.
+  PERSIST_FAILED: 'persist_failed',
+  // TODO(upstream-contract): ConnectorNoResourceId matches this event/agent after producer rollout.
+  CONNECTOR_NO_RESOURCE_ID: 'connector_no_resource_id',
   DISPATCH_SENT: 'dispatch_sent',
   DISPATCH_FAILED: 'dispatch_failed',
   // DISPATCH_SENT_NO_REFS fires when sendDM resolved ok:true but the

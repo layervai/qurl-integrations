@@ -76,7 +76,7 @@ legacy static invite links do not complete installation after it is enabled.
 
 The Add to Discord flow prompts the installing admin to sign in to qURL and
 connects the server automatically. For a bot that is already installed, a
-server admin can run `/qurl-admin setup` to complete or replace that connection. The
+server admin can run `/qurl-admin setup` to complete or replace a connection for the same qURL owner. A different owner is refused. The
 key is stored **encrypted at rest** and scoped to the server. Run `/qurl-admin status`
 to confirm the connection.
 
@@ -133,12 +133,39 @@ enforce ownership and prevent new recipients across processes.
 While the connector route is off, each resource re-probes it on every retry.
 The SDK then tries up to ten child GETs to find a parent. Watermarked children
 all return 404 through this fallback, so a retry can repeat all ten GETs per
-resource, across five resources at once. An ordinary batch can also need up to
+resource, across two child batches at once. An ordinary batch can also need up to
 ten sequential child DELETEs after its parent is found. Each SDK operation uses one attempt; transient failures require an explicit retry. Do not stop parent lookup after a few 404s: a later ordinary child can still identify the parent.
 The 13-minute message bounds the interaction wait; the 12-minute work deadline
 stops further destructive work.
 Enable the connector route through its normal validation and rollout gates;
 measure large-send throughput separately (#1489).
+
+Guild setup verifies the key owner through `/v1/me` and saves `qurl_owner_id`
+with the encrypted key in the same update. The subscription registry also
+publishes the verified fallback owner in `__default_owner__`; it refuses to
+change that owner automatically. Default discovery is strict: malformed upstream
+rows or a marker conflict keep default delivery closed while BYOK stays
+available. Persistent discovery or marker failures emit
+`qurl_webhook_default_discovery_fail` once per outage at the third failed scan. Deploy this binding producer and reconcile
+existing configured guilds before enabling connector guild-owner enforcement.
+During a default-owner cutover, drain old replicas before updating the marker.
+Historical attribution without a verified owner stays retained but must not
+identify recipients. The coordinated rollout is tracked in infrastructure
+issue #1555 and the #1664 rollout ledger.
+
+When the connector keeps the previous owner's shared-tunnel children, preserve
+its existing Discord webhook before changing the bot default key. After the
+updated callers deploy and old callers drain, store one operator-managed
+`__connector_webhook__` row in `guild_configs`: `webhook_owner_id`, `webhook_id`,
+and `webhook_secret` encrypted with the existing application key. Do not store
+`qurl_api_key` or `qurl_owner_id` in this row. Verify the exact owner, webhook ID,
+canonical callback URL, and current secret first. This metadata keeps the
+receiver's connector-owner entry while the new default owner is discovered.
+Guild setup for an alias of the connector owner reuses this subscription with
+read-only discovery; it cannot rotate its secret. Missing or conflicting
+bindings fail closed. Drain old-owner send writers and reconcile active sends
+before the default-key cutover; preserve the connector key and shared parent.
+
 
 Before deployment, configure alarms for `Connector mint_link returned a link
 without a valid qurl_id`, `Connector mint_link over-minted`, `Connector mint_link
@@ -202,6 +229,37 @@ registrations; the dispatch-time command filter remains in place.
 
 ## Configuration
 
+[deploy-manifest.json](deploy-manifest.json) is the deployment contract for
+runtime environment names, the container port and the health path. The image
+bundles it at `/app/deploy-manifest.json`. The managed preflight reads that
+file from the selected immutable image and checks the saved Terraform plan
+before runtime apply. Both Sandbox and production run production-mode images.
+
+The manifest lists unconditional and production requirements, optional app and
+SDK settings, forbidden production hooks, and dependencies of enabled features.
+Tests check declarations against actual runtime environment reads and the
+installed SDK. New settings must update this file with the code that reads them.
+Use direct `process.env.NAME` or literal-key reads and `intEnv`; a new access
+style also needs a scanner update. Undeclared Node or SDK settings such as
+`NODE_OPTIONS` and `AWS_MAX_ATTEMPTS` also fail the managed preflight; declare
+and test them deliberately before adding task bindings.
+Boot validators still check actual secret values, OAuth setup, default-webhook/
+BYOK rules and role/resume/shipper combinations. A matching name or secret
+reference does not prove valid credentials.
+The preflight requires an explicit `NODE_ENV=production` task binding even though
+the image also defaults to it. Enabled features must have their listed dependencies
+before deployment; this is stricter than a feature failing only when called.
+Dependency flags enable only on the literal string `true`, matching config.
+`DDB_TABLE_PREFIX` is required because DynamoDB is the only supported store.
+
+Enabled detect also fails boot if the bot API key is missing, blank or the seed
+sentinel, or if the target tunnel slug is missing/blank. The native detect flow
+uses that key and slug; it does not require the retired static access token.
+
+While the gateway is disconnected, a pending inbound handoff connect uses the
+watchdog's existing 20-second recovery budget. On expiry, it releases the owned lock, bounds peer-row cleanup
+and takes the fatal shutdown path. It never starts a second overlapping connect.
+
 The bot is a Node.js service (**Node ≥ 22**) backed by DynamoDB. Copy
 `.env.example` to `.env` and fill it in — every variable is documented inline.
 The variables below are the ones most deployments need; see `.env.example` for
@@ -216,6 +274,7 @@ setup) means required to use that feature.
 | `DISCORD_TOKEN` | Yes | Discord bot token |
 | `DISCORD_CLIENT_ID` | Customer install | Numeric Discord application ID for the one-click Add to Discord flow; `PLACEHOLDER` or a malformed value disables that flow |
 | `DISCORD_CLIENT_SECRET` | Customer install | Discord OAuth2 client secret for the one-click Add to Discord flow |
+| `DISCORD_INSTALL_HASHED_STATE` | Rollout | `false` by default. Enable after every callback replica supports hashed state. Invalid values disable customer install. See the install-state rollout below. |
 | `QURL_API_KEY` | `/qurl detect`; Production when `QURL_WEBHOOK_SECRET` is set | Requires `qurl:read` and `qurl:write` for detect; also the fallback for send operations without a server key from `/qurl-admin setup`. |
 | `QURL_ENDPOINT` | No | qURL API base URL (defaults to production; localhost in dev) |
 | `QURL_WEBHOOK_SECRET` | Default webhook | Shared HMAC secret written by the registrar Lambda; required in every process that links guild webhooks when a default subscription exists. |
@@ -225,7 +284,7 @@ setup) means required to use that feature.
 | `BASE_URL` | OAuth setup | Public `https://` origin of the bot; required to complete OAuth setup (defaults to `http://localhost:3000`). Local customer-install testing must use `localhost` or HTTPS because its `__Host-` session cookie is always `Secure`. |
 | `AUTH0_EMAIL_CONNECTION` | No | Auth0 connection pinned on setup/install authorize redirects (e.g. `email`). Unset or `PLACEHOLDER` sends no pin; a malformed value blocks every `/qurl-admin setup` entry path until corrected. |
 | `RATE_LIMIT_INSTALL_MAX_REQUESTS` | No | Per-IP ceiling for the public `/oauth/discord/install` page per rate-limit window (default 120). Completed installs are still bounded by `RATE_LIMIT_MAX_REQUESTS` (two callback slots per install). Both limits are per bot task, not global. |
-| `KEY_ENCRYPTION_KEY` | Production and guild setup | 32 random bytes, base64 — encrypts stored keys at rest |
+| `KEY_ENCRYPTION_KEY` | Setup, sends, webhooks and flows | 32 random bytes, base64 — encrypts stored keys at rest |
 | `METRICS_TOKEN` | Production | Bearer token guarding the `/metrics` endpoint |
 | `MAP_COMMAND_ENABLED` | No | Set to `true` to enable `/qurl map` (default off) |
 | `DETECT_COMMAND_ENABLED` | No | Set to `true` to enable `/qurl detect` (default off) |
@@ -317,7 +376,9 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 ```
 
 In production the process refuses to boot without `KEY_ENCRYPTION_KEY` and
-`METRICS_TOKEN`. Guild setup also requires `KEY_ENCRYPTION_KEY` in local development.
+`METRICS_TOKEN`. Set `KEY_ENCRYPTION_KEY` for local setup, sends, webhooks and flows too. Without
+it, a non-OAuth development process may boot, but strict writes fail; live
+credentials are never stored as plaintext.
 Without it, the bot refuses to store a guild API key.
 
 The bot's Discord application must have the **Server Members Intent** privileged
@@ -341,8 +402,7 @@ permission. `/qurl` keeps send, revoke, help and enabled optional user actions.
 Old cached `/qurl setup` and `/qurl status` submissions still reach the same
 runtime permission checks; they are absent from the new public command list.
 
-`npm test` mocks the AWS SDK and needs no external services. Running the bot
-locally (`npm run dev`) needs a DynamoDB endpoint — `docker-compose.yml` spins
+Running the bot locally (`npm run dev`) needs a DynamoDB endpoint — `docker-compose.yml` spins
 up a local DynamoDB and `scripts/provision-ddb-local.js` creates the tables.
 See `.env.example` for the local-development environment setup.
 
@@ -352,6 +412,21 @@ table names, keys and types, GSIs and projections, and TTL. Schema changes need
 a paired infrastructure check. Existing local tables are not migrated; recreate
 only your disposable local tables when needed. The provisioner fails with a
 repair instruction if an existing table lacks a required GSI. It never drops data.
+
+The default `npm test` run mocks the AWS SDK and needs no external services.
+The real SDK flow contract is opt-in. With DynamoDB Local running:
+
+```bash
+NODE_OPTIONS=--experimental-vm-modules DDB_TEST_ENDPOINT=http://127.0.0.1:8000 \
+  npm test -- --runInBand --coverage=false flow-state-ddb-local.test.js
+```
+
+The contract test needs Node VM modules as well as the loopback endpoint.
+A normal test run with only the development endpoint exported skips it.
+
+
+This uses synthetic credentials and a unique temporary table, then deletes it.
+The contract test rejects non-loopback endpoints. The VM flag lets Jest load the real SDK modules.
 
 ## Architecture
 
@@ -394,13 +469,12 @@ fraction, not elapsed time at capacity: capped polls back off. Chart deltas of
 synchronous throws and untracked work are not included. These source fields do
 not establish a deployed dashboard or observed capacity.
 
-Gateway session persistence admits at most 100 in-flight background writes.
-The live in-memory session keeps advancing during backpressure. Look for
-`gateway-session-store: write backpressure`, limited to one warning per minute
-with count-only fields. Skipped checkpoints can require a fresh IDENTIFY after
-restart. A skipped null-clear can leave a rejected session row for Discord to
-validate on the next boot; final flush drains writes but does not retry a
-null-mirror delete. A non-null mirror is persisted after the drain.
+Gateway session persistence runs one background write at a time, with one
+replaceable latest-state slot. Old puts and clears cannot finish after newer
+writes from this process. Count-only backpressure warnings are limited to one
+per minute. Final flush drains accepted work and retries the last local state.
+A standby that only hydrated a peer's checkpoint cannot write or delete it.
+An abrupt process or backend failure can still require a fresh IDENTIFY.
 
 ## Troubleshooting
 
