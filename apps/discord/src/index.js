@@ -813,6 +813,12 @@ async function pushHandoffShutdown(code = 0) {
   isShuttingDown = true;
   dispatchProbe?.stop();
   stopAcceptingGuildWebhookSubscriptions();
+  // Stop checkpoint admission before ownership can move; keep the socket resumable.
+  try {
+    await gatewayShim?.stop({ flushFinal: false });
+  } catch (err) {
+    logger.error('gateway shim seal failed before handoff', { error: err.message });
+  }
   await runPushHandoffShutdown({
     code, gatewayLeader, connectionWatchdog, eventPublisher, logger,
     isFatalRequested: () => identifyFatalRequested,
