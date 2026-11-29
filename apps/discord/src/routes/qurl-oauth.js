@@ -6,6 +6,7 @@
 const express = require('express');
 const config = require('../config');
 const db = require('../store');
+const { qurlKeyOwner } = require('../utils/qurl-key-owner');
 const logger = require('../logger');
 const { prepareGuildOwnerBinding } = require('../guild-owner');
 const { qurlApiErrorStatus } = require('../utils/qurl-errors');
@@ -417,10 +418,25 @@ router.get('/callback', rateLimit, async (req, res) => {
   //    previous key (if any) remains valid on qurl-service until the
   //    admin manually revokes it via layerv.ai.
   try {
+    const identity = await fetch(`${config.QURL_ENDPOINT}/v1/me`, {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(QURL_SERVICE_TIMEOUT_MS),
+    });
+    if (!identity.ok) {
+      const error = new Error('Could not verify the provisioned key owner');
+      error.code = 'QURL_KEY_OWNER_UNAVAILABLE';
+      error.status = identity.status;
+      throw error;
+    }
+    if (qurlKeyOwner(await identity.json()) !== ownerBinding.ownerId) {
+      const error = new Error('Provisioned key does not belong to the signed-in owner');
+      error.code = 'GUILD_OWNER_CONFLICT';
+      throw error;
+    }
     await db.setGuildApiKey(guildId, apiKey, discordUserId, SETUP_VIA.OAUTH, ownerBinding);
   } catch (err) {
-    logger.error('Failed to persist guild API key after successful mint', {
-      error: err?.message, guildId, discordUserId, keyId,
+    logger.error('Failed to verify or persist guild API key after successful mint', {
+      error: err?.message, error_code: err?.code, identity_status: err?.status, guildId, discordUserId, keyId,
     });
     // Key was minted but not stored. Best-effort delete on qurl-service
     // so retries don't pile up orphan keys under the admin's account.

@@ -178,6 +178,10 @@ function isDiscordSnowflake(value) {
 // null so every downstream truthy check (`if (config.GUILD_ID)`) correctly
 // treats the bot as multi-tenant. Prevents a malformed SSM value from
 // silently registering commands to a nonexistent guild.
+// TODO(upstream-contract): infra qurl-bot-discord/terraform/variables.tf
+// accepts "" for multi-tenant mode. Keep its silent unset path here (no
+// warning) and coordinate policy changes. Runtime trims defensively;
+// Terraform rejects whitespace-only input.
 const rawGuildId = process.env.GUILD_ID;
 let normalizedGuildId = null;
 if (rawGuildId) {
@@ -314,10 +318,15 @@ const discordClientId = process.env.DISCORD_CLIENT_ID;
 const discordClientSecret = process.env.DISCORD_CLIENT_SECRET;
 const normalizedDiscordClientId = discordClientId?.trim();
 const normalizedDiscordClientSecret = discordClientSecret?.trim();
+// shortcut: old callbacks cannot read hashes, remove after fleet-wide hashed minting for 30 minutes.
+const installHashedState = (process.env.DISCORD_INSTALL_HASHED_STATE || 'false').trim();
+
 let discordInstallNotConfiguredReason = null;
-// Core config first so a deploy missing AUTH0_* is told that before an
-// optional-pin rejection it would only discover after the next redeploy.
-if (!isQurlOAuthConfigured) {
+// Validate the rollout setting, then core config before optional pins.
+if (!['true', 'false'].includes(installHashedState)) {
+  console.warn('[config] DISCORD_INSTALL_HASHED_STATE must be true or false; customer install disabled, other bot operations remain available.');
+  discordInstallNotConfiguredReason = 'DISCORD_INSTALL_HASHED_STATE must be true or false';
+} else if (!isQurlOAuthConfigured) {
   discordInstallNotConfiguredReason = 'AUTH0_* unset';
 } else if (isAuth0EmailConnectionRejected) {
   discordInstallNotConfiguredReason = 'AUTH0_EMAIL_CONNECTION rejected';
@@ -421,6 +430,7 @@ module.exports = {
   DISCORD_CLIENT_SECRET: isInfraSeedSentinel(normalizedDiscordClientSecret)
     ? null
     : normalizedDiscordClientSecret,
+  DISCORD_INSTALL_HASHED_STATE: installHashedState === 'true',
   GUILD_ID: normalizedGuildId,
   isMultiTenant,
   isQurlOAuthConfigured,
@@ -507,6 +517,8 @@ module.exports = {
     minPositive: true, strictInteger: true, max: 1000,
   }),
 
+  MINT_FAILURE_CANARY_ENABLED: process.env.MINT_FAILURE_CANARY_ENABLED === 'true',
+
   // qURL. In production we fall back to the real endpoints; in dev we fall
   // back to localhost so a missing .env file doesn't silently hit prod APIs.
   //
@@ -588,8 +600,8 @@ module.exports = {
   // to the desired bound in their env; the voice-everyone path will then
   // partial-resolve up to that bound rather than refusing.
   // Operational implications a max-size send carries:
-  //   - up to ceil(20000/TOKENS_PER_RESOURCE) = 2000 re-uploads to
-  //     qurl-service per send (`mintLinksInBatches`).
+  //   - up to ceil(20000/MINT_BATCH_SIZE) = 2000 mint requests to
+  //     the Connector per send (`mintLinksInBatches`).
   //   - DM delivery is bounded by Discord's per-bot DM rate limit
   //     (~5/sec); a 20k send takes >1 hour to finish DM fan-out, and
   //     `monitorLinkStatus`'s interval-based progress tracking must
