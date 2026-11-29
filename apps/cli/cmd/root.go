@@ -1092,7 +1092,7 @@ func (o *globalOpts) openNativeRegisteredClient(
 // already external namespace is accepted as is. The enrollment credential
 // stays behind the runtime's lazy provider, so a warm namespace never
 // consumes it. Neither a one-time token nor an anonymous enrollment can
-// become recovery authority, so recovery is nil or always fails.
+// become recovery authority. Only explicit credential recovery supplies it.
 func (o *globalOpts) openNativeExternalRegisteredClient(
 	ctx context.Context,
 	stateDir string,
@@ -1147,6 +1147,18 @@ func (o *globalOpts) openNativeExternalRegisteredClient(
 		return nil, nil, err
 	}
 	deviceIdentity, err := client.Me(ctx)
+	// Only recovery omits enrollment authority; anonymous login keeps its refusal provider.
+	if enroll == nil {
+		client, deviceIdentity, err = repairExplicitDeviceAuthorization(ctx, nativeRuntime, recovery,
+			func() (qurlapi.Client, error) {
+				recovered, handoffErr := nativeRuntime.Handoff()
+				if handoffErr != nil {
+					return nil, handoffErr
+				}
+				return o.openRegisteredDeviceClient(ctx, origin, recovered)
+			}, client, deviceIdentity, err)
+	}
+
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1317,16 +1329,28 @@ func repairExplicitLoginDeviceAuthorization(
 	deviceIdentity *qurlapi.Identity,
 	requestErr error,
 ) (qurlapi.Client, *qurlapi.Identity, error) {
-	// Explicit login already validated this exact account key. If a warm native
-	// open then exposes the exact registered-device invalid-key response, allow
-	// the connector to spend that authority once and retry this request once.
-	// Ordinary warm commands never enter this branch, even if Hub recovery had
-	// to load bootstrap authority while opening the native runtime.
+	if !bootstrap.explicitValidatedAccountAuthority {
+		return client, deviceIdentity, requestErr
+	}
+	return repairExplicitDeviceAuthorization(ctx, nativeRuntime, bootstrap.recoveryCredential, openDeviceClient, client, deviceIdentity, requestErr)
+}
+
+func repairExplicitDeviceAuthorization(
+	ctx context.Context,
+	nativeRuntime registeredNativeRuntime,
+	provider func(context.Context) (string, error),
+	openDeviceClient func() (qurlapi.Client, error),
+	client qurlapi.Client,
+	deviceIdentity *qurlapi.Identity,
+	requestErr error,
+) (qurlapi.Client, *qurlapi.Identity, error) {
+	// Only explicit login or recovery supplies repair authority. Ordinary warm opens and
+	// enrollment-token login cannot spend recovery authority on a REST failure.
 	var apiErr *qurlapi.Error
-	if requestErr != nil && bootstrap.explicitValidatedAccountAuthority && errors.As(requestErr, &apiErr) &&
+	if requestErr != nil && provider != nil && errors.As(requestErr, &apiErr) &&
 		apiErr.StatusCode == http.StatusUnauthorized && apiErr.Code == "api_key_invalid" {
 		if repairErr := nativeRuntime.RecoverCredentialAfterDeviceAuthorizationFailure(
-			ctx, apiErr.StatusCode, apiErr.Code, bootstrap.recoveryCredential,
+			ctx, apiErr.StatusCode, apiErr.Code, provider,
 		); repairErr != nil {
 			return nil, nil, repairErr
 		}
