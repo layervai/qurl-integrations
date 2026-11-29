@@ -199,6 +199,9 @@ const AUDIT_EVENTS = {
   SEND_CONFIRM_OPENED: 'send_confirm_opened',
   SEND_CONFIRM_CANCELLED: 'send_confirm_cancelled',
   SEND_CONFIRM_PICKED: 'send_confirm_picked',
+  // Failed pre-DM record writes; link_count counts attempts, not confirmed orphans.
+  // TODO(upstream-contract): SendPersistFailed filters this exact event/agent pair.
+  PERSIST_FAILED: 'persist_failed',
   DISPATCH_SENT: 'dispatch_sent',
   DISPATCH_FAILED: 'dispatch_failed',
   // DISPATCH_SENT_NO_REFS fires when sendDM resolved ok:true but the
