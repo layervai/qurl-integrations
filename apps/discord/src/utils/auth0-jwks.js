@@ -12,6 +12,7 @@
 // doesn't leave us pinned on a retired key. Cache is per-Node-process;
 // not shared across replicas — fine because each replica's cache
 // converges independently in seconds.
+const { timingSafeStringEqual } = require('./cookies');
 const config = require('../config');
 const logger = require('../logger');
 
@@ -65,7 +66,7 @@ async function verifyAuth0IdToken(idToken, binding) {
     });
     if (binding && (!Number.isSafeInteger(binding.startedAt)
         || typeof binding.nonce !== 'string' || !binding.nonce
-        || payload.nonce !== binding.nonce
+        || !timingSafeStringEqual(payload.nonce, binding.nonce)
         || typeof payload.sub !== 'string' || !payload.sub
         || !Number.isSafeInteger(payload.auth_time)
         || payload.auth_time < binding.startedAt - 5

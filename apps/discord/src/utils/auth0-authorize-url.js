@@ -1,16 +1,17 @@
 const config = require('../config');
 
-// Both /qurl setup and Add to Discord end at the same callback and bind a
+// Both /qurl-admin setup and Add to Discord end at the same callback and bind a
 // guild to the Auth0 account selected here. Keep every security-relevant
 // authorize parameter in one builder so the entry paths cannot drift.
 function qurlOAuthCallbackUrl() {
   return `${config.BASE_URL}/oauth/qurl/callback`;
 }
 
-function buildAuth0AuthorizeUrl({ state, codeChallenge }) {
+function buildAuth0AuthorizeUrl({ state, codeChallenge, nonce }) {
   if (typeof state !== 'string' || !state
-      || typeof codeChallenge !== 'string' || !codeChallenge) {
-    throw new TypeError('state and codeChallenge must be non-empty strings');
+      || typeof codeChallenge !== 'string' || !codeChallenge
+      || typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) {
+    throw new TypeError('state/codeChallenge and a 32-hex-character nonce are required');
   }
   if (config.isAuth0EmailConnectionRejected) {
     throw new Error('Auth0 email connection policy was rejected');
@@ -25,7 +26,7 @@ function buildAuth0AuthorizeUrl({ state, codeChallenge }) {
   // no refresh-token use, so offline_access is deliberately absent.
   authorizeUrl.searchParams.set('scope', 'qurl:write qurl:read openid email');
   authorizeUrl.searchParams.set('audience', config.AUTH0_AUDIENCE);
-  authorizeUrl.searchParams.set('nonce', state);
+  authorizeUrl.searchParams.set('nonce', nonce);
   authorizeUrl.searchParams.set('max_age', '0');
   authorizeUrl.searchParams.set('state', state);
   authorizeUrl.searchParams.set('code_challenge', codeChallenge);
