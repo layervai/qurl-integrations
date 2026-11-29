@@ -158,7 +158,7 @@ const LOG_EVENTS = Object.freeze({
 // Justin's review comment on infra repo #309.
 //
 // SECRETS CONTRACT: callers SHOULD pass only non-sensitive meta values
-// from a small, pre-vetted vocabulary: `send_id`, `kind`, `count`,
+// from a small, pre-vetted vocabulary: `send_id`, `kind`, `count`, `operation`,
 // `expires_in`, `api_code`, `success`, `total`, `active_file_sends`,
 // `max_concurrent`. logger.audit()
 // defends in two layers if a caller still slips a secret-shaped key
@@ -202,8 +202,13 @@ const AUDIT_EVENTS = {
   // Failed pre-DM record writes; link_count counts attempts, not confirmed orphans.
   // TODO(upstream-contract): SendPersistFailed filters this exact event/agent pair.
   PERSIST_FAILED: 'persist_failed',
+  // TODO(upstream-contract): ConnectorNoResourceId matches this event/agent after producer rollout.
+  CONNECTOR_NO_RESOURCE_ID: 'connector_no_resource_id',
   DISPATCH_SENT: 'dispatch_sent',
   DISPATCH_FAILED: 'dispatch_failed',
+  // One rejected batch before upload/DM work; multiple invalid fields count once.
+  // TODO(upstream-contract): DispatchBlocked matches this exact event/agent pair.
+  DISPATCH_BLOCKED: 'dispatch_blocked',
   // DISPATCH_SENT_NO_REFS fires when sendDM resolved ok:true but the
   // channelId / messageId came back missing — the audit-vs-DDB
   // divergence persistDispatchResult records as `failed`. Distinct
