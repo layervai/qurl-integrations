@@ -134,9 +134,9 @@ While the connector route is off, each resource re-probes it on every retry.
 The SDK then tries up to ten child GETs to find a parent. Watermarked children
 all return 404 through this fallback, so a retry can repeat all ten GETs per
 resource, across five resources at once. An ordinary batch can also need up to
-ten sequential child DELETEs after its parent is found. Each SDK operation
-may retry once on a transient failure. Do not stop parent lookup after a few 404s: a later ordinary child can still identify the parent.
-The 13-minute message bounds the interaction wait, not total background work.
+ten sequential child DELETEs after its parent is found. Each SDK operation uses one attempt; transient failures require an explicit retry. Do not stop parent lookup after a few 404s: a later ordinary child can still identify the parent.
+The 13-minute message bounds the interaction wait; the 12-minute work deadline
+stops further destructive work.
 Enable the connector route through its normal validation and rollout gates;
 measure large-send throughput separately (#1489).
 
@@ -775,3 +775,6 @@ crash gap and replays the exact increment transaction to prove it counts once.
 The gap remains visible to source reads; monitor tests prove recovery. These
 are local request counts, not production latency or capacity
 measurements. Main rollout and real cross-replica Sandbox proof remain held.
+
+Setup redirects opened before this nonce change can fail verification. Start setup
+again with `/qurl-admin setup` or Add to Discord; no saved guild key is changed.
