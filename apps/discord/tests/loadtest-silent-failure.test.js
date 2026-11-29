@@ -59,9 +59,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const parser = require('@babel/parser');
-const traverseModule = require('@babel/traverse');
 
-const traverse = traverseModule.default || traverseModule;
+let traverse;
+beforeAll(async () => {
+  ({ default: traverse } = await import('@babel/traverse'));
+});
 
 const {
   FLAGS, flagSpec, readFlag, readBooleanFlag, resolveBooleanArgs,
@@ -862,7 +864,10 @@ describe('loadtest script — static checks on call sites no test can reach', ()
     };
   };
 
-  const calleeName = makeCalleeName(ast);
+  let calleeName;
+  beforeAll(() => {
+    calleeName = makeCalleeName(ast);
+  });
 
   const flagLiterals = () => {
     const found = [];
@@ -1042,8 +1047,8 @@ describe('loadtest script — static checks on call sites no test can reach', ()
     expect(preflight).toBeLessThan(guard);
   });
 
-  it('uploads through reUploadBuffer, twice and only twice', () => {
-    expect(callsNamed('reUploadBuffer')).toHaveLength(2);
+  it('uploads through reUploadBuffer once per round', () => {
+    expect(callsNamed('reUploadBuffer')).toHaveLength(1);
   });
 
   it('passes the first three parameters positionally and omits the last two', () => {

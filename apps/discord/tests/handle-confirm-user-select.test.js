@@ -55,15 +55,29 @@ describe('handleConfirmUserSelect', () => {
     const SKEW = 5;
     expect(callArgs.set_expires_at).toBeGreaterThanOrEqual(beforeSecs + SEND_FLOW_TTL_SECONDS - SKEW);
     expect(callArgs.set_expires_at).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS + SKEW);
+    expect(logger.audit).toHaveBeenCalledWith('send_confirm_picked', {
+      flow_id: 'fid', user_id: SENDER_ID, recipient_count: 1,
+    });
     expect(int.editReply).toHaveBeenCalled();
     const updated = int.editReply.mock.calls[int.editReply.mock.calls.length - 1][0];
     expect(updated.content).toMatch(/Sending file/);
+  });
+
+  test('repicking a canonical card preserves the recipient list format', async () => {
+    const int = makeSelectInteraction();
+    await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: { ...initialPayload, recipients: [] }, version: 1 } });
+    const updated = mockTransitionFlow.mock.calls[0][2].payload;
+    expect(updated.recipients).toEqual([{ id: u1, alias: expect.any(String) }]);
+    expect(updated).not.toHaveProperty('recipientIds');
+    expect(updated).not.toHaveProperty('recipientAliases');
+    expect(int.editReply).toHaveBeenCalled();
   });
 
   test('empty pick → deferUpdate, no transition, no editReply', async () => {
     const int = makeSelectInteraction({ users: [] });
     await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
     expect(int.deferUpdate).toHaveBeenCalled();
+    expect(logger.audit).not.toHaveBeenCalledWith('send_confirm_picked', expect.anything());
     expect(mockTransitionFlow).not.toHaveBeenCalled();
     expect(int.editReply).not.toHaveBeenCalled();
   });
@@ -191,7 +205,7 @@ describe('handleConfirmUserSelect', () => {
     const updated = int.editReply.mock.calls[int.editReply.mock.calls.length - 1][0];
     expect(updated.content).toMatch(/bots/);
     expect(updated.content).toMatch(/Sending file/);
-    expect(updated.content).toMatch(/Expires/);
+    expect(updated.content).toMatch(/Requested expiry/);
   });
 
   test('defense-in-depth: cap-exceeded pick rejected even though picker setMaxValues makes it unreachable today', async () => {
@@ -229,6 +243,7 @@ describe('handleConfirmUserSelect', () => {
     mockTransitionFlow.mockResolvedValueOnce({ result: 'conflict' });
     const int = makeSelectInteraction();
     await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
+    expect(logger.audit).not.toHaveBeenCalledWith('send_confirm_picked', expect.anything());
     expect(int.editReply).toHaveBeenCalledWith(expect.objectContaining({
       content: expect.stringMatching(/superseded/),
     }));
@@ -247,9 +262,10 @@ describe('handleConfirmUserSelect', () => {
     mockTransitionFlow.mockRejectedValueOnce(new Error('ddb gone'));
     const int = makeSelectInteraction();
     await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
+    expect(logger.audit).not.toHaveBeenCalledWith('send_confirm_picked', expect.anything());
     expect(int.followUp).toHaveBeenCalledWith(expect.objectContaining({
       content: expect.stringMatching(/Could not save your pick/i),
-      ephemeral: true,
+      flags: 64,
     }));
     expect(int.editReply).not.toHaveBeenCalledWith(expect.objectContaining({
       content: expect.stringMatching(/superseded/i),
@@ -324,7 +340,7 @@ describe('handleConfirmUserSelect', () => {
     expect(recipientIds).not.toContain(bot1);
   });
 
-  test('mentionable picker: bot-only role pick → all-invalid branch with role-specific reason (no silent swallow)', async () => {
+  test.each([false, true])('mentionable picker: bot-only selection has accurate rejection copy (everyone=%s)', async (everyone) => {
     const bot1 = makeUser('100000000000000091', { bot: true });
     const bot2 = makeUser('100000000000000092', { bot: true });
     const botRole = ['role-bots', {
@@ -334,12 +350,15 @@ describe('handleConfirmUserSelect', () => {
     }];
     const int = makeSelectInteraction({
       users: [],
-      roles: [botRole],
+      roles: everyone ? [] : [botRole],
+      canMentionEveryone: everyone,
+      guildMemberCache: everyone ? botRole[1].members : null,
     });
+    if (everyone) int.roles = new Map([[int.guild.id, { id: int.guild.id }]]);
     await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
     expect(mockTransitionFlow).not.toHaveBeenCalled();
     const updated = int.editReply.mock.calls[int.editReply.mock.calls.length - 1][0];
-    expect(updated.content).toMatch(/no non-bot members/i);
+    expect(updated.content).toContain('Bot accounts from this selection were excluded');
     expect(updated.content).toMatch(/Sending file/);
   });
 
@@ -399,6 +418,73 @@ describe('handleConfirmUserSelect', () => {
     expect(updated.content).toMatch(/Mention Everyone/);
   });
 
+  test.each([[false, false], [true, false], [false, true], [true, true]])('bounded selection: partial valid=%s, everyone=%s', async (partialValid, everyone) => {
+    const members = new Map(Array.from({ length: 101 }, (_, i) => {
+      const bot = makeUser(String(200000000000000000n + BigInt(i)), { bot: true });
+      return [bot.id, { user: bot }];
+    }));
+    const int = makeSelectInteraction({
+      users: partialValid ? [makeUser(u1)] : [],
+      roles: everyone ? [] : [['large-role', { id: 'large-role', mentionable: true, members }]],
+      canMentionEveryone: everyone,
+      guildMemberCache: everyone ? members : null,
+    });
+    if (everyone) int.roles = new Map([[int.guild.id, { id: int.guild.id }]]);
+    await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
+    if (partialValid) expect(mockTransitionFlow).toHaveBeenCalled();
+    else expect(mockTransitionFlow).not.toHaveBeenCalled();
+    const updated = int.editReply.mock.calls.at(-1)[0];
+    expect(updated.content).toContain('This selection could not be fully checked — pick individual users or smaller roles');
+    expect(updated.content).not.toContain('have no non-bot members');
+    if (partialValid) expect(updated.content).toContain('At least 100 bot(s)');
+  });
+
+  test('partially cached role with a human advances and keeps the membership warning', async () => {
+    const member = { user: makeUser(u1) };
+    const cache = new Map([[u1, member]]);
+    const int = makeSelectInteraction({ users: [], guildMemberCache: cache,
+      roles: [['role-partial', { id: 'role-partial', mentionable: true, members: cache }]],
+    });
+    int.guild.memberCount = 10;
+    await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
+    expect(mockTransitionFlow).toHaveBeenCalledWith('fid', 1, expect.objectContaining({
+      payload: expect.objectContaining({ recipientIds: [u1], warningsBlock: expect.stringContaining('Select individual users instead') }),
+    }));
+    expect(int.editReply.mock.calls.at(-1)[0].content).toContain('Select individual users instead');
+  });
+
+  test('partially cached role with only a bot does not claim that all role members are bots', async () => {
+    const bot = makeUser('100000000000000099', { bot: true });
+    const cache = new Map([[bot.id, { user: bot }]]);
+    const int = makeSelectInteraction({ users: [], guildMemberCache: cache,
+      roles: [['role-partial', { id: 'role-partial', mentionable: true, members: cache }]],
+    });
+    int.guild.memberCount = 10;
+    await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
+    expect(mockTransitionFlow).not.toHaveBeenCalled();
+    const content = int.editReply.mock.calls.at(-1)[0].content;
+    expect(content).toContain('Bot accounts from this selection were excluded');
+    expect(content).toContain('Select individual users instead');
+    expect(content).not.toMatch(/no non-bot members/i);
+  });
+
+  test.each([undefined, new Map()])('unavailable named role gives individual-user guidance instead of an empty no-op (%s)', async members => {
+    const int = makeSelectInteraction({ users: [], roles: [['role-cold', { id: 'role-cold', mentionable: true, members }]] });
+    await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
+    expect(mockTransitionFlow).not.toHaveBeenCalled();
+    expect(int.editReply.mock.calls.at(-1)[0].content).toContain('Could not confirm all members of the picked roles. Select individual users instead');
+    expect(int.editReply.mock.calls.at(-1)[0].content).not.toContain('Try again in a few seconds');
+  });
+
+  test('valid user plus unavailable named role advances with a visible warning', async () => {
+    const int = makeSelectInteraction({ roles: [['role-cold', { id: 'role-cold', mentionable: true }]] });
+    await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
+    expect(mockTransitionFlow).toHaveBeenCalledWith('fid', 1, expect.objectContaining({
+      payload: expect.objectContaining({ recipientIds: [u1], warningsBlock: expect.stringContaining('Could not confirm all members of the picked roles. Select individual users instead') }),
+    }));
+    expect(int.editReply.mock.calls.at(-1)[0].content).toContain('Could not confirm all members of the picked roles. Select individual users instead');
+  });
+
   test('mentionable picker: partial-valid pick with cold-cache @everyone → flow advances AND everyoneCacheCold warning surfaces', async () => {
     const u1 = makeUser('100000000000000001');
     const int = makeSelectInteraction({
@@ -433,7 +519,7 @@ describe('handleConfirmUserSelect', () => {
     expect(updated.content).toMatch(/Sending file/);
   });
 
-  test('mentionable picker: partial-valid role (humans + bots) → flow advances AND droppedFromRoles warning surfaces', async () => {
+  test.each(['role', 'everyone', 'both'])('mentionable picker: mixed human/bot selection shows accurate copy (%s)', async (selection) => {
     const u1 = makeUser('100000000000000001');
     const bot1 = makeUser('100000000000000091', { bot: true });
     const mixedRole = ['role-mixed', {
@@ -443,13 +529,16 @@ describe('handleConfirmUserSelect', () => {
     }];
     const int = makeSelectInteraction({
       users: [],
-      roles: [mixedRole],
+      roles: selection === 'everyone' ? [] : [mixedRole],
+      canMentionEveryone: selection !== 'role',
+      guildMemberCache: selection !== 'role' ? mixedRole[1].members : null,
     });
+    if (selection !== 'role') int.roles.set(int.guild.id, { id: int.guild.id });
     await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
     expect(mockTransitionFlow).toHaveBeenCalled();
     expect(mockTransitionFlow.mock.calls[0][2].payload.recipientIds).toEqual([u1.id]);
     const updated = int.editReply.mock.calls[int.editReply.mock.calls.length - 1][0];
-    expect(updated.content).toMatch(/bot\(s\) filtered from picked role/i);
+    expect(updated.content).toContain('1 bot(s) filtered from this selection — skipped.');
     expect(updated.content).toMatch(/Sending file/);
   });
 
@@ -469,7 +558,7 @@ describe('handleConfirmUserSelect', () => {
     expect(mockTransitionFlow).not.toHaveBeenCalled();
     const updated = int.editReply.mock.calls[int.editReply.mock.calls.length - 1][0];
     expect(updated.content).toMatch(/Cannot send to bots/);
-    expect(updated.content).toMatch(/no non-bot members/i);
+    expect(updated.content).toContain('Bot accounts from this selection were excluded');
   });
 
   test('mentionable picker: multi-signal pick (bot user + denied non-mentionable role) → banner reasons follow renderRecipientWarnings ordering', async () => {

@@ -1,3 +1,4 @@
+const { resourceIdLogRef } = require('../src/utils/resource-id');
 
 jest.mock('../src/logger', () => ({
   info: jest.fn(),
@@ -46,6 +47,46 @@ describe('Connector client — coverage boost', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  describe('session duration upper bound before HTTP', () => {
+    const uploads = [
+      ['file download/upload', (c, ttl) => c.uploadToConnector('https://cdn.discordapp.com/x.png', 'x.png', 'image/png', undefined, ttl)],
+      ['buffer re-upload', (c, ttl) => c.reUploadBuffer(Buffer.from('x'), 'x.png', 'image/png', undefined, ttl)],
+      ['cached file download/upload', (c, ttl) => c.downloadAndUpload('https://cdn.discordapp.com/x.png', 'x.png', 'image/png', undefined, ttl)],
+      ['JSON upload', (c, ttl) => c.uploadJsonToConnector({ type: 'google-map' }, 'map.json', undefined, ttl)],
+    ];
+    it.each(uploads)('refuses an invalid viewer timer before %s performs a request', async (_name, upload) => {
+      for (const ttl of [0.499999, 3600.000001, 86400]) {
+        globalThis.fetch = jest.fn();
+        await expect(upload(connector, ttl)).rejects.toThrow('Viewer timer must be between 0.5 and 3600 seconds');
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each(uploads)('preserves valid viewer boundaries for %s', async (_name, upload) => {
+      for (const ttl of [0.5, 3600]) {
+        globalThis.fetch = jest.fn(async url => String(url).endsWith('/api/upload')
+          ? new Response(JSON.stringify({ success: true, resource_id: 'res-1' }))
+          : new Response('x', { headers: { 'content-length': '1' } }));
+        await upload(connector, ttl);
+        const requests = globalThis.fetch.mock.calls.filter(([url]) => String(url).endsWith('/api/upload'));
+        expect(requests).toHaveLength(1);
+        expect(requests[0][1].body.get('viewer_ttl_seconds')).toBe(String(ttl));
+      }
+    });
+
+    it.each([1, 10])('keeps the 24-hour boundary and rejects larger values for n=%s', async n => {
+      globalThis.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ success: true, links: [] }) }));
+      await connector.mintLinks('res-1', { expiresAt: '2099-01-01T00:00:00Z', n, selfDestructSeconds: 86400 });
+      expect(JSON.parse(globalThis.fetch.mock.calls[0][1].body).session_duration).toBe('86400s');
+      globalThis.fetch.mockClear();
+      for (const selfDestructSeconds of [86400.000001, 86401]) {
+        // eslint-disable-next-line no-await-in-loop
+        await expect(connector.mintLinks('res-1', { n, selfDestructSeconds })).rejects.toThrow('Session duration exceeds 24 hours');
+      }
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
   });
 
   describe('isAllowedSourceUrl', () => {
@@ -311,6 +352,17 @@ describe('Connector client — coverage boost', () => {
       expect(ttlField.value).toBe('60');
     });
 
+    it('real mint client retains each enforced expiry from raw Connector JSON', async () => {
+      const links = [
+        { qurl_id: 'q-first', qurl_link: 'https://q.test/first', expires_at: '2099-01-01T00:15:00Z' },
+        { qurl_id: 'q-second', qurl_link: 'https://q.test/second', expires_at: '2099-01-01T00:30:00Z' },
+      ];
+      globalThis.fetch = jest.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, links }) });
+      const result = await connector.mintLinks('res-1', { expiresAt: '2099-01-08T00:00:00Z', n: 2 });
+      expect(result).toEqual(links);
+      expect(result.map(link => link.expires_at)).toEqual(links.map(link => link.expires_at));
+    });
+
     describe('mint admission retry', () => {
       let wait;
       beforeEach(() => {
@@ -325,8 +377,8 @@ describe('Connector client — coverage boost', () => {
       });
       const mint = () => connector.mintLinks('res-1', { expiresAt: '2099-01-01T00:00:00Z', n: 1 });
 
-      it('retries zero-side-effect admission refusals with bounded backoff', async () => {
-        globalThis.fetch = jest.fn().mockImplementation(() => refused());
+      it.each(['request_admission_rejected', 'tenant_admission_rejected'])('retries zero-side-effect %s refusals with bounded backoff', async (code) => {
+        globalThis.fetch = jest.fn().mockImplementation(() => refused({ ...admission, code }));
         await expect(mint()).rejects.toMatchObject({ status: 429 });
         expect(globalThis.fetch).toHaveBeenCalledTimes(6);
         expect(wait.mock.calls.map(args => args[0])).toEqual([1000, 2000, 4000, 8000, 16000]);
@@ -435,6 +487,9 @@ describe('Connector client — coverage boost', () => {
         const getBody = captureMintBody();
         await connector.mintLinks('r_xyz', { expiresAt: '2099-01-01T00:00:00Z', n: 1, selfDestructSeconds: 30 });
         expect(getBody().session_duration).toBe('30s');
+        expect(require('../src/logger').info).toHaveBeenCalledWith('Minted links', {
+          resource_ref: resourceIdLogRef('r_xyz'), count: 1,
+        });
       });
 
       it('clamps 0.5 (fileviewer preset) to "1s" — qurl-service MinSessionDuration floor', async () => {
@@ -512,13 +567,14 @@ describe('Connector client — coverage boost', () => {
   });
 
   describe('throwConnectorError — quota_exceeded tagging', () => {
-    it('tags quota_exceeded when error string contains "quota exceeded"', async () => {
+    it('tags the structured quota code from the actionable 403 body', async () => {
       globalThis.fetch = jest.fn().mockResolvedValue({
         ok: false,
-        status: 502,
+        status: 403,
         text: async () => JSON.stringify({
           success: false,
-          error: 'QURL API error (403): quota exceeded: token limit per QURL reached (12/10)',
+          error: 'request rejected by upstream',
+          code: 'quota_exceeded',
           links: [],
         }),
       });
@@ -527,10 +583,10 @@ describe('Connector client — coverage boost', () => {
         await connector.mintLinks('res-1', { expiresAt: '2026-01-01T00:00:00Z', n: 1 });
         throw new Error('expected throw');
       } catch (e) {
-        expect(e.message).toMatch(/Connector mint_link failed \(502\)/);
-        expect(e.status).toBe(502);
+        expect(e.message).toMatch(/Connector mint_link failed \(403\)/);
+        expect(e.status).toBe(403);
         expect(e.apiCode).toBe('quota_exceeded');
-        expect(e.apiDetail).toMatch(/token limit per QURL reached/);
+        expect(e.apiDetail).toBeNull();
       }
     });
 
@@ -550,6 +606,14 @@ describe('Connector client — coverage boost', () => {
       } catch (e) {
         expect(e.apiCode).toBe('quota_exceeded');
       }
+    });
+
+    it('does not override a structured non-quota code with quota-like prose', async () => {
+      globalThis.fetch = jest.fn().mockResolvedValue({
+        ok: false, status: 403,
+        text: async () => JSON.stringify({ success: false, error: 'quota exceeded', code: 'forbidden', links: [] }),
+      });
+      await expect(connector.mintLinks('res-1', { expiresAt: '2026-01-01T00:00:00Z', n: 1 })).rejects.toMatchObject({ status: 403, apiCode: null, apiDetail: null });
     });
 
     it('leaves apiCode null for unknown errors (so callers fall through to generic)', async () => {
@@ -809,7 +873,7 @@ describe('Connector client — MD5 hash truncation in upload logs', () => {
 
     expect(logger.info).toHaveBeenCalledWith('Uploaded to connector', {
       md5_prefix: MD5_PREFIX,
-      resource_id: 'r1',
+      resource_ref: resourceIdLogRef('r1'),
     });
     assertNoFullHashLeaked();
   });
@@ -824,7 +888,7 @@ describe('Connector client — MD5 hash truncation in upload logs', () => {
 
     expect(logger.info).toHaveBeenCalledWith('Re-uploaded to connector (new resource)', {
       md5_prefix: MD5_PREFIX,
-      resource_id: 'r2',
+      resource_ref: resourceIdLogRef('r2'),
     });
     assertNoFullHashLeaked();
   });
@@ -842,7 +906,7 @@ describe('Connector client — MD5 hash truncation in upload logs', () => {
 
     expect(logger.info).toHaveBeenCalledWith('Uploaded JSON to connector', {
       md5_prefix: MD5_PREFIX,
-      resource_id: 'r3',
+      resource_ref: resourceIdLogRef('r3'),
     });
     assertNoFullHashLeaked();
   });
@@ -865,7 +929,7 @@ describe('Connector client — MD5 hash truncation in upload logs', () => {
 
     expect(logger.info).toHaveBeenCalledWith('Uploaded to connector', {
       md5_prefix: undefined,
-      resource_id: 'r4',
+      resource_ref: resourceIdLogRef('r4'),
     });
     assertNoFullHashLeaked();
   });
@@ -892,7 +956,7 @@ describe('Connector client — MD5 hash truncation in upload logs', () => {
 
     expect(logger.info).toHaveBeenCalledWith('Uploaded to connector', {
       md5_prefix: undefined,
-      resource_id: 'r5',
+      resource_ref: resourceIdLogRef('r5'),
     });
     assertNoFullHashLeaked();
   });
@@ -983,6 +1047,30 @@ describe('revokeMintedLinks — #1551 fail-closed contract', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  it('stops before another chunk on deadline and preserves confirmed children', async () => {
+    const budget = new AbortController();
+    const ids = Array.from({ length: 11 }, (_, i) => `q_budget_${i}`);
+    globalThis.fetch = jest.fn().mockImplementation(async () => {
+      budget.abort();
+      return revoked(...ids.slice(0, 10));
+    });
+    await expect(connector.revokeMintedLinks('res-1', ids, 'guild-key', { signal: budget.signal }))
+      .rejects.toMatchObject({ confirmedQurlIds: ids.slice(0, 10) });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    expect(globalThis.fetch.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(revokeOrdinaryLinks).not.toHaveBeenCalled();
+  });
+
+  it('never starts an SDK fallback after the shared deadline', async () => {
+    const budget = new AbortController();
+    globalThis.fetch = jest.fn().mockImplementation(async () => {
+      budget.abort();
+      throw new Error('transport failed');
+    });
+    await expect(connector.revokeMintedLinks('res-1', ['q_budget_1'], 'guild-key', { signal: budget.signal })).rejects.toThrow();
+    expect(revokeOrdinaryLinks).not.toHaveBeenCalled();
   });
 
   it('sends the caller credential and accepts reordered exact coverage', async () => {
@@ -1217,7 +1305,7 @@ describe('revokeMintedLinks — #1551 fail-closed contract', () => {
         .mockResolvedValue(refusal(429, { code: 'request_rate_limited' }));
 
       const outcome = await settle(connector.revokeMintedLinks('res-1', ids, 'guild-key'), 1000);
-      expect(outcome).toMatchObject({ status: 429 });
+      expect(outcome).toMatchObject({ status: 429, confirmedQurlIds: ids.slice(0, 10) });
       expect(revokeOrdinaryLinks.mock.calls).toEqual([['res-1', ids.slice(0, 10), 'guild-key']]);
       expect(globalThis.fetch).toHaveBeenCalledTimes(3);
       expect(logger.warn).toHaveBeenCalledWith('Minted link revoke incomplete', expect.objectContaining({
@@ -1310,6 +1398,36 @@ describe('revokeMintedLinks — #1551 fail-closed contract', () => {
     expect(logger.info).toHaveBeenCalledWith('Revoked minted links', expect.objectContaining({
       route_absent: false, fallback_count: 1,
     }));
+  });
+
+  it('retains connector and SDK child confirmations when a handoff is partial', async () => {
+    globalThis.fetch = jest.fn().mockResolvedValue(okJson({ success: true, results: [
+      { qurl_id: 'q_direct', status: 'revoked' },
+      { qurl_id: 'q_sdk_ok', status: 'not_connector_managed' },
+      { qurl_id: 'q_sdk_fail', status: 'not_connector_managed' },
+    ] }));
+    revokeOrdinaryLinks.mockRejectedValueOnce(Object.assign(new Error('partial SDK failure'), {
+      failedCount: 1, confirmedQurlIds: ['q_sdk_ok', 'q_foreign'],
+    }));
+    await expect(connector.revokeMintedLinks('res-1', ['q_direct', 'q_sdk_ok', 'q_sdk_fail'], 'guild-key'))
+      .rejects.toMatchObject({ confirmedQurlIds: ['q_direct', 'q_sdk_ok'] });
+    expect(revokeOrdinaryLinks).toHaveBeenCalledWith('res-1', ['q_sdk_ok', 'q_sdk_fail'], 'guild-key');
+  });
+
+  it('retains a known terminal child when the response omits a sibling', async () => {
+    globalThis.fetch = jest.fn().mockResolvedValue(revoked('q_ok'));
+    await expect(connector.revokeMintedLinks('res-1', ['q_ok', 'q_unknown'], 'guild-key'))
+      .rejects.toMatchObject({ confirmedQurlIds: ['q_ok'] });
+    expect(revokeOrdinaryLinks).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [[{ qurl_id: 'q_ok', status: 'revoked' }, { qurl_id: 'q_foreign', status: 'revoked' }]],
+    [[{ qurl_id: 'q_ok', status: 'revoked' }, { qurl_id: 'q_ok', status: 'revoked' }]],
+  ])('does not infer confirmations from a foreign or duplicated result set: %p', async results => {
+    globalThis.fetch = jest.fn().mockResolvedValue(okJson({ success: true, results }));
+    await expect(connector.revokeMintedLinks('res-1', ['q_ok', 'q_other'], 'guild-key'))
+      .rejects.toMatchObject({ confirmedQurlIds: [] });
   });
 
   it('rethrows the connector 5xx error, carrying the SDK fallback diagnosis, when both fail', async () => {
@@ -1571,12 +1689,45 @@ describe('revokeMintedLinks — real SDK fallback seam', () => {
     ));
     expect(resourceDeletes).toEqual([]);
   });
+  it('preserves exact child progress through the real SDK fallback', async () => {
+    const connector = require('../src/connector');
+    const json = (status, body) => ({
+      ok: status < 300, status, headers: { get: () => null }, json: async () => body,
+    });
+    globalThis.fetch = jest.fn()
+      .mockResolvedValueOnce({ ok: false, status: 404 })
+      .mockResolvedValueOnce(json(200, { data: { resource_id: PUBLIC_KEY_RESOURCE_ID, crid: CRID_RESOURCE_ID, qurls: [] } }))
+      .mockResolvedValueOnce(json(204))
+      .mockResolvedValueOnce(json(404, { error: { status: 404, code: 'not_found', title: 'not found' } }));
+    await expect(connector.revokeMintedLinks(PUBLIC_KEY_RESOURCE_ID, ['q_aaaaaaaaaa1', 'q_aaaaaaaaaa2'], 'guild-key'))
+      .rejects.toMatchObject({ failedCount: 1, confirmedQurlIds: ['q_aaaaaaaaaa1'] });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(4);
+  });
+
 });
 
 describe('revoke chunk size', () => {
   afterEach(() => {
     jest.dontMock('../src/qurl');
     jest.resetModules();
+  });
+
+  it.each([undefined, NaN, 0, -1, 0.5])('rejects an unusable SDK revoke cap %p at module load', cap => {
+    jest.resetModules();
+    jest.doMock('../src/qurl', () => ({ ...jest.requireActual('../src/qurl'), REVOKE_BATCH_MAX_IDS: cap }));
+    expect(() => require('../src/connector')).toThrow('Invalid connector revoke chunk size');
+  });
+
+  it.each([0, -1, 1.5, 101, NaN])('rejects invalid mint count %p before network work or an over-mint alarm', async n => {
+    jest.resetModules();
+    jest.dontMock('../src/qurl');
+    const connector = require('../src/connector');
+    const logger = require('../src/logger');
+    logger.error.mockClear();
+    globalThis.fetch = jest.fn();
+    await expect(connector.mintLinks('res-1', { n })).rejects.toThrow('Invalid link count');
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   it('never hands the SDK fallback a chunk larger than its cap', async () => {
