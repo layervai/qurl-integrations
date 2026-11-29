@@ -76,13 +76,16 @@ legacy static invite links do not complete installation after it is enabled.
 
 The Add to Discord flow prompts the installing admin to sign in to qURL and
 connects the server automatically. For a bot that is already installed, a
-server admin can run `/qurl setup` to complete or replace that connection. The
+server admin can run `/qurl setup` to complete or replace a connection for the
+same qURL owner. A different owner is refused. The
 key is stored **encrypted at rest** and scoped to the server. Run `/qurl status`
 to confirm the connection.
 
 Every Add to Discord and `/qurl setup` asks for a fresh qURL sign-in, even if
 the browser is already signed in, so a guild is never silently bound to
-whichever qURL account that browser session belongs to.
+whichever qURL account that browser session belongs to. See
+[setup ownership and recovery](docs/setup-ownership.md) for legacy keys and
+operator-assisted recovery.
 
 ### 3. Share
 
@@ -98,12 +101,17 @@ invalidate the links from any previous send.
 
 ## Child revocation rollout
 
-This release upgrades `@layervai/qurl` from 0.6.x to 2.x. Detect uses CRIDs
+This release uses `@layervai/qurl` 4.3.1. Native detect completes the NHP
+cookie proof instead of treating its first challenge as platform busy. It uses CRIDs
 and binds the signed link to the expected CRID. The image omits the optional
 native state store; the bot does not use producer state.
 
-Deploy and validate the connector revoke endpoint before deploying this
-consumer. Until that endpoint is enabled, ordinary children use the SDK
+For feature activation, deploy and validate the connector revoke endpoint
+before enabling consumer revocation. A preparation deployment may replace the
+legacy caller while the connector endpoint remains off. Keep existing grants
+and callbacks, drain every old replica, and reconcile historical sends before
+changing owners or enabling the endpoint. This preparation does not qualify
+production revocation. Until that endpoint is enabled, ordinary children use the SDK
 fallback. Watermarked children cannot be confirmed through that fallback;
 the send stays available for retry. Legacy send rows with no usable `qurl_id`
 also remain unconfirmed after endpoint activation; deleting their shared parent
@@ -112,6 +120,33 @@ after one bounded retry, without an SDK fallback. Revoke buttons and selects
 share a process-local guard for each sender and send. The guard remains active
 after the 13-minute result wait while revocation continues. Store checks still
 enforce ownership and prevent new recipients across processes.
+
+Guild setup verifies the key owner through `/v1/me` and saves `qurl_owner_id`
+with the encrypted key in the same update. The subscription registry also
+publishes the verified fallback owner in `__default_owner__`; it refuses to
+change that owner automatically. Default discovery is strict: malformed upstream
+rows or a marker conflict keep default delivery closed while BYOK stays
+available. Persistent discovery or marker failures emit
+`qurl_webhook_default_discovery_fail` once per outage at the third failed scan. Deploy this binding producer and reconcile
+existing configured guilds before enabling connector guild-owner enforcement.
+During a default-owner cutover, drain old replicas before updating the marker.
+Historical attribution without a verified owner stays retained but must not
+identify recipients. The coordinated rollout is tracked in infrastructure
+issue #1555 and the #1664 rollout ledger.
+
+When the connector keeps the previous owner's shared-tunnel children, preserve
+its existing Discord webhook before changing the bot default key. After the
+updated callers deploy and old callers drain, store one operator-managed
+`__connector_webhook__` row in `guild_configs`: `webhook_owner_id`, `webhook_id`,
+and `webhook_secret` encrypted with the existing application key. Do not store
+`qurl_api_key` or `qurl_owner_id` in this row. Verify the exact owner, webhook ID,
+canonical callback URL, and current secret first. This metadata keeps the
+receiver's connector-owner entry while the new default owner is discovered.
+Guild setup for an alias of the connector owner reuses this subscription with
+read-only discovery; it cannot rotate its secret. Missing or conflicting
+bindings fail closed. Drain old-owner send writers and reconcile active sends
+before the default-key cutover; preserve the connector key and shared parent.
+
 
 Before deployment, configure alarms for `Connector mint_link returned a link
 without a valid qurl_id`, `Connector mint_link over-minted`, `Connector mint_link
@@ -136,7 +171,8 @@ the resource in the owner-scoped store before taking action. Update saved
 queries that used the old raw ID fields.
 
 Each mint request allows 65 seconds for the connector’s 55-second deadline
-and response transport. Only the connector’s `request_admission_rejected` 429
+and response transport. Only the connector’s `request_admission_rejected` or
+`tenant_admission_rejected` 429
 with `success: false` and an empty `links` array is retried, up to five times,
 with bounded backoff and a 100-second total mint budget. Other errors and
 partial results are never retried. A failing mint and its cleanup can take
@@ -162,6 +198,7 @@ setup) means required to use that feature.
 | `DISCORD_TOKEN` | Yes | Discord bot token |
 | `DISCORD_CLIENT_ID` | Customer install | Numeric Discord application ID for the one-click Add to Discord flow; `PLACEHOLDER` or a malformed value disables that flow |
 | `DISCORD_CLIENT_SECRET` | Customer install | Discord OAuth2 client secret for the one-click Add to Discord flow |
+| `DISCORD_INSTALL_HASHED_STATE` | Rollout | `false` by default. Enable after every callback replica supports hashed state. Invalid values disable customer install. See the install-state rollout below. |
 | `QURL_API_KEY` | `/qurl detect`; Production when `QURL_WEBHOOK_SECRET` is set | Requires `qurl:read` and `qurl:write` for detect; also the fallback for send operations without a server key from `/qurl setup`. |
 | `QURL_ENDPOINT` | No | qURL API base URL (defaults to production; localhost in dev) |
 | `QURL_WEBHOOK_SECRET` | Default webhook | Shared HMAC secret written by the registrar Lambda; required in every process that links guild webhooks when a default subscription exists. |
@@ -170,7 +207,7 @@ setup) means required to use that feature.
 | `BASE_URL` | OAuth setup | Public `https://` origin of the bot; required to complete OAuth setup (defaults to `http://localhost:3000`). Local customer-install testing must use `localhost` or HTTPS because its `__Host-` session cookie is always `Secure`. |
 | `AUTH0_EMAIL_CONNECTION` | No | Auth0 connection pinned on setup/install authorize redirects (e.g. `email`). Unset or `PLACEHOLDER` sends no pin; a malformed value blocks every `/qurl setup` entry path until corrected. |
 | `RATE_LIMIT_INSTALL_MAX_REQUESTS` | No | Per-IP ceiling for the public `/oauth/discord/install` page per rate-limit window (default 120). Completed installs are still bounded by `RATE_LIMIT_MAX_REQUESTS` (two callback slots per install). Both limits are per bot task, not global. |
-| `KEY_ENCRYPTION_KEY` | Production | 32 random bytes, base64 — encrypts stored keys at rest |
+| `KEY_ENCRYPTION_KEY` | Production and guild setup | 32 random bytes, base64 — encrypts stored keys at rest |
 | `METRICS_TOKEN` | Production | Bearer token guarding the `/metrics` endpoint |
 | `MAP_COMMAND_ENABLED` | No | Set to `true` to enable `/qurl map` (default off) |
 | `DETECT_COMMAND_ENABLED` | No | Set to `true` to enable `/qurl detect` (default off) |
@@ -251,8 +288,8 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 ```
 
 In production the process refuses to boot without `KEY_ENCRYPTION_KEY` and
-`METRICS_TOKEN`. In local development, leaving `KEY_ENCRYPTION_KEY` unset stores
-keys in plaintext with a loud warning.
+`METRICS_TOKEN`. Guild setup also requires `KEY_ENCRYPTION_KEY` in local development.
+Without it, the bot refuses to store a guild API key.
 
 The bot's Discord application must have the **Server Members Intent** privileged
 gateway intent enabled (Developer Portal → Bot → Privileged Gateway Intents).
@@ -302,16 +339,11 @@ still don't show, confirm the bot was invited with the **Use Application
 Commands** permission.
 
 **Add Recipients failed after a storage timeout** — a final guarded transaction
-can commit while its response is lost. The handler sends no DMs and tries to
-revoke the qURLs just minted for the new recipients. Successful cleanup can
-leave `qurl_sends` rows that
-point at revoked children. Treat those as failed-delivery residue during
-status/revoke triage. The sender sees “Failed to save link records. Recipients
-were not messaged.” Find `recordQURLSendBatch failed in addRecipients; aborting
-before DMs` and the same send ID in cleanup logs. `Failed to clean up freshly
-minted Add Recipients qURL resources` or `Add Recipients cleanup still running
-at its wait budget` means revocation is unconfirmed. Use the send ID and available cleanup
-references to investigate which grants remain before manual cleanup.
+can commit while its response is lost. The bot sends no DMs and tries to revoke
+the qURLs just minted for the new recipients. Successful cleanup can leave
+`qurl_sends` rows pointing at revoked children; treat these as failed-delivery
+residue during status/revoke triage. If cleanup fails or exceeds its wait
+budget, revocation is unconfirmed. Check the grants before manual row cleanup.
 
 ## License
 
@@ -319,8 +351,47 @@ references to investigate which grants remain before manual cleanup.
 
 Setup and install cookies use `__Host-` names with `Secure`, `HttpOnly`,
 `SameSite=Lax`, and `Path=/`. Use HTTPS (or browser-supported localhost) for
-local setup tests. Deploying this change invalidates older setup cookies;
-admins with an in-flight setup must start again.
+local setup tests. Cookies from deployments that used older cookie names do
+not qualify; those admins must start again. The hashed-state rollout below
+preserves the current cookie format and active install callbacks.
+
+### Install-state rollout
+
+The callback accepts a SHA-256 hash of the browser's private session cookie as
+OAuth state, with cookie syntax, expiry, and constant-time comparison enforced.
+This follows [RFC 6749 section 10.12](https://www.rfc-editor.org/rfc/rfc6749#section-10.12).
+
+1. Deploy hash-capable callbacks to every replica with
+   `DISCORD_INSTALL_HASHED_STATE=false`. Older callback replicas can finish their
+   work while newly issued install URLs still use the legacy format.
+2. Confirm every callback replica runs the new code. Set
+   `DISCORD_INSTALL_HASHED_STATE=true` through normal deployment. New install URLs
+   carry only the hash. Existing legacy callbacks remain valid until their
+   original 30-minute expiry, so active installs can still finish.
+3. Test the browser flow across replicas and reject a copied URL without its
+   original cookie. Never log the cookie. During rollback, retain hash-capable
+   callbacks until 30 minutes after the last hashed install was minted. Setting
+   the switch back to false is safe on the current code. Older binaries cannot
+   verify hashed states, so do not deploy them until that window drains.
+
+The source change alone does not complete this rollout. Keep the related item
+in #1456 open until fleet adoption and the real browser install pass.
+
+### Sandbox mint-failure audit canary
+
+`MINT_FAILURE_CANARY_ENABLED=true` enables a synthetic audit sample at process
+startup and once an hour, only when `QURL_ENDPOINT` has the sandbox host
+`api.layerv.xyz`. The flag defaults off. The canary uses the same failure audit
+function as `/qurl send`, with `synthetic=true` and
+`send_id=TEST-mint-failure-canary`. It sends no Discord message and creates no
+qURL, resource, token or other authority. Shutdown stops its timer.
+
+Deploy the capable bot image and the infra filters that exclude synthetic
+samples from customer metrics before enabling the Sandbox flag. Companion
+infra PR #1813 adds separate per-role CloudWatch metrics and labeled
+missing-sample alarms. Keep the flag off until those filters are live. The alarms
+check three consecutive hourly windows. This checks the audit path, not whether
+a customer can send a file. Production must keep the flag off.
 
 ### Guild scope in the revoke menu
 

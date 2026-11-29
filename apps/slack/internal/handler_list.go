@@ -417,12 +417,8 @@ func (h *Handler) processListResources(ctx context.Context, log *slog.Logger, va
 
 	// `/qurl list` shows the channel's mintable resources — tunnels AND URL
 	// resources — scoped to the channel allow-set, so every member sees exactly
-	// the resources they could `/qurl get` here, no more. The listing is driven by
-	// paging the owner's resources until every allow-set member has been seen
-	// (#590): a resource protected in this channel can no longer be missed for
-	// sorting past a fixed scan window, because the walk doesn't stop at one. The
-	// common case — every exposed resource on the first page — still costs a
-	// single request.
+	// the resources they could `/qurl get` here, no more. Selected metadata avoids
+	// scanning the owner's catalog when a channel binding no longer resolves.
 	resources, err := h.fetchAllowedResources(ctx, log, c, allowed)
 	if err != nil {
 		_ = h.postResponse(log, responseURL, ":warning: "+mapListResourcesError(log, teamID, err))
@@ -672,10 +668,19 @@ func fetchResourceMetadata(ctx context.Context, log *slog.Logger, c *client.Clie
 		return []client.Resource{}, nil
 	}
 	ids := make([]string, 0, len(allowed))
+	invalid := 0
 	for id := range allowed {
-		if !isLegacyDirectURLBinding(id) {
-			ids = append(ids, id)
+		if isLegacyDirectURLBinding(id) {
+			continue
 		}
+		if id == "" || strings.TrimSpace(id) != id || len(id) > client.ResourceBatchGetMaxIDBytes {
+			invalid++
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if invalid > 0 {
+		log.Warn("list: ignored malformed stored resource bindings", "count", invalid)
 	}
 	if len(ids) == 0 {
 		return []client.Resource{}, nil
