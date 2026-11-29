@@ -583,33 +583,20 @@ if (isGateway && !config.ENABLE_GATEWAY_RESUME) {
 // eventPublisher.publish remains the load-bearing INTERACTION_CREATE
 // gate.
 //
-// registerCommands fires only on the FIRST READY in this process.
-// Discord delivers RESUMED (not READY) on a successful resume,
-// but READY *can* land twice: a >60s outage expires the resume
-// buffer, RESUME is rejected, fresh IDENTIFY yields a fresh READY.
-// The once-flag mirrors the legacy path's `client.once('ready', …)`.
+// Register once after either session acknowledgement; a restored session sends
+// RESUMED without READY or application metadata in this process.
+// READY may arrive again after a failed resume; retry registration after failures.
 if (isGateway && config.ENABLE_GATEWAY_RESUME && gatewayShim) {
   let commandsRegistered = false;
   gatewayShim.onDispatch(({ data }) => {
-    if (data?.t === 'READY' && !commandsRegistered) {
-      const appId = gatewayShim.getAppId();
-      if (!appId) {
-        // READY without application.id is a degenerate Discord shape
-        // (the spec requires it). Skip registration rather than
-        // route a request through `/applications/null/commands`,
-        // and don't latch commandsRegistered so a subsequent
-        // well-formed READY can recover.
-        logger.warn('registerCommands (shim path) skipped: appId not populated by READY');
-      } else {
-        commandsRegistered = true;
-        // Previous-scope cleanup uses explicit config, not a guild cache.
-        registerCommands({
-          rest: gatewayShim.getRest(),
-          appId,
-        }).catch((err) => {
+    if ((data?.t === 'READY' || data?.t === 'RESUMED') && !commandsRegistered) {
+      commandsRegistered = true;
+      registerCommands({ rest: gatewayShim.getRest(), appId: gatewayShim.getAppId() })
+        .then(success => { commandsRegistered = success; })
+        .catch((err) => {
+          commandsRegistered = false;
           logger.error('registerCommands (shim path) failed', { error: err.message });
         });
-      }
     }
     noteGatewayActivity();
     eventPublisher.publish(data);
