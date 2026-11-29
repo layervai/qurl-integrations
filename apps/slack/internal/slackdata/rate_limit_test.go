@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -615,6 +616,44 @@ func TestRateLimitIndexGoldenProtocol(t *testing.T) {
 		scope := strings.TrimPrefix(key, rateLimitTeamPrefix(fixture.TeamID))
 		if key != fixture.CounterKey || rateLimitPartition(fixture.TeamID, scope[:1]) != fixture.Partition {
 			t.Errorf("%s/%s: key=%q partition=%q, want %q / %q", fixture.TeamID, fixture.UserID, key, rateLimitPartition(fixture.TeamID, scope[:1]), fixture.CounterKey, fixture.Partition)
+		}
+	}
+}
+
+func TestLegacyCounterPartitionFollowsOnlySuccessfulWrites(t *testing.T) {
+	for _, future := range []bool{false, true} {
+		for _, exhausted := range []bool{false, true} {
+			name := fmt.Sprintf("future=%t/exhausted=%t", future, exhausted)
+			t.Run(name, func(t *testing.T) {
+				ddb := newRateLimitDDB(true)
+				store := newRateLimitStore(ddb)
+				store.RateLimitEnabled = true
+				window := store.Now().Unix()
+				if future {
+					window += int64(time.Hour / time.Second)
+				}
+				count := int64(1)
+				if exhausted {
+					count = int64(defaultRateLimitLimit)
+				}
+				key := rateLimitKey(testRateLimitTeamID, testRateLimitUserID)
+				ddb.items[key] = map[string]ddbtypes.AttributeValue{
+					attrSlackTeamID: stringAttr(key), attrRateLimitWindow: numberAttr(window),
+					attrRateLimitCount: numberAttr(count), attrRateLimitExpiresAt: numberAttr(window + 7200),
+				}
+				allowed, _, err := store.CheckRateLimit(context.Background(), testRateLimitUserID, testRateLimitTeamID)
+				if err != nil || allowed == exhausted {
+					t.Fatalf("allowed=%t err=%v", allowed, err)
+				}
+				partition := readString(ddb.items[key], attrRateLimitPartition)
+				want := "7083a9b052bfa93936e9d6bdd90eb21cf52832dad031599bb7e6c507ba927385#a"
+				if exhausted {
+					want = ""
+				}
+				if partition != want {
+					t.Fatalf("partition=%q want=%q", partition, want)
+				}
+			})
 		}
 	}
 }

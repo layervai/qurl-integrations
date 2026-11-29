@@ -19,6 +19,7 @@ type dynamoDBScanner interface {
 }
 
 const (
+	// TODO(upstream-contract): sparse GSI and #1782/backfill share the sha256hex#nibble vectors.
 	attrRateLimitPartition = "rate_limit_partition"
 	// ErrCodeRateLimitClockSkew requires operator review, not a counter reset.
 	ErrCodeRateLimitClockSkew = "rate_limit_clock_skew"
