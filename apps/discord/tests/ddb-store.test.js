@@ -13,8 +13,11 @@ jest.mock('../src/logger', () => ({
   audit: jest.fn(),
 }));
 
-// Keep the ciphertext envelope for store assertions. crypto.test.js covers
-// real keys; the strict mock also tests that failed encryption prevents writes.
+// Mock crypto wrapper: pass-through so tests can assert on plaintext
+// that flows into the DDB Item. Real encryption + the encrypt
+// fail-closed behavior are exercised by crypto.test.js. encrypt
+// is a jest.fn so the no-KEK regression test below can override its
+// implementation per-call without a shared mutable flag.
 function mockCiphertext(value) {
   return `enc:v1:IV:TAG:${Buffer.from(value || '').toString('hex')}`;
 }
@@ -2642,6 +2645,119 @@ describe('ddb-store boot-time AWS_REGION validation', () => {
     const result = spawnDdbStoreBootWithRegion('us-west-2');
     expect(result.status).toBe(0);
     expect(result.stderr).not.toMatch(/AWS_REGION/);
+  });
+});
+
+describe('revoke work deadline', () => {
+  it('passes the same deadline through intent reads and writes', async () => {
+    const signal = new AbortController().signal;
+    ddbMock.on(GetCommand).resolves({ Item: { sender_discord_id: 'sender-1' } });
+    ddbMock.on(UpdateCommand).resolves({});
+    expect(await store.markSendRevoking('send-1', 'sender-1', { signal })).toBe(true);
+    for (const call of ddbMock.calls()) expect(call.args[1]).toEqual({ abortSignal: signal });
+  });
+
+  it('stops before the next send metadata page when the deadline expires', async () => {
+    const budget = new AbortController();
+    ddbMock.on(QueryCommand).callsFake(() => {
+      budget.abort();
+      return { Items: [], LastEvaluatedKey: { send_id: 'send-1', recipient_discord_id: 'next' } };
+    });
+    await expect(store.getSendItems('send-1', 'sender-1', { consistentRead: true, signal: budget.signal })).rejects.toThrow();
+    expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(1);
+    expect(ddbMock.commandCalls(QueryCommand)[0].args[1]).toEqual({ abortSignal: budget.signal });
+  });
+
+  it('does not start finalization after the deadline', async () => {
+    const budget = new AbortController();
+    budget.abort();
+    await expect(store.markSendRevoked('send-1', 'sender-1', { signal: budget.signal })).rejects.toThrow();
+    expect(ddbMock.calls()).toHaveLength(0);
+  });
+});
+
+
+describe('authoritative link expiry persistence', () => {
+  beforeEach(() => {
+    ddbMock.on(PutCommand).resolves({});
+    ddbMock.on(BatchWriteCommand).resolves({});
+  });
+  test('single and batch writes retain epoch seconds without replacing requested duration', async () => {
+    const row = { sendId: 'expiry-send', senderDiscordId: 'sender', recipientDiscordId: 'recipient', resourceId: 'resource', resourceType: 'file', qurlLink: 'https://q.test/1', expiresIn: '24h', expiresAt: 1800000900 };
+    await store.recordQURLSend(row);
+    expect(ddbMock.commandCalls(PutCommand).at(-1).args[0].input.Item).toEqual({
+      send_id: row.sendId, sender_discord_id: row.senderDiscordId, recipient_discord_id: row.recipientDiscordId,
+      resource_id: row.resourceId, resource_type: row.resourceType, qurl_link: row.qurlLink,
+      expires_at: row.expiresAt, expires_in: row.expiresIn, dm_status: 'pending', created_at: expect.any(String),
+      channel_id: undefined, target_type: undefined,
+    });
+    await store.recordQURLSendBatch([row]);
+    const request = ddbMock.commandCalls(BatchWriteCommand).at(-1).args[0].input;
+    const item = Object.values(request.RequestItems)[0][0].PutRequest.Item;
+    expect(item).toMatchObject({ expires_at: 1800000900, expires_in: '24h' });
+  });
+  test.each([null, '1800000900', NaN, Infinity, 1.5, 0, -1])('invalid expiry %s in a later chunk fails before any write', async expiresAt => {
+    const sends = Array.from({ length: 26 }, (_, i) => ({ sendId: 'expiry-send', senderDiscordId: 'sender', recipientDiscordId: `recipient${i}`, resourceId: 'resource', resourceType: 'file', qurlLink: 'https://q.test/1', expiresIn: '24h', expiresAt: i === 25 ? expiresAt : 1800000900 }));
+    await expect(store.recordQURLSendBatch(sends)).rejects.toThrow(/expiry/i);
+    expect(ddbMock.calls()).toHaveLength(0);
+  });
+});
+
+
+test('single send expiry validation runs before its write', async () => {
+  await expect(store.recordQURLSend({ expiresAt: null })).rejects.toThrow(/expiry/i);
+  expect(ddbMock.calls()).toHaveLength(0);
+});
+
+
+describe('sender count availability', () => {
+  test('a missing aggregate is unknown, while a present zero is valid', async () => {
+    ddbMock.on(BatchGetCommand).resolves({ Responses: {} });
+    await expect(store.getSendViewedCount('missing', 20000)).rejects.toThrow('unavailable');
+    ddbMock.on(BatchGetCommand).resolves({ Responses: { 'test-prefix-qurl-views': [{ viewed_count: 0 }] } });
+    await expect(store.getSendViewedCount('s1', 20000)).resolves.toBe(0);
+  });
+
+  test.each([-1, 0.5, '3'])('a malformed shard is unknown (%s)', async count => {
+    ddbMock.on(BatchGetCommand).resolves({ Responses: { 'test-prefix-qurl-views': [{ viewed_count: count }] } });
+    await expect(store.getSendViewedCount('s1', 20000)).rejects.toThrow('invalid');
+  });
+
+  test('persistent unprocessed shard keys cannot return a partial sum', async () => {
+    ddbMock.on(BatchGetCommand).resolves({ Responses: { 'test-prefix-qurl-views': [{ viewed_count: 1 }] },
+      UnprocessedKeys: { 'test-prefix-qurl-views': { Keys: [{ qurl_id: '__send_view_count__s1#63' }] } } });
+    await expect(store.getSendViewedCount('s1', 20000)).rejects.toThrow('incomplete');
+    expect(ddbMock.commandCalls(BatchGetCommand)).toHaveLength(2);
+  });
+});
+
+describe('connector webhook metadata', () => {
+  it('reads the protected secret consistently without an API key', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: {
+      guild_id: '__connector_webhook__', webhook_owner_id: 'usr_connector',
+      webhook_id: 'wh_connector', webhook_secret: mockCiphertext('secret'),
+    } });
+    expect(await store.getConnectorWebhookBinding()).toEqual({
+      ownerId: 'usr_connector', webhookId: 'wh_connector', webhookSecret: 'secret',
+    });
+    expect(ddbMock.commandCalls(GetCommand)[0].args[0].input.ConsistentRead).toBe(true);
+  });
+  it('allows absent metadata before the owner cutover', async () => {
+    ddbMock.on(GetCommand).resolves({});
+    expect(await store.getConnectorWebhookBinding()).toBeNull();
+  });
+  it.each([{ qurl_api_key: 'key' }, { qurl_api_key: '' }, { qurl_owner_id: null }, { qurl_owner_id: 'usr' }, { webhook_secret: '' }, { webhook_secret: 'plaintext' }])(
+    'rejects invalid protected metadata: %j', async (invalid) => {
+      ddbMock.on(GetCommand).resolves({ Item: {
+        webhook_owner_id: 'usr_connector', webhook_id: 'wh_connector', webhook_secret: mockCiphertext('secret'), ...invalid,
+      } });
+      await expect(store.getConnectorWebhookBinding()).rejects.toThrow();
+    },
+  );
+  it('rejects setup at the reserved metadata key', async () => {
+    await expect(store.setGuildApiKey('__connector_webhook__', 'key', 'admin', 'paste', 'usr'))
+      .rejects.toThrow('Reserved');
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
   });
 });
 

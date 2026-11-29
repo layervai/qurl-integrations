@@ -11,7 +11,6 @@ const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
 const {
   createGatewaySessionStore,
   DEFAULT_WRITE_THROTTLE_MS,
-  MAX_IN_FLIGHT_WRITES,
 } = require('../src/gateway-session-store');
 
 // Helper to build the standard test store + mocks. Each test calls
@@ -610,7 +609,7 @@ describe('ordered checkpoint writes', () => {
     expect(ddbMock.commandCalls(PutCommand).at(-1).args[0].input.Item.session_id).toBe('new');
   });
 
-  test('an explicit null-clear follows old writes and final flush retries it', async () => {
+  test('an explicit null-clear follows old writes at final flush', async () => {
     let release;
     const { store, ddbMock } = makeStore();
     ddbMock.on(PutCommand).callsFakeOnce(() => new Promise(resolve => { release = resolve; })).resolves({});
@@ -620,7 +619,7 @@ describe('ordered checkpoint writes', () => {
     expect(store.retrieveSessionInfo('0:1')).toBeNull();
     release({});
     await store.flushFinal();
-    expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(2);
+    expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(1);
   });
 
   test('a hydrated standby that never updates cannot overwrite its active peer', async () => {
@@ -631,4 +630,36 @@ describe('ordered checkpoint writes', () => {
     expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
     expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(0);
   });
+});
+
+test('stop drops queued checkpoint work after lease loss', async () => {
+  let release;
+  const { store, ddbMock } = makeStore();
+  ddbMock.on(PutCommand).callsFakeOnce(() => new Promise(resolve => { release = resolve; })).resolves({});
+  store.updateSessionInfo('0:1', sessionInfo({ sessionId: 'old' }));
+  store.updateSessionInfo('0:1', sessionInfo({ sessionId: 'queued' }));
+  store.stop();
+  release({});
+  await store._awaitInFlightForTest();
+  expect(ddbMock.commandCalls(PutCommand)).toHaveLength(1);
+});
+
+test('coalescing warnings reset counts, respect the minute budget and handle clock rollback', async () => {
+  let release;
+  let now = 100000;
+  const { store, ddbMock, logger } = makeStore({ clock: () => now });
+  ddbMock.on(PutCommand).callsFakeOnce(() => new Promise(resolve => { release = resolve; })).resolves({});
+  store.updateSessionInfo('0:1', sessionInfo());
+  for (const time of [101000, 160999, 161000, 1000]) {
+    now = time;
+    store.updateSessionInfo('0:1', sessionInfo({ sessionId: String(time) }));
+  }
+  expect(logger.warn.mock.calls.map(([, fields]) => fields)).toEqual([
+    { in_flight_writes: 1, skipped_writes: 1 },
+    { in_flight_writes: 1, skipped_writes: 2 },
+    { in_flight_writes: 1, skipped_writes: 1 },
+  ]);
+  store.stop();
+  release({});
+  await store._awaitInFlightForTest();
 });
