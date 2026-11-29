@@ -1,8 +1,8 @@
 // Package main is the HTTP entrypoint for the Slack integration.
 //
 // Runs as a long-lived process behind an ALB on Fargate. Listens on
-// :8080, terminates gracefully on SIGTERM (Fargate's task-stop signal,
-// sent 30s before SIGKILL).
+// PORT (default 8080) and terminates gracefully on SIGTERM
+// (Fargate's task-stop signal, sent 30s before SIGKILL).
 package main
 
 import (
@@ -30,13 +30,13 @@ import (
 	"github.com/layervai/qurl-integrations/apps/slack/internal/oauth"
 	"github.com/layervai/qurl-integrations/apps/slack/internal/slackdata"
 	"github.com/layervai/qurl-integrations/apps/slack/internal/slackinstall"
+	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
 	"github.com/layervai/qurl-integrations/shared/auth"
 	"github.com/layervai/qurl-integrations/shared/client"
 	"github.com/layervai/qurl-integrations/shared/observability"
 )
 
 const (
-	listenAddr                    = ":8080"
 	envQURLConnectorImage         = "QURL_IMAGE"
 	envQURLConnectorImageFallback = "QURL_IMAGE_FALLBACK"
 	envQURLS3OriginImage          = "QURL_S3_ORIGIN_IMAGE"
@@ -162,9 +162,24 @@ func runOperatorSubcommand(args []string, stdout, stderr io.Writer) (bool, error
 	return true, runSlackMarkdownRendererValidationCLI(args[2:], stdout)
 }
 
+func listenAddressFromPort(raw string) (string, error) {
+	if raw == "" {
+		return ":8080", nil
+	}
+	port, err := strconv.Atoi(raw)
+	if err != nil || port < 1 || port > 65535 {
+		return "", errors.New("PORT must be an integer from 1 through 65535")
+	}
+	return ":" + strconv.Itoa(port), nil
+}
+
 // run holds the full server lifecycle so `defer stop()` releases the
 // signal handler before main reaches os.Exit on the error path.
 func run() error {
+	listenAddr, err := listenAddressFromPort(os.Getenv("PORT"))
+	if err != nil {
+		return err
+	}
 	// Required env vars are explicit by design: a missing QURL_ENDPOINT
 	// previously fell back to the sandbox URL, which is the kind of silent
 	// misconfiguration that ships a prod deploy at sandbox.
@@ -192,6 +207,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	linkOrigin, linkSiteAccessURL, err := readLinkSiteConfig()
+	if err != nil {
+		return err
+	}
+	// An unset QURL_LINK_ORIGIN means production's link site, so name it here.
+	slog.Info("CRID entry pages configured", "link_origin", linkOrigin, "link_site_unlock", linkSiteAccessURL != "")
 
 	// DDBProvider reads the workspace_state table populated by
 	// /oauth/qurl/callback. Missing WORKSPACE_STATE_TABLE fails
@@ -360,6 +381,8 @@ func run() error {
 		TunnelHub:                      tunnelHub,
 		S3OriginImage:                  s3OriginImage,
 		ConnectorAPIURL:                connectorAPIURL,
+		LinkOrigin:                     linkOrigin,
+		LinkSiteAccessURL:              linkSiteAccessURL,
 		PostFeedback:                   postFeedback,
 		NewClient: func(apiKey string) *client.Client {
 			return client.New(qurlEndpoint, apiKey,
@@ -549,41 +572,64 @@ func registerOptionalSetupRoutes(ctx context.Context, rootMux *http.ServeMux, pr
 	return nil
 }
 
+// defaultLinkOrigin is production's qURL link site.
+const defaultLinkOrigin = "https://qurl.link"
+
+// readLinkSiteConfig reads QURL_LINK_ORIGIN (default: production's link site)
+// and the optional QURL_LINK_SITE_ACCESS_URL, which unlocks a private link site.
+// Both reach users as links, so each must be an absolute https URL without
+// credentials, and the origin has no path, query or fragment.
+func readLinkSiteConfig() (origin, accessURL string, err error) {
+	origin = strings.TrimRight(strings.TrimSpace(os.Getenv("QURL_LINK_ORIGIN")), "/")
+	if origin == "" {
+		origin = defaultLinkOrigin
+	}
+	accessURL = strings.TrimSpace(os.Getenv("QURL_LINK_SITE_ACCESS_URL"))
+	// The fallback text carries both values raw: Slack reads <, >, | and & as
+	// markup, and a space ends the link (url.Parse allows < and > in a host and a
+	// space in a path).
+	for _, v := range [...]struct{ name, value string }{{"QURL_LINK_ORIGIN", origin}, {"QURL_LINK_SITE_ACCESS_URL", accessURL}} {
+		if strings.ContainsAny(v.value, "<>|& ") {
+			return "", "", fmt.Errorf("%s must not contain <, >, |, & or a space", v.name)
+		}
+	}
+	// Only a bare origin round-trips as https:// + host: credentials, a path, a
+	// query or a fragment (even an empty `?` or `#`) all break the equality. An
+	// empty port survives it, so the trailing colon is checked on its own.
+	if u, parseErr := url.Parse(origin); parseErr != nil || "https://"+u.Host != origin || strings.HasSuffix(origin, ":") {
+		return "", "", errors.New("QURL_LINK_ORIGIN must be an https:// origin without a path, query or fragment")
+	}
+	if accessURL != "" {
+		if u, parseErr := url.Parse(accessURL); parseErr != nil || u.Scheme != "https" || u.Host == "" || strings.HasSuffix(u.Host, ":") || u.User != nil {
+			return "", "", errors.New("QURL_LINK_SITE_ACCESS_URL must be an absolute https URL without credentials or an empty port")
+		}
+	}
+	return origin, accessURL, nil
+}
+
 func connectorAPIURLFromEndpoint(raw string) (endpoint, apiURL string, err error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	endpoint, apiURL, err = internal.ParseConnectorEndpoint(raw)
+	if err == nil {
+		return endpoint, apiURL, nil
+	}
+	switch {
+	case errors.Is(err, internal.ConnectorURLMissing):
 		return "", "", errors.New("QURL_ENDPOINT is required")
-	}
-	endpoint = strings.TrimRight(trimmed, "/")
-	if endpoint == "" {
+	case errors.Is(err, internal.ConnectorURLOrigin):
 		return "", "", errors.New("QURL_ENDPOINT must be an absolute URL origin")
+	case errors.Is(err, internal.ConnectorURLCredentials):
+		return "", "", errors.New("QURL_ENDPOINT must not include credentials")
+	case errors.Is(err, internal.ConnectorURLQuery):
+		return "", "", errors.New("QURL_ENDPOINT must not include a query")
+	case errors.Is(err, internal.ConnectorURLFragment):
+		return "", "", errors.New("QURL_ENDPOINT must not include a fragment")
+	case errors.Is(err, internal.ConnectorURLVersion):
+		return "", "", errors.New("QURL_ENDPOINT must omit the /v1 API suffix")
+	case errors.Is(err, internal.ConnectorURLPath):
+		return "", "", errors.New("QURL_ENDPOINT must not include a path")
+	default:
+		return "", "", fmt.Errorf("QURL_ENDPOINT is invalid: %w", err)
 	}
-	// These pre-checks add operator-specific messages. ValidateConnectorAPIURL
-	// remains the canonical security and endpoint-shape validator.
-	if parsed, parseErr := url.Parse(endpoint); parseErr == nil && parsed.IsAbs() && parsed.Host != "" {
-		if parsed.User != nil {
-			return "", "", errors.New("QURL_ENDPOINT must not include credentials")
-		}
-		if parsed.RawQuery != "" {
-			return "", "", errors.New("QURL_ENDPOINT must not include a query")
-		}
-		if parsed.Fragment != "" {
-			return "", "", errors.New("QURL_ENDPOINT must not include a fragment")
-		}
-		// Give the common already-versioned value a migration-specific error;
-		// every other non-empty path is rejected by the general shape check.
-		if strings.EqualFold(strings.Trim(parsed.Path, "/"), "v1") {
-			return "", "", errors.New("QURL_ENDPOINT must omit the /v1 API suffix")
-		}
-		if parsed.Path != "" {
-			return "", "", errors.New("QURL_ENDPOINT must not include a path")
-		}
-	}
-	apiURL = endpoint + "/v1"
-	if validateErr := internal.ValidateConnectorAPIURL(apiURL); validateErr != nil {
-		return "", "", fmt.Errorf("QURL_ENDPOINT is invalid: %w", validateErr)
-	}
-	return endpoint, apiURL, nil
 }
 
 func lameduckForSignal(sig os.Signal) time.Duration {
@@ -896,7 +942,7 @@ func (c *workspaceSlackTokenLookupCache) warnLegacySlackBotTokenFallback(ctx con
 		ctx,
 		slog.LevelWarn,
 		"legacy SLACK_BOT_TOKEN fallback is serving workspace without Slack install token",
-		slog.String("team_id", slackOwnerLogID(teamID)),
+		slog.String("team_id", slacklog.ID(teamID)),
 	)
 }
 

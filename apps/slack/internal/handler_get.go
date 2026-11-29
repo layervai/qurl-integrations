@@ -10,6 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/layervai/qurl-go/crid"
+	"github.com/layervai/qurl-go/qurl"
+
 	slackoauth "github.com/layervai/qurl-integrations/apps/slack/internal/oauth"
 	"github.com/layervai/qurl-integrations/apps/slack/internal/slackaudit"
 	"github.com/layervai/qurl-integrations/shared/auth"
@@ -45,7 +48,8 @@ const getUsageMessage = "Usage: `/qurl get <$id|$alias>` to create a qURL for a 
 // they are separate constants rather than one shared knob.
 const getReasonAuditMaxRunes = 240
 
-// Access limits applied to every `/qurl get` mint. Raw URLs are unsupported
+// Access limits applied to every `/qurl get` mint without `rule:` (an access
+// rule replaces all four; see resolveAccessRule). Raw URLs are unsupported
 // (see urlNotSupportedGetMessage), but existing URL resources can be minted by
 // their listed `$alias`. These limits bound a shared Slack-created link to a
 // single short-lived viewer:
@@ -116,6 +120,23 @@ func ambiguousResourceAliasMessage(alias string) string {
 // TODO(upstream-contract): keep in lockstep with qurl-service's public
 // connector-disabled error contract (layervai/qurl-service#1211).
 const errCodeConnectorDisabled = "connector_disabled"
+
+// errCodeConsumerAccessRequired is qurl-service's 403 for a mint against a
+// resource that requires verified recipient access (it issues no bearer link).
+// TODO(upstream-contract): keep in lockstep with qurl-service's
+// `consumer_access_required` error code.
+const errCodeConsumerAccessRequired = "consumer_access_required"
+
+// consumerAccessRequiredMessage answers [errCodeConsumerAccessRequired] when
+// the entry page could not be delivered.
+func consumerAccessRequiredMessage(requestID string) string {
+	return appendSlackReference("This resource requires verified access and has no one-time links", requestID) + ". Open it from its access page, or ask its owner for that page."
+}
+
+// errCodeCreationFailed is the 500 that qurl-service builds without the
+// consumer_access_required arm return for the same refusal.
+// TODO(#1980): remove with the legacy arm of consumerAccessEntryURL.
+const errCodeCreationFailed = "creation_failed"
 
 // connectorDisabledMessage is shown when qurl-service returns
 // [errCodeConnectorDisabled].
@@ -424,33 +445,29 @@ func oneTimeUseNotice() string {
 	return "one-time use · link expires in " + resourceLinkExpiryHuman
 }
 
-// renderGetSuccess builds the two renderings of a minted one-time link: the
+// renderGetSuccess builds the two renderings of a minted link: the
 // Block Kit blocks (headline section + primary "Enter Portal" URL button) and
 // the plain-text fallback. The link rides in the button's `url` rather than as
 // raw prose, so it's one tap and Slack never link-unfurls it (an unfurl fetch
-// could brush a one-time link). The fallback KEEPS the raw URL so a non-block
-// client still has something actionable. Both strings here are static templates —
-// no user or LLM input — so the mrkdwn headline carries no injection surface.
-func renderGetSuccess(link string) (fallbackText string, blocks []any) {
+// could burn a one-time link). The fallback KEEPS the raw URL so a non-block
+// client still has something actionable. notice is oneTimeUseNotice or
+// ruleLinkNotice, which escapes the one rule-sourced value it carries.
+func renderGetSuccess(link, notice string) (fallbackText string, blocks []any) {
 	button := primaryURLButtonElement(enterPortalButtonLabel, enterPortalActionID, link)
-	// sectionBlock renders mrkdwn (bold + :emoji:); the text is a static template
-	// with no user/LLM input, so the mrkdwn carries no injection surface.
 	blocks = []any{
-		sectionBlock(":link: *qURL ready* — " + oneTimeUseNotice()),
+		sectionBlock(":link: *qURL ready* — " + notice),
 		actionsBlock(button),
 	}
-	return enterPortalFallbackText(link), blocks
+	return enterPortalFallbackText(link, notice), blocks
 }
 
 // enterPortalFallbackText is the notification / non-block-client fallback for a
 // minted link. It mirrors the pre-button prose (raw URL included) so a client
 // that can't render the Enter Portal button still receives a usable link. NOTE:
 // Slack also uses this text as the push/desktop notification preview, so the raw
-// one-time URL still transits the notification channel — same exposure as the
-// pre-button prose message, and out of scope for the button's in-body privacy win.
-// A link-less fallback for notification-capable clients is tracked in #922.
-func enterPortalFallbackText(link string) string {
-	return ":link: qURL ready: " + link + " (" + oneTimeUseNotice() + ")"
+// URL (reusable for some `rule:` links) transits notifications; see #922, #2024.
+func enterPortalFallbackText(link, notice string) string {
+	return ":link: qURL ready: " + link + " (" + notice + ")"
 }
 
 // slackButtonURLMaxLen is Slack's hard cap on a Block Kit button `url`; a longer
@@ -529,6 +546,16 @@ func (h *Handler) getWork(ctx context.Context, log *slog.Logger, args *getWorkAr
 	return h.mintForResource(ctx, log, args, boundResourceID)
 }
 
+// getClient is authenticatedClient with getWork's user-facing error.
+func (h *Handler) getClient(ctx context.Context, log *slog.Logger, teamID, command string) (*client.Client, error) {
+	c, err := h.authenticatedClient(ctx, teamID)
+	if err != nil {
+		log.Error("get: API key lookup failed", "error", sanitizeLogValue(err.Error()))
+		return nil, &userError{msg: authErrorMessage(err, command)}
+	}
+	return c, nil
+}
+
 // mintForResource runs the rate-limit→mint→render tail shared by `/qurl get`
 // and `/qurl crid` once the caller has resolved a channel-authorized
 // resource_id. Every mint surface therefore pins the same link policy,
@@ -543,6 +570,25 @@ func (h *Handler) mintForResource(ctx context.Context, log *slog.Logger, args *g
 	// PostDMBlocks, so that is the seam to guard on.)
 	if args.cmd.DM() && h.cfg.PostDMBlocks == nil {
 		return getResult{}, errDMNotConfigured
+	}
+
+	// A `rule:` resolves before the quota check, so a refused rule uses none;
+	// the saved-rules read is bounded like the alias resolution reads above.
+	var (
+		c    *client.Client
+		rule *qurl.AccessRule
+		err  error
+	)
+	if selector := args.cmd.Rule(); selector != "" {
+		if err := h.requireAccessRuleAdmin(ctx, log, args.teamID, args.userID); err != nil {
+			return getResult{}, err
+		}
+		if c, err = h.getClient(ctx, log, args.teamID, args.command); err != nil {
+			return getResult{}, err
+		}
+		if rule, err = resolveAccessRule(ctx, log, c, selector); err != nil {
+			return getResult{}, err
+		}
 	}
 
 	// Rate-limit AFTER a successful resolution: only a request that resolved to a
@@ -561,8 +607,8 @@ func (h *Handler) mintForResource(ctx context.Context, log *slog.Logger, args *g
 	}
 
 	input := &client.CreateInput{
-		// One-time use is the only mode for `/qurl get` — there is no
-		// `once` flag; every minted link burns on first redemption.
+		// One-time use unless an access rule says otherwise; there is no
+		// `once` flag.
 		OneTimeUse: true,
 		// Slack-created resource access limits — see the const block above.
 		ExpiresIn:       resourceLinkExpiry,
@@ -571,15 +617,31 @@ func (h *Handler) mintForResource(ctx context.Context, log *slog.Logger, args *g
 		IdempotencyKey:  IdempotencyKey(args.teamID, args.channelID, args.userID, args.triggerID),
 		ResourceID:      resourceID,
 	}
+	if rule != nil {
+		applyAccessRule(input, rule)
+	}
 
-	c, err := h.authenticatedClient(ctx, args.teamID)
-	if err != nil {
-		log.Error("get: API key lookup failed", "error", err)
-		return getResult{}, &userError{msg: authErrorMessage(err, args.command)}
+	if c == nil {
+		if c, err = h.getClient(ctx, log, args.teamID, args.command); err != nil {
+			return getResult{}, err
+		}
 	}
 
 	out, err := c.Create(ctx, input)
 	if err != nil {
+		entryURL, gated := h.consumerAccessEntryURL(ctx, log, c, args, input.ResourceID, err)
+		if entryURL != "" {
+			// Nothing was minted, so the minted-link checks and mint audits below do not
+			// apply. The bot grants nothing: qurl-service records access when the
+			// recipient verifies on the entry page.
+			fallbackText, blocks := renderConsumerAccessEntry(entryURL, h.cfg.LinkSiteAccessURL)
+			return h.deliverGetRender(ctx, log, args, fallbackText, blocks), nil
+		}
+		if gated {
+			// The policy is confirmed, so even a legacy 500 must not invite a retry.
+			apiErr, _, _ := consumerAccessRefusal(err)
+			return getResult{}, &userError{msg: consumerAccessRequiredMessage(apiErr.RequestID)}
+		}
 		return getResult{}, mapMintError(ctx, log, err)
 	}
 	// Never deliver a mint response naming a different resource from the
@@ -613,6 +675,11 @@ func (h *Handler) mintForResource(ctx context.Context, log *slog.Logger, args *g
 	if args.cmd.Subcommand == SubcmdCRID {
 		slackaudit.LogQURLMintCRID(log, args.teamID, args.channelID, args.userID, input.ResourceID)
 	}
+	notice := oneTimeUseNotice()
+	if rule != nil {
+		slackaudit.LogQURLMintRule(log, args.teamID, args.channelID, args.userID, input.ResourceID, rule.ID, rule.Mode, input.OneTimeUse, input.ExpiresIn, input.SessionDuration)
+		notice = ruleLinkNotice(input, out.ExpiresAt)
+	}
 	// Defensive: an empty OR non-https qurl_link is a server contract surprise (mints
 	// return absolute https qurl.link URLs). The Enter Portal render puts the link in a
 	// Block Kit button `url`, and Slack rejects the WHOLE message if that url is
@@ -626,189 +693,194 @@ func (h *Handler) mintForResource(ctx context.Context, log *slog.Logger, args *g
 	}
 
 	// Render the minted link as an "Enter Portal" URL button (blocks) plus a
-	// plain-text fallback. The one-time-use / admit-window suffix rides in the
-	// headline: that window is tight, so a recipient who taps after it lapses
-	// gets a dead portal, and the copy tells them why.
-	fallbackText, blocks := renderGetSuccess(out.QURLLink)
+	// plain-text fallback. The notice states the default or selected rule's limits.
+	fallbackText, blocks := renderGetSuccess(out.QURLLink, notice)
+	return h.deliverGetRender(ctx, log, args, fallbackText, blocks), nil
+}
+
+// deliverGetRender returns a link render for in-channel delivery, or hands it to
+// [Handler.deliverGetDM] for `dm:true`, whose plain-text status carries no blocks.
+func (h *Handler) deliverGetRender(ctx context.Context, log *slog.Logger, args *getWorkArgs, fallbackText string, blocks []any) getResult {
 	if args.cmd.DM() {
-		// deliverGetDM posts the Enter Portal blocks to the user's DM and returns
-		// the plain-text ":incoming_envelope: Sent to your DM." status. The link
-		// render already went to the DM, so this result carries no blocks — the
-		// status confirmation is delivered as plain text in-channel.
-		return getResult{text: h.deliverGetDM(ctx, log, args.teamID, args.enterpriseID, args.userID, fallbackText, blocks)}, nil
+		return getResult{text: h.deliverGetDM(ctx, log, args.teamID, args.enterpriseID, args.userID, fallbackText, blocks)}
 	}
-	return getResult{text: fallbackText, blocks: blocks}, nil
+	return getResult{text: fallbackText, blocks: blocks}
 }
 
-// resolveTokenForGet resolves a `$<token>` (channel alias, tunnel slug, or URL
-// resource alias) to a mintable resource for /qurl get, enforcing channel
-// authorization. Resolution order:
-//
-//  1. Channel alias binding (`channel_policies.alias_bindings`). The
-//     presence of the binding in THIS channel is itself the
-//     authorization signal — `/qurl-admin set-alias` is the admin act
-//     that authorizes a resource for use here.
-//  2. Tunnel-slug fallback. When no binding matches, the token may
-//     still be a tunnel slug: `/qurl list` renders `$<slug>` for tunnels
-//     granted to this channel via `allowed_resource_ids` that have no
-//     `alias_bindings` entry here (e.g. a tunnel protected in this channel
-//     from the `/qurl list` Edit modal without an alias). Resolve the
-//     slug to its resource_id and gate it through the channel allow-set
-//     ([Handler.allowedResourceIDsForGet]) so the list→get round-trip the
-//     list advertises stays honest — the user references the `$<slug>`,
-//     never the opaque resource_id.
-//  3. Listed URL resource-alias fallback. URL resources do not have tunnel slugs,
-//     but `/qurl list` renders resource aliases when present. Resolve that
-//     alias from the resource page and choose a channel-allowed match before
-//     minting; if more than one channel-allowed resource shares that alias,
-//     fail closed as ambiguous rather than minting an arbitrary row.
-//
-// Cost note: this runs BEFORE the per-user rate-limit gate in getWork — the gate
-// only fires once a token resolves, so a typo never burns the user's quota (see
-// getWork). For a CONFIGURED channel (one with a non-empty allow-set), a binding
-// miss therefore incurs its upstream resource lookups (slug, then the first-page
-// alias scan when needed) un-throttled by that gate, including for plain typos.
-// That's the deliberate "spend a read rather than burn the user's quota on a
-// fat-fingered alias" tradeoff — don't "optimize" it away by short-circuiting the
-// fallbacks on a binding miss in a configured channel. Each scan is bounded by
-// listResourcesScanLimit and Slack's own per-user slash-command throttle bounds
-// the request rate. If the in-bot limiter ever needs to shed this resolution
-// cost too, add a cheap token-shape pre-filter before the alias scan rather than
-// moving the gate back ahead of resolution.
-//
-// One NARROW exception (closes #534): when the channel allow-set is EMPTY (a
-// "cold" channel with no protected resources), BOTH fallbacks below would be
-// gated out anyway — neither a tunnel slug nor a resource alias can match an
-// empty set — so the upstream GET /v1/resources?slug= would be pure waste. Worse,
-// it's an UNMETERED probe surface: those upstream lookups run before the per-user
-// rate-limit gate, so `/qurl get $typo1`, `$typo2`, … from a cold channel fan out
-// one upstream hop each against the workspace API key, throttled only by Slack's
-// own slash-command limit. So the cold-channel case is short-circuited on the
-// allow-set DDB read alone. This is NOT the blanket "skip the fallbacks on a
-// binding miss" the tradeoff above warns against: it suppresses the hop ONLY when
-// the downstream channel gate is guaranteed to reject every fallback result.
-//
-// Caller must have already checked AdminStore (getWork does this before
-// resolving). Returns a [*userError] on lookup failure, not-a-known-token, or
-// not-allowed-here.
-func (h *Handler) resolveTokenForGet(ctx context.Context, log *slog.Logger, teamID, channelID, userID, token string) (string, error) {
-	resourceID, found, err := h.cfg.AdminStore.LookupChannelAlias(ctx, teamID, channelID, token)
+// consumerAccessRefusal reports whether mintErr may be qurl-service refusing a
+// mint because the resource requires verified recipient access. legacy marks the
+// 500 creation_failed that builds without the 403 answer the same refusal with;
+// that shape is also a real failure, so a caller confirms it with the resource's
+// consumer_access_version.
+func consumerAccessRefusal(mintErr error) (apiErr *client.APIError, legacy, ok bool) {
+	if !errors.As(mintErr, &apiErr) {
+		return nil, false, false
+	}
+	if apiErr.StatusCode == http.StatusForbidden && apiErr.Code == errCodeConsumerAccessRequired {
+		return apiErr, false, true
+	}
+	// shortcut: qurl-service without the 403 answers this refusal with 500
+	// creation_failed; drop this arm once every environment serves the 403 (#1980).
+	legacy = apiErr.StatusCode == http.StatusInternalServerError && apiErr.Code == errCodeCreationFailed
+	return apiErr, legacy, legacy
+}
+
+// consumerAccessEntryURL returns the CRID entry page of a resource whose mint
+// was refused because it requires verified recipient access. Such a resource
+// issues no bearer link by design: recipients open its entry page and get
+// access there, so that page is what `/qurl get` delivers. gated reports that the
+// resource has a policy even when the page cannot be delivered; with neither,
+// the failure keeps its usual error mapping.
+func (h *Handler) consumerAccessEntryURL(ctx context.Context, log *slog.Logger, c *client.Client, args *getWorkArgs, resourceID string, mintErr error) (entryURL string, gated bool) {
+	apiErr, legacy, ok := consumerAccessRefusal(mintErr)
+	if h.cfg.LinkOrigin == "" || !ok {
+		return "", false
+	}
+	// An id that does not even decode, such as a URL, is not a key: it has no CRID.
+	der, ok := client.ResourceKeyDER(resourceID)
+	if !ok {
+		return "", false
+	}
+	// The request log scope carries team and channel; the user and any reason
+	// complete "who asked, and why", since no mint audit is written here.
+	log = log.With("user_id", sanitizeLogValue(args.userID))
+	if reason := strings.TrimSpace(args.cmd.Reason()); reason != "" {
+		log = log.With("reason", sanitizeLogValue(truncateRunes(reason, getReasonAuditMaxRunes)))
+	}
+	res, err := c.GetResource(ctx, resourceID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "get: alias lookup failed", "error", err, "team_id", teamID, "channel_id", channelID, "token", token)
-		return "", &userError{msg: serviceUnreachableMessage}
-	}
-	if found {
-		// Legacy-binding guard: the pre-resource `/qurl set-alias`
-		// stored raw URLs verbatim in alias_bindings, and those rows can
-		// survive. Resolving one would hand a URL to the resource-scoped mint
-		// call and surface as the generic retry error, stranding the user.
-		// Reject the historical URL SHAPE rather than requiring an ID prefix:
-		// qurl-service resource IDs are opaque and the public-key cutover
-		// intentionally replaced the former internal `r_` REST identifier.
-		if isLegacyDirectURLBinding(resourceID) {
-			log.Warn("get: channel alias bound to a non-resource-id target — refusing to mint", "team_id", teamID, "channel_id", channelID, "token", token)
-			return "", &userError{msg: legacyAliasBindingMessage(token)}
+		// After a legacy 500 the read often fails for the same outage, so only a
+		// failed read after the 403 is unexpected.
+		level := slog.LevelWarn
+		if legacy {
+			level = slog.LevelInfo
 		}
-		return resourceID, nil
+		log.Log(ctx, level, "get: resource read after a refused mint failed", withRequestIDAttr(apiErr.RequestID, "resource_id", sanitizeLogValue(resourceID), "mint_status", apiErr.StatusCode, "error", err)...)
+		return "", false
 	}
-
-	// No binding — fetch the channel allow-set FIRST (a DDB read), BEFORE any
-	// upstream lookup. An empty set means neither the tunnel-slug fallback nor
-	// the resource-alias fallback could pass the channel gate below, so the
-	// upstream GET /v1/resources?slug= would be pure waste — and an unmetered
-	// cold-channel probe surface (#534), since these fallbacks run ahead of the
-	// per-user rate-limit gate. Short-circuit on the DDB read alone. This
-	// NARROWS the "spend a read rather than burn quota on a typo" tradeoff
-	// documented above: it still holds for a CONFIGURED channel; only a channel
-	// with no protected resources spends nothing upstream. It is NOT a blanket
-	// skip of the fallbacks on a binding miss — it suppresses the hop solely for
-	// the case the downstream channel gate is guaranteed to reject anyway.
-	allowedSet, authErr := h.allowedResourceIDsForGet(ctx, log, teamID, channelID)
-	if authErr != nil {
-		return "", authErr
-	}
-	if len(allowedSet) == 0 {
-		log.Debug("get: channel has no protected resources — skipping slug/alias fallback", "team_id", teamID, "channel_id", channelID, "token", token)
-		return "", &userError{msg: noResourceForAliasMessage(token)}
-	}
-
-	// Try the token as a tunnel slug, then authorize against the set above.
-	slugResourceID, slugErr := h.resolveTunnelSlugAliasTarget(ctx, teamID, token)
-	if slugErr != nil {
-		if !errors.Is(slugErr, errTunnelSlugNotFound) {
-			log.Log(ctx, storeErrorLogLevel(ctx, slugErr, slog.LevelWarn), "get: tunnel-slug fallback lookup failed", "error", slugErr, "team_id", teamID, "slug", token)
-			return "", &userError{msg: serviceUnreachableMessage}
+	// qurl-service never mints for a resource that has or had a policy, so from
+	// here even a transient legacy 500 is a refusal: a retry could not mint either.
+	if res.ConsumerAccessVersion <= 0 {
+		if !legacy {
+			log.Warn("get: consumer_access_required for a resource read without a policy (consumer_access_version absent or zero)", withRequestIDAttr(apiErr.RequestID, "resource_id", sanitizeLogValue(resourceID))...)
 		}
-		aliasResourceID, aliasFound, aliasErr := h.resolveListedResourceAliasForGet(ctx, log, teamID, channelID, userID, token, allowedSet)
-		if aliasErr != nil {
-			return "", aliasErr
-		}
-		if !aliasFound {
-			// Neither a channel alias, live tunnel slug, nor resource alias.
-			return "", &userError{msg: noResourceForAliasMessage(token)}
-		}
-		return aliasResourceID, nil
+		return "", false
 	}
-	if _, allowed := allowedSet[slugResourceID]; !allowed {
-		if aliasResourceID, aliasFound, aliasErr := h.resolveListedResourceAliasForGet(ctx, log, teamID, channelID, userID, token, allowedSet); aliasErr != nil {
-			return "", aliasErr
-		} else if aliasFound {
-			return aliasResourceID, nil
-		}
-		// Collapse to the SAME "not configured" copy as the slug-not-found
-		// branch above. A non-admin must not be able to distinguish "this slug
-		// exists in the workspace but isn't allowed in this channel" from "no
-		// such slug" — that gap is a tunnel-slug enumeration oracle. Logs the
-		// real reason for operators; the wire text stays uniform.
-		log.Debug("get: tunnel slug resolved but not allowed in channel — surfacing not-configured copy", "team_id", teamID, "channel_id", channelID, "user_id", userID, "slug", token)
-		return "", &userError{msg: noResourceForAliasMessage(token)}
+	if res.CRID == "" {
+		log.Warn("get: resource read has no CRID", withRequestIDAttr(apiErr.RequestID, "resource_id", sanitizeLogValue(resourceID))...)
+		return "", true
 	}
-	return slugResourceID, nil
+	// The entry page must be this resource's: the CRID is a digest of its key.
+	matched, err := crid.KeyMatches(res.CRID, der)
+	if err != nil {
+		log.Error("get: resource CRID is malformed", withRequestIDAttr(apiErr.RequestID, "resource_id", sanitizeLogValue(resourceID), "error", err)...)
+		return "", true
+	}
+	if !matched {
+		log.Error("get: resource CRID does not match its key", withRequestIDAttr(apiErr.RequestID, "resource_id", sanitizeLogValue(resourceID))...)
+		return "", true
+	}
+	// status shows which refusal shape still reaches the bot (#1980).
+	log.Info("get: answering with the CRID entry page of a resource that requires verified access", withRequestIDAttr(apiErr.RequestID, "resource_id", sanitizeLogValue(resourceID), "status", apiErr.StatusCode)...)
+	return h.cfg.LinkOrigin + "/" + url.PathEscape(res.CRID), true
 }
 
-func (h *Handler) resolveListedResourceAliasForGet(ctx context.Context, log *slog.Logger, teamID, channelID, userID, token string, allowedSet map[string]struct{}) (resourceID string, found bool, err error) {
-	// Both current callers pass a non-nil allowedSet: the cold-channel
-	// short-circuit in resolveTokenForGet returns early on an empty set, so a
-	// non-empty set always reaches here. This re-fetch is therefore currently
-	// unreachable and is retained only as defensive depth for any future caller.
-	if allowedSet == nil {
-		var authErr error
-		allowedSet, authErr = h.allowedResourceIDsForGet(ctx, log, teamID, channelID)
-		if authErr != nil {
-			return "", false, authErr
-		}
+// renderConsumerAccessEntry renders the CRID entry page of a resource that
+// requires verified recipient access, with the link-site unlock step first when
+// the environment's link site is private. Every string is a static template or
+// operator config: no user or LLM input reaches the mrkdwn.
+func renderConsumerAccessEntry(entryURL, linkSiteAccessURL string) (fallbackText string, blocks []any) {
+	const headline = ":lock: *Verified access required* — open its page to get access."
+	entry := primaryURLButtonElement(enterPortalButtonLabel, enterPortalActionID, entryURL)
+	if linkSiteAccessURL != "" {
+		unlock := urlButtonElement(linkSiteAccessButtonLabel, linkSiteAccessActionID, linkSiteAccessURL)
+		return ":lock: Verified access required. First open " + linkSiteAccessURL + ", then " + entryURL + " (get access there)",
+			[]any{sectionBlock(headline + "\nThe link site is private: select *" + linkSiteAccessButtonLabel + "* first."), actionsBlock(unlock, entry)}
 	}
-	resources, aliasErr := h.lookupListedResourceAliasesForGet(ctx, log, teamID, token)
-	if aliasErr != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, aliasErr, slog.LevelWarn), "get: resource-alias fallback lookup failed", "error", aliasErr, "team_id", teamID, "alias", token)
-		return "", false, &userError{msg: serviceUnreachableMessage}
-	}
-	if len(resources) == 0 {
-		return "", false, nil
-	}
-
-	allowedMatches := make([]string, 0, len(resources))
-	for i := range resources {
-		if _, ok := allowedSet[resources[i].ResourceID]; ok {
-			allowedMatches = append(allowedMatches, resources[i].ResourceID)
-		}
-	}
-	if len(allowedMatches) == 1 {
-		return allowedMatches[0], true, nil
-	}
-	if len(allowedMatches) > 1 {
-		log.Debug("get: resource alias matched multiple resources allowed in channel — refusing ambiguous mint", "team_id", teamID, "channel_id", channelID, "user_id", userID, "alias", token, "match_count", len(allowedMatches))
-		return "", false, &userError{msg: ambiguousResourceAliasMessage(token)}
-	}
-	if len(resources) == 1 {
-		log.Debug("get: resource alias resolved but not allowed in channel — surfacing not-configured copy", "team_id", teamID, "channel_id", channelID, "user_id", userID, "alias", token)
-	} else {
-		log.Debug("get: resource alias matched only resources not allowed in channel — surfacing not-configured copy", "team_id", teamID, "channel_id", channelID, "user_id", userID, "alias", token, "match_count", len(resources))
-	}
-	return "", false, nil
+	return ":lock: Verified access required: " + entryURL + " (get access there)", []any{sectionBlock(headline), actionsBlock(entry)}
 }
 
-func (h *Handler) lookupListedResourceAliasesForGet(ctx context.Context, log *slog.Logger, teamID, alias string) ([]client.Resource, error) {
+// linkSiteAccessActionID and linkSiteAccessButtonLabel name the unlock button
+// of a private link site. Like Enter Portal, its click is a no-op ack.
+const (
+	linkSiteAccessActionID    = "qurl_open_link_site"
+	linkSiteAccessButtonLabel = "Open link site"
+)
+
+// resolveTokenForGet resolves a channel alias, tunnel slug, or URL resource alias
+// through the shared channel policy. A channel binding authorizes its own target;
+// other matches must belong to the channel allow-set. Foreign and unknown names
+// use the same reply, so resolution cannot enumerate another channel's resources.
+//
+// URL aliases use metadata for authorized IDs. Older producers retain one catalog
+// page; unseen allowed IDs make that fallback incomplete, not a unique match.
+// Legacy direct-URL bindings cannot be metadata rows and do not count as unseen IDs.
+//
+// Resolution precedes the per-user mint limiter. A miss costs one slug lookup
+// plus ceil(authorized IDs / ResourceBatchGetMaxIDs) metadata reads, at most five
+// concurrent; a typo does not burn mint quota. Bindings and empty channels avoid
+// these upstream reads.
+// Lookup failures stop resolution. The caller must first check AdminStore.
+func (h *Handler) resolveTokenForGet(ctx context.Context, log *slog.Logger, teamID, channelID, userID, token string) (string, error) {
+	resolved, err := resolveChannelToken(token, h.channelTokenSourceForGet(ctx, log, teamID, channelID, token))
+	switch {
+	case errors.Is(err, errChannelTokenLegacy):
+		log.Warn("get: channel alias bound to a non-resource-id target — refusing to mint", "team_id", teamID, "channel_id", channelID, "token", token)
+		return "", &userError{msg: legacyAliasBindingMessage(token)}
+	case errors.Is(err, errChannelTokenIncomplete):
+		return "", &userError{msg: channelTokenIncompleteMessage}
+	case errors.Is(err, errChannelTokenAmbiguous):
+		log.Debug("get: token matched multiple resources allowed in channel — refusing ambiguous mint", "team_id", teamID, "channel_id", channelID, "user_id", userID, "token", token)
+		return "", &userError{msg: ambiguousResourceAliasMessage(token)}
+	case errors.Is(err, errChannelTokenNotFound):
+		return "", &userError{msg: noResourceForAliasMessage(token)}
+	case err != nil:
+		return "", err
+	default:
+		return resolved.ResourceID, nil
+	}
+}
+
+func (h *Handler) channelTokenSourceForGet(ctx context.Context, log *slog.Logger, teamID, channelID, token string) channelTokenSource {
+	return channelTokenSource{
+		alias: func() (*channelTokenResource, error) {
+			id, found, err := h.cfg.AdminStore.LookupChannelAlias(ctx, teamID, channelID, token)
+			if err != nil {
+				log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "get: alias lookup failed", "error", err, "team_id", teamID, "channel_id", channelID, "token", token)
+				return nil, &userError{msg: serviceUnreachableMessage}
+			}
+			if !found {
+				return nil, errChannelTokenNotFound
+			}
+			return &channelTokenResource{ResourceID: id}, nil
+		},
+		allowed: func() (map[string]struct{}, error) { return h.allowedResourceIDsForGet(ctx, log, teamID, channelID) },
+		candidates: func(via string, allowed map[string]struct{}) ([]client.Resource, error) {
+			var resources []client.Resource
+			var err error
+			if via == channelTokenSlug {
+				resources, err = h.lookupTunnelSlugResources(ctx, teamID, token)
+			} else {
+				resources, err = h.lookupListedResourceCandidatesForGet(ctx, log, teamID, allowed)
+			}
+			if errors.Is(err, errChannelTokenIncomplete) {
+				log.Debug("get: channel token candidate set incomplete", "team_id", teamID, "channel_id", channelID)
+				return nil, err
+			}
+			if err != nil {
+				message := "get: tunnel-slug fallback lookup failed"
+				if via == channelTokenResourceAlias {
+					message = "get: resource-alias fallback lookup failed"
+				}
+				log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), message, "error", err, "team_id", teamID, "channel_id", channelID, "token", token)
+				return nil, &userError{msg: serviceUnreachableMessage}
+			}
+			return resources, nil
+		},
+	}
+}
+
+func (h *Handler) lookupListedResourceCandidatesForGet(ctx context.Context, log *slog.Logger, teamID string, allowed map[string]struct{}) ([]client.Resource, error) {
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
 		if !errors.Is(err, auth.ErrWorkspaceNotConfigured) {
@@ -816,27 +888,7 @@ func (h *Handler) lookupListedResourceAliasesForGet(ctx context.Context, log *sl
 		}
 		return nil, err
 	}
-	page, err := c.ListResources(ctx, client.ListResourcesInput{Limit: listResourcesScanLimit})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]client.Resource, 0, 1)
-	for i := range page.Resources {
-		resource := page.Resources[i]
-		if resource.Status == client.StatusRevoked {
-			continue
-		}
-		if !isURLResource(&resource) {
-			continue
-		}
-		if resource.Alias == alias {
-			out = append(out, resource)
-		}
-	}
-	if page.HasMore {
-		log.Debug("get: resource lookup scanned first page only", "scan_limit", listResourcesScanLimit, "team_id", teamID)
-	}
-	return out, nil
+	return lookupChannelResourceAliasCandidates(ctx, log, c, allowed)
 }
 
 // allowedResourceIDsForGet returns the resource IDs mintable from channelID:
@@ -856,10 +908,9 @@ func (h *Handler) lookupListedResourceAliasesForGet(ctx context.Context, log *sl
 // with the list-side scan, this closes the former TODO(#460) list/mint
 // asymmetry for visible rows: you can only see resources protected here, and
 // minted tokens are rechecked against this same allow-set. URL resource-alias
-// fallback and duplicate-alias ambiguity detection still depend on the first
-// listResourcesScanLimit rows until #590 moves listing/resolution to an
-// allow-set-driven fetch; channel aliases and tunnel slugs do not depend on
-// that scan.
+// fallback and duplicate detection use metadata for these IDs. Old producers use
+// one catalog page and refuse a match when that page cannot prove uniqueness.
+// Channel bindings and live tunnel-slug lookups do not depend on that fallback.
 //
 // Returns [*userError] on AdminStore-nil or allow-set fetch failure so callers
 // fail closed. Used by the tunnel-slug and listed URL resource-alias fallbacks
@@ -916,6 +967,13 @@ func mapMintError(ctx context.Context, log *slog.Logger, err error) error {
 		case http.StatusForbidden:
 			if apiErr.Code == errCodeConnectorDisabled {
 				return &userError{msg: connectorDisabledMessage}
+			}
+			// Reached only when the CRID entry delivery could not run (see
+			// consumerAccessEntryURL). A policy refusal, not a credential
+			// failure, so it stays out of the dependency-auth alarm.
+			if apiErr.Code == errCodeConsumerAccessRequired {
+				log.Info("get: mint refused for a resource that requires verified access", withRequestIDAttr(apiErr.RequestID, "code", apiErr.Code)...)
+				return &userError{msg: consumerAccessRequiredMessage(apiErr.RequestID)}
 			}
 			if isExpectedGetMintForbiddenCode(apiErr.Code) {
 				log.Info("get: mint rejected with expected quota-class 403", withRequestIDAttr(apiErr.RequestID, "code", apiErr.Code, "detail", apiErr.Detail)...)

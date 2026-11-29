@@ -80,6 +80,10 @@ func (s *stubDDB) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput, _ 
 	return s.deleteItemFn(in)
 }
 
+func (s *stubDDB) BatchWriteItem(context.Context, *dynamodb.BatchWriteItemInput, ...func(*dynamodb.Options)) (*dynamodb.BatchWriteItemOutput, error) {
+	return nil, errors.New("unexpected BatchWriteItem in stubDDB")
+}
+
 func (s *stubDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
 	if s.queryFn == nil {
 		return &dynamodb.QueryOutput{}, nil
@@ -1685,5 +1689,25 @@ func TestLookupChannelAliasConsistent(t *testing.T) {
 	_, found, err := store.LookupChannelAliasConsistent(context.Background(), "T1", "C1", "prod-db")
 	if err != nil || found || captured == nil || !aws.ToBool(captured.ConsistentRead) {
 		t.Fatalf("consistent precheck: found=%v err=%v input=%+v", found, err, captured)
+	}
+}
+
+func TestCheckAdminRejectsRemovedMembership(t *testing.T) {
+	store := newStore(&stubDDB{
+		getItemFn: func(in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+			item := map[string]ddbtypes.AttributeValue{
+				attrSlackTeamID: stringAttr("T"),
+				attrOwnerID:     stringAttr(testOwnerSlackID),
+			}
+			// An eventual read may still see membership from before removal.
+			if !aws.ToBool(in.ConsistentRead) {
+				item[attrAdminSlackUserIDs] = &ddbtypes.AttributeValueMemberSS{Value: []string{testCallerSlackID}}
+			}
+			return &dynamodb.GetItemOutput{Item: item}, nil
+		},
+	})
+	isAdmin, _, err := store.CheckAdmin(context.Background(), "T", testCallerSlackID)
+	if err != nil || isAdmin {
+		t.Fatalf("removed admin authorized: isAdmin=%v err=%v", isAdmin, err)
 	}
 }

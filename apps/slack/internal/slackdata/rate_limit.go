@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -18,6 +19,11 @@ type dynamoDBScanner interface {
 }
 
 const (
+	// TODO(upstream-contract): sparse GSI and #1782/backfill share the sha256hex#nibble vectors.
+	attrRateLimitPartition = "rate_limit_partition"
+	// ErrCodeRateLimitClockSkew requires operator review, not a counter reset.
+	ErrCodeRateLimitClockSkew = "rate_limit_clock_skew"
+
 	defaultRateLimitLimit  = 30
 	defaultRateLimitWindow = time.Hour
 	rateLimitKeyPrefix     = "__slack_rate_limit#"
@@ -61,20 +67,25 @@ func (s *Store) CheckRateLimit(ctx context.Context, slackUserID, teamID string) 
 	retry = windowStart.Add(window).Sub(now)
 
 	counterKey := rateLimitKey(teamID, slackUserID)
-	ok, item, updateErr := s.incrementCurrentRateLimitWindow(ctx, counterKey, now, windowUnix, limit)
+	userScope := strings.TrimPrefix(counterKey, rateLimitTeamPrefix(teamID))
+	partition := rateLimitPartition(teamID, userScope[:1])
+	ok, item, updateErr := s.incrementCurrentRateLimitWindow(ctx, counterKey, partition, now, windowUnix, limit)
 	if updateErr != nil || ok {
 		return ok, 0, updateErr
 	}
 	storedWindow, hasWindow := readRateLimitWindow(item)
+	if hasWindow && storedWindow > windowUnix {
+		return s.followFutureRateLimitWindow(ctx, counterKey, partition, now, windowUnix, item)
+	}
 	if hasWindow && storedWindow == windowUnix {
 		return false, retry, nil
 	}
 
 	var resetOK bool
 	if hasWindow {
-		resetOK, updateErr = s.resetRateLimitWindow(ctx, counterKey, now, windowUnix, storedWindow)
+		resetOK, updateErr = s.resetRateLimitWindow(ctx, counterKey, partition, now, windowUnix, storedWindow)
 	} else {
-		resetOK, updateErr = s.initializeRateLimitWindow(ctx, counterKey, now, windowUnix)
+		resetOK, updateErr = s.initializeRateLimitWindow(ctx, counterKey, partition, now, windowUnix)
 	}
 	if updateErr != nil || resetOK {
 		return resetOK, 0, updateErr
@@ -82,17 +93,53 @@ func (s *Store) CheckRateLimit(ctx context.Context, slackUserID, teamID string) 
 
 	// Another worker initialized/reset the window between our condition failure
 	// and our repair write. Retry the normal current-window increment once.
-	ok, item, updateErr = s.incrementCurrentRateLimitWindow(ctx, counterKey, now, windowUnix, limit)
+	ok, item, updateErr = s.incrementCurrentRateLimitWindow(ctx, counterKey, partition, now, windowUnix, limit)
 	if updateErr != nil || ok {
 		return ok, 0, updateErr
 	}
-	if storedWindow, hasWindow = readRateLimitWindow(item); hasWindow && storedWindow == windowUnix {
+	storedWindow, hasWindow = readRateLimitWindow(item)
+	if hasWindow && storedWindow > windowUnix {
+		return s.followFutureRateLimitWindow(ctx, counterKey, partition, now, windowUnix, item)
+	}
+	if hasWindow && storedWindow == windowUnix {
 		return false, retry, nil
 	}
 	return false, 0, &Error{
 		StatusCode: http.StatusServiceUnavailable,
 		Title:      "CheckRateLimit: concurrent counter update did not settle",
 	}
+}
+
+// Follow a peer's next window without resetting its budget or extending its TTL.
+// Two conditional attempts bound races; a later call can read a settled row.
+func (s *Store) followFutureRateLimitWindow(ctx context.Context, key, partition string, now time.Time, localWindow int64, item map[string]ddbtypes.AttributeValue) (bool, time.Duration, error) {
+	window, limit := s.rateLimitWindow(), s.rateLimitLimit()
+	maxWindow := time.Unix(localWindow, 0).Add(window).Unix()
+	var retry time.Duration
+	for attempts := 0; attempts <= 2; attempts++ {
+		storedWindow, ok := readRateLimitWindow(item)
+		if !ok || storedWindow <= localWindow {
+			return false, retry, nil
+		}
+		// Compare integers before constructing a time, including corrupt int64 maxima.
+		if storedWindow > maxWindow {
+			return false, 0, &Error{
+				StatusCode: http.StatusServiceUnavailable,
+				Code:       ErrCodeRateLimitClockSkew,
+				Title:      "CheckRateLimit: counter window exceeds clock skew allowance",
+			}
+		}
+		retry = max(retry, time.Unix(storedWindow, 0).Add(window).Sub(now))
+		if readNumber(item, attrRateLimitCount) >= int64(limit) || attempts == 2 {
+			return false, retry, nil
+		}
+		allowed, latest, err := s.incrementCurrentRateLimitWindow(ctx, key, partition, now, storedWindow, limit)
+		if err != nil || allowed {
+			return allowed, 0, err
+		}
+		item = latest
+	}
+	return false, retry, nil
 }
 
 func (s *Store) rateLimitLimit() int {
@@ -121,6 +168,11 @@ func rateLimitTeamPrefix(teamID string) string {
 	return rateLimitKeyPrefix + teamID + "#"
 }
 
+func rateLimitPartition(teamID, shard string) string {
+	sum := sha256.Sum256([]byte(teamID))
+	return hex.EncodeToString(sum[:]) + "#" + shard
+}
+
 func (s *Store) ensureRateLimitWorkspaceBound(ctx context.Context, teamID string) error {
 	out, err := s.Client.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName:            aws.String(s.WorkspaceMappingsName),
@@ -142,24 +194,26 @@ func (s *Store) ensureRateLimitWorkspaceBound(ctx context.Context, teamID string
 	return nil
 }
 
-func (s *Store) incrementCurrentRateLimitWindow(ctx context.Context, counterKey string, now time.Time, windowUnix int64, limit int) (allowed bool, item map[string]ddbtypes.AttributeValue, err error) {
+func (s *Store) incrementCurrentRateLimitWindow(ctx context.Context, counterKey, partition string, now time.Time, windowUnix int64, limit int) (allowed bool, item map[string]ddbtypes.AttributeValue, err error) {
 	_, err = s.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: aws.String(s.WorkspaceMappingsName),
 		Key: map[string]ddbtypes.AttributeValue{
 			attrSlackTeamID: stringAttr(counterKey),
 		},
-		UpdateExpression:    aws.String("SET " + exprUpdatedAtNano + " = " + exprNowNano + " ADD #count " + exprOne),
+		UpdateExpression:    aws.String("SET " + exprUpdatedAtNano + " = " + exprNowNano + ", #partition = :partition ADD #count " + exprOne),
 		ConditionExpression: aws.String("#window = :window AND #count < :limit"),
 		ExpressionAttributeNames: map[string]string{
 			"#count":          attrRateLimitCount,
+			"#partition":      attrRateLimitPartition,
 			exprUpdatedAtNano: attrUpdatedAtNano,
 			"#window":         attrRateLimitWindow,
 		},
 		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
-			exprOne:     numberAttr(1),
-			":now_nano": unixNanoAttr(now),
-			":window":   numberAttr(windowUnix),
-			":limit":    numberAttr(int64(limit)),
+			exprOne:      numberAttr(1),
+			":now_nano":  unixNanoAttr(now),
+			":partition": stringAttr(partition),
+			":window":    numberAttr(windowUnix),
+			":limit":     numberAttr(int64(limit)),
 		},
 		ReturnValuesOnConditionCheckFailure: ddbtypes.ReturnValuesOnConditionCheckFailureAllOld,
 	})
@@ -173,20 +227,21 @@ func (s *Store) incrementCurrentRateLimitWindow(ctx context.Context, counterKey 
 	return false, nil, ddbToError("CheckRateLimit", err)
 }
 
-func (s *Store) initializeRateLimitWindow(ctx context.Context, counterKey string, now time.Time, windowUnix int64) (bool, error) {
-	return s.setRateLimitWindow(ctx, counterKey, now, windowUnix, "attribute_not_exists(#window)", nil)
+func (s *Store) initializeRateLimitWindow(ctx context.Context, counterKey, partition string, now time.Time, windowUnix int64) (bool, error) {
+	return s.setRateLimitWindow(ctx, counterKey, partition, now, windowUnix, "attribute_not_exists(#window)", nil)
 }
 
-func (s *Store) resetRateLimitWindow(ctx context.Context, counterKey string, now time.Time, windowUnix, oldWindow int64) (bool, error) {
-	return s.setRateLimitWindow(ctx, counterKey, now, windowUnix, "#window = :old_window", map[string]ddbtypes.AttributeValue{
+func (s *Store) resetRateLimitWindow(ctx context.Context, counterKey, partition string, now time.Time, windowUnix, oldWindow int64) (bool, error) {
+	return s.setRateLimitWindow(ctx, counterKey, partition, now, windowUnix, "#window = :old_window AND #window < :window", map[string]ddbtypes.AttributeValue{
 		":old_window": numberAttr(oldWindow),
 	})
 }
 
-func (s *Store) setRateLimitWindow(ctx context.Context, counterKey string, now time.Time, windowUnix int64, condition string, extra map[string]ddbtypes.AttributeValue) (bool, error) {
+func (s *Store) setRateLimitWindow(ctx context.Context, counterKey, partition string, now time.Time, windowUnix int64, condition string, extra map[string]ddbtypes.AttributeValue) (bool, error) {
 	values := map[string]ddbtypes.AttributeValue{
 		":expires_at": numberAttr(time.Unix(windowUnix, 0).Add(2 * s.rateLimitWindow()).Unix()),
 		":now_nano":   unixNanoAttr(now),
+		":partition":  stringAttr(partition),
 		exprOne:       numberAttr(1),
 		":window":     numberAttr(windowUnix),
 	}
@@ -198,10 +253,11 @@ func (s *Store) setRateLimitWindow(ctx context.Context, counterKey string, now t
 		Key: map[string]ddbtypes.AttributeValue{
 			attrSlackTeamID: stringAttr(counterKey),
 		},
-		UpdateExpression:    aws.String("SET #window = :window, #count = " + exprOne + ", #expires_at = :expires_at, " + exprUpdatedAtNano + " = " + exprNowNano),
+		UpdateExpression:    aws.String("SET #window = :window, #count = " + exprOne + ", #expires_at = :expires_at, " + exprUpdatedAtNano + " = " + exprNowNano + ", #partition = :partition"),
 		ConditionExpression: aws.String(condition),
 		ExpressionAttributeNames: map[string]string{
 			"#count":          attrRateLimitCount,
+			"#partition":      attrRateLimitPartition,
 			"#expires_at":     attrRateLimitExpiresAt,
 			exprUpdatedAtNano: attrUpdatedAtNano,
 			"#window":         attrRateLimitWindow,

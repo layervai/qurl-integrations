@@ -69,7 +69,7 @@ jobs:
             discord:
               # Source of truth for Discord-impacting paths on PR and main push events.
               - 'apps/discord/**'
-              # shared/ contains Go code; this Node app and its image do not consume it.
+              # shared/ is Go-only; shared-test.yml covers its Go consumers.
               - '.github/workflows/discord.yml'
 
   # Mirrored locally by `make check-discord`, so a contributor can run this gate
@@ -149,6 +149,30 @@ jobs:
             -e AWS_ACCESS_KEY_ID=local -e AWS_SECRET_ACCESS_KEY=local \
             -v "$PWD/scripts/smoke-setup-audit.js:/app/scripts/smoke-setup-audit.js:ro" \
             discord-bot-test node scripts/smoke-setup-audit.js
+
+      - name: Verify flow warning claims against DynamoDB Local
+        working-directory: apps/discord
+        run: |
+          docker run --rm --network host -e NODE_ENV=test \
+            -e DDB_TEST_ENDPOINT=http://127.0.0.1:8000 \
+            -v "$PWD/scripts/smoke-flow-warning.js:/app/scripts/smoke-flow-warning.js:ro" \
+            discord-bot-test node scripts/smoke-flow-warning.js
+
+      - name: Verify large recipient flow storage against DynamoDB Local
+        working-directory: apps/discord
+        run: |
+          docker run --rm --network host -e NODE_ENV=test \
+            -e DDB_TEST_ENDPOINT=http://127.0.0.1:8000 \
+            -v "$PWD/scripts/smoke-flow-recipients.js:/app/scripts/smoke-flow-recipients.js:ro" \
+            discord-bot-test node scripts/smoke-flow-recipients.js
+
+      - name: Verify sender view counts against DynamoDB Local
+        working-directory: apps/discord
+        run: |
+          docker run --rm --network host -e NODE_ENV=test \
+            -e DDB_TEST_ENDPOINT=http://127.0.0.1:8000 \
+            -v "$PWD/scripts/smoke-view-counter.js:/app/scripts/smoke-view-counter.js:ro" \
+            discord-bot-test node scripts/smoke-view-counter.js
 
       - name: Stop DynamoDB Local
         if: always()
