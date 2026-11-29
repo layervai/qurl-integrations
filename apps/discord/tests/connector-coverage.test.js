@@ -1,3 +1,4 @@
+const { resourceIdLogRef } = require('../src/utils/resource-id');
 
 jest.mock('../src/logger', () => ({
   info: jest.fn(),
@@ -46,6 +47,46 @@ describe('Connector client — coverage boost', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  describe('session duration upper bound before HTTP', () => {
+    const uploads = [
+      ['file download/upload', (c, ttl) => c.uploadToConnector('https://cdn.discordapp.com/x.png', 'x.png', 'image/png', undefined, ttl)],
+      ['buffer re-upload', (c, ttl) => c.reUploadBuffer(Buffer.from('x'), 'x.png', 'image/png', undefined, ttl)],
+      ['cached file download/upload', (c, ttl) => c.downloadAndUpload('https://cdn.discordapp.com/x.png', 'x.png', 'image/png', undefined, ttl)],
+      ['JSON upload', (c, ttl) => c.uploadJsonToConnector({ type: 'google-map' }, 'map.json', undefined, ttl)],
+    ];
+    it.each(uploads)('refuses an invalid viewer timer before %s performs a request', async (_name, upload) => {
+      for (const ttl of [0.499999, 3600.000001, 86400]) {
+        globalThis.fetch = jest.fn();
+        await expect(upload(connector, ttl)).rejects.toThrow('Viewer timer must be between 0.5 and 3600 seconds');
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each(uploads)('preserves valid viewer boundaries for %s', async (_name, upload) => {
+      for (const ttl of [0.5, 3600]) {
+        globalThis.fetch = jest.fn(async url => String(url).endsWith('/api/upload')
+          ? new Response(JSON.stringify({ success: true, resource_id: 'res-1' }))
+          : new Response('x', { headers: { 'content-length': '1' } }));
+        await upload(connector, ttl);
+        const requests = globalThis.fetch.mock.calls.filter(([url]) => String(url).endsWith('/api/upload'));
+        expect(requests).toHaveLength(1);
+        expect(requests[0][1].body.get('viewer_ttl_seconds')).toBe(String(ttl));
+      }
+    });
+
+    it.each([1, 10])('keeps the 24-hour boundary and rejects larger values for n=%s', async n => {
+      globalThis.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ success: true, links: [] }) }));
+      await connector.mintLinks('res-1', { expiresAt: '2099-01-01T00:00:00Z', n, selfDestructSeconds: 86400 });
+      expect(JSON.parse(globalThis.fetch.mock.calls[0][1].body).session_duration).toBe('86400s');
+      globalThis.fetch.mockClear();
+      for (const selfDestructSeconds of [86400.000001, 86401]) {
+        // eslint-disable-next-line no-await-in-loop
+        await expect(connector.mintLinks('res-1', { n, selfDestructSeconds })).rejects.toThrow('Session duration exceeds 24 hours');
+      }
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
   });
 
   describe('isAllowedSourceUrl', () => {
@@ -325,8 +366,8 @@ describe('Connector client — coverage boost', () => {
       });
       const mint = () => connector.mintLinks('res-1', { expiresAt: '2099-01-01T00:00:00Z', n: 1 });
 
-      it('retries zero-side-effect admission refusals with bounded backoff', async () => {
-        globalThis.fetch = jest.fn().mockImplementation(() => refused());
+      it.each(['request_admission_rejected', 'tenant_admission_rejected'])('retries zero-side-effect %s refusals with bounded backoff', async (code) => {
+        globalThis.fetch = jest.fn().mockImplementation(() => refused({ ...admission, code }));
         await expect(mint()).rejects.toMatchObject({ status: 429 });
         expect(globalThis.fetch).toHaveBeenCalledTimes(6);
         expect(wait.mock.calls.map(args => args[0])).toEqual([1000, 2000, 4000, 8000, 16000]);
@@ -435,6 +476,9 @@ describe('Connector client — coverage boost', () => {
         const getBody = captureMintBody();
         await connector.mintLinks('r_xyz', { expiresAt: '2099-01-01T00:00:00Z', n: 1, selfDestructSeconds: 30 });
         expect(getBody().session_duration).toBe('30s');
+        expect(require('../src/logger').info).toHaveBeenCalledWith('Minted links', {
+          resource_ref: resourceIdLogRef('r_xyz'), count: 1,
+        });
       });
 
       it('clamps 0.5 (fileviewer preset) to "1s" — qurl-service MinSessionDuration floor', async () => {
@@ -809,7 +853,7 @@ describe('Connector client — MD5 hash truncation in upload logs', () => {
 
     expect(logger.info).toHaveBeenCalledWith('Uploaded to connector', {
       md5_prefix: MD5_PREFIX,
-      resource_id: 'r1',
+      resource_ref: resourceIdLogRef('r1'),
     });
     assertNoFullHashLeaked();
   });
@@ -824,7 +868,7 @@ describe('Connector client — MD5 hash truncation in upload logs', () => {
 
     expect(logger.info).toHaveBeenCalledWith('Re-uploaded to connector (new resource)', {
       md5_prefix: MD5_PREFIX,
-      resource_id: 'r2',
+      resource_ref: resourceIdLogRef('r2'),
     });
     assertNoFullHashLeaked();
   });
@@ -842,7 +886,7 @@ describe('Connector client — MD5 hash truncation in upload logs', () => {
 
     expect(logger.info).toHaveBeenCalledWith('Uploaded JSON to connector', {
       md5_prefix: MD5_PREFIX,
-      resource_id: 'r3',
+      resource_ref: resourceIdLogRef('r3'),
     });
     assertNoFullHashLeaked();
   });
@@ -865,7 +909,7 @@ describe('Connector client — MD5 hash truncation in upload logs', () => {
 
     expect(logger.info).toHaveBeenCalledWith('Uploaded to connector', {
       md5_prefix: undefined,
-      resource_id: 'r4',
+      resource_ref: resourceIdLogRef('r4'),
     });
     assertNoFullHashLeaked();
   });
@@ -892,7 +936,7 @@ describe('Connector client — MD5 hash truncation in upload logs', () => {
 
     expect(logger.info).toHaveBeenCalledWith('Uploaded to connector', {
       md5_prefix: undefined,
-      resource_id: 'r5',
+      resource_ref: resourceIdLogRef('r5'),
     });
     assertNoFullHashLeaked();
   });
