@@ -1,8 +1,8 @@
 // Package main is the HTTP entrypoint for the Slack integration.
 //
 // Runs as a long-lived process behind an ALB on Fargate. Listens on
-// :8080, terminates gracefully on SIGTERM (Fargate's task-stop signal,
-// sent 30s before SIGKILL).
+// PORT (default 8080) and terminates gracefully on SIGTERM
+// (Fargate's task-stop signal, sent 30s before SIGKILL).
 package main
 
 import (
@@ -30,13 +30,13 @@ import (
 	"github.com/layervai/qurl-integrations/apps/slack/internal/oauth"
 	"github.com/layervai/qurl-integrations/apps/slack/internal/slackdata"
 	"github.com/layervai/qurl-integrations/apps/slack/internal/slackinstall"
+	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
 	"github.com/layervai/qurl-integrations/shared/auth"
 	"github.com/layervai/qurl-integrations/shared/client"
 	"github.com/layervai/qurl-integrations/shared/observability"
 )
 
 const (
-	listenAddr                    = ":8080"
 	envQURLConnectorImage         = "QURL_IMAGE"
 	envQURLConnectorImageFallback = "QURL_IMAGE_FALLBACK"
 	envQURLS3OriginImage          = "QURL_S3_ORIGIN_IMAGE"
@@ -162,9 +162,24 @@ func runOperatorSubcommand(args []string, stdout, stderr io.Writer) (bool, error
 	return true, runSlackMarkdownRendererValidationCLI(args[2:], stdout)
 }
 
+func listenAddressFromPort(raw string) (string, error) {
+	if raw == "" {
+		return ":8080", nil
+	}
+	port, err := strconv.Atoi(raw)
+	if err != nil || port < 1 || port > 65535 {
+		return "", errors.New("PORT must be an integer from 1 through 65535")
+	}
+	return ":" + strconv.Itoa(port), nil
+}
+
 // run holds the full server lifecycle so `defer stop()` releases the
 // signal handler before main reaches os.Exit on the error path.
 func run() error {
+	listenAddr, err := listenAddressFromPort(os.Getenv("PORT"))
+	if err != nil {
+		return err
+	}
 	// Required env vars are explicit by design: a missing QURL_ENDPOINT
 	// previously fell back to the sandbox URL, which is the kind of silent
 	// misconfiguration that ships a prod deploy at sandbox.
@@ -192,6 +207,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	linkOrigin, linkSiteAccessURL, err := readLinkSiteConfig()
+	if err != nil {
+		return err
+	}
+	// An unset QURL_LINK_ORIGIN means production's link site, so name it here.
+	slog.Info("CRID entry pages configured", "link_origin", linkOrigin, "link_site_unlock", linkSiteAccessURL != "")
 
 	// DDBProvider reads the workspace_state table populated by
 	// /oauth/qurl/callback. Missing WORKSPACE_STATE_TABLE fails
@@ -201,11 +222,6 @@ func run() error {
 	shutdownSignals := newShutdownSignalSource(syscall.SIGTERM, syscall.SIGINT)
 	defer shutdownSignals.stop()
 
-	lifecycleQueue, err := internal.NewLifecyclePurgeQueue(shutdownSignals.ctx, os.Getenv("SLACK_LIFECYCLE_QUEUE_URL"))
-	if err != nil {
-		return fmt.Errorf("lifecycle purge queue init: %w", err)
-	}
-
 	ddbProvider, err := auth.NewDDBProvider(shutdownSignals.ctx,
 		auth.WithTableName(os.Getenv("WORKSPACE_STATE_TABLE")),
 		auth.WithKMSKeyARN(os.Getenv("WORKSPACE_STATE_KMS_KEY_ARN")),
@@ -214,22 +230,19 @@ func run() error {
 		return fmt.Errorf("DDBProvider init: %w", err)
 	}
 	var authProvider auth.Provider = ddbProvider
-	userAgent := "qurl-slack/" + version
+	userAgent := slackUserAgentProduct + "/" + version
 
 	maxConcurrentAsync := readMaxConcurrentAsync()
 	maxConcurrentFollowupAsync := readMaxConcurrentFollowupAsync()
 	maxConcurrentFollowupGateAsync := readMaxConcurrentFollowupGateAsync()
 	adminStore := buildAdminStore(shutdownSignals.ctx)
-	if adminStore == nil {
-		return errors.New("lifecycle cleanup requires the workspace mapping and channel policy stores")
-	}
 	slackBotToken := strings.TrimSpace(os.Getenv("SLACK_BOT_TOKEN"))
 	if err := auth.ValidateSlackBotTokenShape(slackBotToken); err != nil {
 		return fmt.Errorf("invalid SLACK_BOT_TOKEN: %w", err)
 	}
 	workspaceTokenLookup, invalidateWorkspaceSlackToken := newWorkspaceSlackTokenLookupWithInvalidation(ddbProvider, slackBotToken, slackWorkspaceTokenCacheTTL, time.Now)
-	openView := newSlackOpenViewFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackViewsOpenURL, nil)
-	slackUserLookup := newSlackUserLookupFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackUsersInfoURL, nil)
+	openView := newSlackOpenViewFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackViewsOpenURL, nil, invalidateWorkspaceSlackToken)
+	slackUserLookup := newSlackUserLookupFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackUsersInfoURL, nil, invalidateWorkspaceSlackToken)
 	slog.Info("Slack views.open wired with per-workspace token lookup", "legacy_fallback_enabled", slackBotToken != "")
 
 	postFeedback := buildPostFeedback(userAgent)
@@ -240,17 +253,17 @@ func run() error {
 	// PostMessageBlocks wired AND AgentConfirmEnabled true (Handler.agentConfirmEnabled).
 	// Both PostMessage seams share the per-workspace token lookup + Grid fallback with
 	// the slash-command modals.
-	postMessage := newSlackPostMessageFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackChatPostMessageURL, nil)
+	postMessage := newSlackPostMessageFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackChatPostMessageURL, nil, invalidateWorkspaceSlackToken)
 	// DM seam for secret-bearing user deliveries (`/qurl get dm:true` and qURL
 	// Connector enrollment tokens). Same token lookup + Grid fallback as channel posts.
-	postDM := newSlackPostDMFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackConversationsOpenURL, slackChatPostMessageURL, nil)
+	postDM := newSlackPostDMFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackConversationsOpenURL, slackChatPostMessageURL, nil, invalidateWorkspaceSlackToken)
 	// chat.postEphemeral seam: delivers a get's one-time link privately in a channel as a
 	// standalone ephemeral (the response_url ephemeral collides with the card-replace).
-	postEphemeral := newSlackPostEphemeralFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackChatPostEphemeralURL, nil)
+	postEphemeral := newSlackPostEphemeralFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackChatPostEphemeralURL, nil, invalidateWorkspaceSlackToken)
 	// standard-Markdown seam for the agent's free-text answer, so a channel reply
 	// renders like the streaming pane while still carrying a fallback.
-	postMarkdownMessage := newSlackPostMarkdownMessageFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackChatPostMessageURL, nil)
-	postMessageBlocks := newSlackPostMessageBlocksFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackChatPostMessageURL, nil)
+	postMarkdownMessage := newSlackPostMarkdownMessageFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackChatPostMessageURL, nil, invalidateWorkspaceSlackToken)
+	postMessageBlocks := newSlackPostMessageBlocksFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackChatPostMessageURL, nil, invalidateWorkspaceSlackToken)
 	// Block Kit DM + ephemeral seams: deliver a minted `/qurl get` (dm:true) or
 	// agent-confirm channel link as an "Enter Portal" URL button rather than a raw
 	// hyperlink. Same token lookup + Grid fallback as their text siblings above.
@@ -259,18 +272,18 @@ func run() error {
 	// unwired seam fails channel get approvals AFTER the mint is burned — logConfirmModeState
 	// warns loudly at boot. PostDMBlocks is only for `/qurl get dm:true`, which is refused
 	// pre-mint when it's nil (getWork), so that path degrades gracefully.
-	postDMBlocks := newSlackPostDMBlocksFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackConversationsOpenURL, slackChatPostMessageURL, nil)
-	postEphemeralBlocks := newSlackPostEphemeralBlocksFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackChatPostEphemeralURL, nil)
+	postDMBlocks := newSlackPostDMBlocksFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackConversationsOpenURL, slackChatPostMessageURL, nil, invalidateWorkspaceSlackToken)
+	postEphemeralBlocks := newSlackPostEphemeralBlocksFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackChatPostEphemeralURL, nil, invalidateWorkspaceSlackToken)
 	// reactions.add/remove seam for the agent's best-effort "working on it" ack. Always
 	// wired (same token lookup as the post seams); inert until the agent surface is live
 	// and needs the reactions:write scope in the Slack manifest to actually land.
-	agentReactions := newSlackReactionPortWithTokenLookup(workspaceTokenLookup, userAgent, slackReactionsAddURL, slackReactionsRemoveURL, nil)
+	agentReactions := newSlackReactionPortWithTokenLookup(workspaceTokenLookup, userAgent, slackReactionsAddURL, slackReactionsRemoveURL, nil, invalidateWorkspaceSlackToken)
 	// conversations.info metadata seam for surface-specific confirm decisions (notably
 	// refusing group-DM get links before minting until mpim delivery is proven safe).
-	agentResolveConversationInfo := newSlackResolveConversationInfoFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackConversationsInfoURL, nil)
+	agentResolveConversationInfo := newSlackResolveConversationInfoFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackConversationsInfoURL, nil, invalidateWorkspaceSlackToken)
 	// conversations.replies seam for zero-copy agent continuity. Recent thread
 	// context is read from Slack for each turn and is never stored by LayerV.
-	agentThreadHistory := newSlackAgentThreadHistoryFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackConversationsRepliesURL, nil)
+	agentThreadHistory := newSlackAgentThreadHistoryFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackConversationsRepliesURL, nil, invalidateWorkspaceSlackToken)
 	// Channel-name projection so the agent's system prompt can render "#general
 	// (C123)". Shares the same conversations.info closure as the confirm surface
 	// classifier; degrades to the bare channel id until the relevant
@@ -281,22 +294,22 @@ func run() error {
 	// scoped). Always wired (same token lookup + channels:read / groups:read scopes as the
 	// name resolver); fail-closed, so until the scopes are in the manifest it answers
 	// missing_scope and the pane stays on the un-scoped DM.
-	agentChannelMembership := newSlackChannelMembershipFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackConversationsMembersURL, nil)
+	agentChannelMembership := newSlackChannelMembershipFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackConversationsMembersURL, nil, invalidateWorkspaceSlackToken)
 	// assistant.threads.* seam for the Assistants-container UX (first-run title +
 	// suggested prompts, and the per-turn "thinking…" status). Always wired (same token
 	// lookup); inert until the "Agents & AI Apps" manifest toggle + assistant:write scope
 	// are set (the events don't arrive, and the calls would no-op, until then).
-	agentAssistantThreads := newSlackAssistantThreadsPortWithTokenLookup(workspaceTokenLookup, userAgent, slackAssistantSetTitleURL, slackAssistantSetSuggestedPromptsURL, slackAssistantSetStatusURL, nil)
+	agentAssistantThreads := newSlackAssistantThreadsPortWithTokenLookup(workspaceTokenLookup, userAgent, slackAssistantSetTitleURL, slackAssistantSetSuggestedPromptsURL, slackAssistantSetStatusURL, nil, invalidateWorkspaceSlackToken)
 	// views.publish seam for the App Home review surface (a user's own recent confirmed
 	// actions). Always wired (same token lookup); inert until the manifest's App Home tab
 	// feature + app_home_opened subscription are set — the event doesn't arrive, and the
 	// view would no-op, until then.
-	agentAppHomePublish := newSlackAppHomePublishFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackViewsPublishURL, nil)
+	agentAppHomePublish := newSlackAppHomePublishFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackViewsPublishURL, nil, invalidateWorkspaceSlackToken)
 	// chat.startStream/appendStream/stopStream seam for native AI-app reply streaming in
 	// the assistant pane. Always wired (same token lookup + Grid fallback); inert until the
 	// assistant:write scope + the pane (Agents & AI Apps) are enabled, and only engaged for
 	// a pane turn — otherwise the agent posts the reply normally.
-	agentStream := newSlackAgentStreamPortWithTokenLookup(workspaceTokenLookup, userAgent, slackChatStartStreamURL, slackChatAppendStreamURL, slackChatStopStreamURL, nil)
+	agentStream := newSlackAgentStreamPortWithTokenLookup(workspaceTokenLookup, userAgent, slackChatStartStreamURL, slackChatAppendStreamURL, slackChatStopStreamURL, slackChatDeleteMessageURL, nil, invalidateWorkspaceSlackToken)
 	agentDisabled := readAgentKillSwitch()
 	agentConfirmEnabled := readAgentConfirmEnabled()
 	agentChannelFollowups := readAgentChannelFollowups()
@@ -332,7 +345,7 @@ func run() error {
 		agentStore = buildAgentStore(shutdownSignals.ctx)
 	}
 
-	agentStore, err = lifecycleCleanupAgentStore(adminStore, agentStore, agentDisabled)
+	agentStore, lifecycleQueue, err := buildLifecycleCleanup(shutdownSignals.ctx, adminStore, agentStore, agentDisabled)
 	if err != nil {
 		return err
 	}
@@ -374,6 +387,8 @@ func run() error {
 		TunnelHub:                      tunnelHub,
 		S3OriginImage:                  s3OriginImage,
 		ConnectorAPIURL:                connectorAPIURL,
+		LinkOrigin:                     linkOrigin,
+		LinkSiteAccessURL:              linkSiteAccessURL,
 		PostFeedback:                   postFeedback,
 		NewClient: func(apiKey string) *client.Client {
 			return client.New(qurlEndpoint, apiKey,
@@ -394,6 +409,7 @@ func run() error {
 		PostMarkdownMessage:         postMarkdownMessage,
 		AgentDisabled:               agentDisabled,
 		PostMessageBlocks:           postMessageBlocks,
+		PostAgentMessageBlocks:      newSlackPostAgentMessageBlocksFuncWithTokenLookup(workspaceTokenLookup, userAgent, slackChatPostMessageURL, nil, invalidateWorkspaceSlackToken),
 		PostDMBlocks:                postDMBlocks,
 		PostEphemeralBlocks:         postEphemeralBlocks,
 		AgentConfirmEnabled:         agentConfirmEnabled,
@@ -563,41 +579,64 @@ func registerOptionalSetupRoutes(ctx context.Context, rootMux *http.ServeMux, pr
 	return nil
 }
 
+// defaultLinkOrigin is production's qURL link site.
+const defaultLinkOrigin = "https://qurl.link"
+
+// readLinkSiteConfig reads QURL_LINK_ORIGIN (default: production's link site)
+// and the optional QURL_LINK_SITE_ACCESS_URL, which unlocks a private link site.
+// Both reach users as links, so each must be an absolute https URL without
+// credentials, and the origin has no path, query or fragment.
+func readLinkSiteConfig() (origin, accessURL string, err error) {
+	origin = strings.TrimRight(strings.TrimSpace(os.Getenv("QURL_LINK_ORIGIN")), "/")
+	if origin == "" {
+		origin = defaultLinkOrigin
+	}
+	accessURL = strings.TrimSpace(os.Getenv("QURL_LINK_SITE_ACCESS_URL"))
+	// The fallback text carries both values raw: Slack reads <, >, | and & as
+	// markup, and a space ends the link (url.Parse allows < and > in a host and a
+	// space in a path).
+	for _, v := range [...]struct{ name, value string }{{"QURL_LINK_ORIGIN", origin}, {"QURL_LINK_SITE_ACCESS_URL", accessURL}} {
+		if strings.ContainsAny(v.value, "<>|& ") {
+			return "", "", fmt.Errorf("%s must not contain <, >, |, & or a space", v.name)
+		}
+	}
+	// Only a bare origin round-trips as https:// + host: credentials, a path, a
+	// query or a fragment (even an empty `?` or `#`) all break the equality. An
+	// empty port survives it, so the trailing colon is checked on its own.
+	if u, parseErr := url.Parse(origin); parseErr != nil || "https://"+u.Host != origin || strings.HasSuffix(origin, ":") {
+		return "", "", errors.New("QURL_LINK_ORIGIN must be an https:// origin without a path, query or fragment")
+	}
+	if accessURL != "" {
+		if u, parseErr := url.Parse(accessURL); parseErr != nil || u.Scheme != "https" || u.Host == "" || strings.HasSuffix(u.Host, ":") || u.User != nil {
+			return "", "", errors.New("QURL_LINK_SITE_ACCESS_URL must be an absolute https URL without credentials or an empty port")
+		}
+	}
+	return origin, accessURL, nil
+}
+
 func connectorAPIURLFromEndpoint(raw string) (endpoint, apiURL string, err error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	endpoint, apiURL, err = internal.ParseConnectorEndpoint(raw)
+	if err == nil {
+		return endpoint, apiURL, nil
+	}
+	switch {
+	case errors.Is(err, internal.ConnectorURLMissing):
 		return "", "", errors.New("QURL_ENDPOINT is required")
-	}
-	endpoint = strings.TrimRight(trimmed, "/")
-	if endpoint == "" {
+	case errors.Is(err, internal.ConnectorURLOrigin):
 		return "", "", errors.New("QURL_ENDPOINT must be an absolute URL origin")
+	case errors.Is(err, internal.ConnectorURLCredentials):
+		return "", "", errors.New("QURL_ENDPOINT must not include credentials")
+	case errors.Is(err, internal.ConnectorURLQuery):
+		return "", "", errors.New("QURL_ENDPOINT must not include a query")
+	case errors.Is(err, internal.ConnectorURLFragment):
+		return "", "", errors.New("QURL_ENDPOINT must not include a fragment")
+	case errors.Is(err, internal.ConnectorURLVersion):
+		return "", "", errors.New("QURL_ENDPOINT must omit the /v1 API suffix")
+	case errors.Is(err, internal.ConnectorURLPath):
+		return "", "", errors.New("QURL_ENDPOINT must not include a path")
+	default:
+		return "", "", fmt.Errorf("QURL_ENDPOINT is invalid: %w", err)
 	}
-	// These pre-checks add operator-specific messages. ValidateConnectorAPIURL
-	// remains the canonical security and endpoint-shape validator.
-	if parsed, parseErr := url.Parse(endpoint); parseErr == nil && parsed.IsAbs() && parsed.Host != "" {
-		if parsed.User != nil {
-			return "", "", errors.New("QURL_ENDPOINT must not include credentials")
-		}
-		if parsed.RawQuery != "" {
-			return "", "", errors.New("QURL_ENDPOINT must not include a query")
-		}
-		if parsed.Fragment != "" {
-			return "", "", errors.New("QURL_ENDPOINT must not include a fragment")
-		}
-		// Give the common already-versioned value a migration-specific error;
-		// every other non-empty path is rejected by the general shape check.
-		if strings.EqualFold(strings.Trim(parsed.Path, "/"), "v1") {
-			return "", "", errors.New("QURL_ENDPOINT must omit the /v1 API suffix")
-		}
-		if parsed.Path != "" {
-			return "", "", errors.New("QURL_ENDPOINT must not include a path")
-		}
-	}
-	apiURL = endpoint + "/v1"
-	if validateErr := internal.ValidateConnectorAPIURL(apiURL); validateErr != nil {
-		return "", "", fmt.Errorf("QURL_ENDPOINT is invalid: %w", validateErr)
-	}
-	return endpoint, apiURL, nil
 }
 
 func lameduckForSignal(sig os.Signal) time.Duration {
@@ -910,7 +949,7 @@ func (c *workspaceSlackTokenLookupCache) warnLegacySlackBotTokenFallback(ctx con
 		ctx,
 		slog.LevelWarn,
 		"legacy SLACK_BOT_TOKEN fallback is serving workspace without Slack install token",
-		slog.String("team_id", slackOwnerLogID(teamID)),
+		slog.String("team_id", slacklog.ID(teamID)),
 	)
 }
 
@@ -1713,20 +1752,27 @@ func buildPostFeedback(userAgent string) internal.PostFeedbackFunc {
 	}
 }
 
-func lifecycleCleanupAgentStore(adminStore *slackdata.Store, agentStore *slackdata.AgentStore, agentDisabled bool) (*slackdata.AgentStore, error) {
+func buildLifecycleCleanup(ctx context.Context, adminStore *slackdata.Store, agentStore *slackdata.AgentStore, agentDisabled bool) (*slackdata.AgentStore, internal.LifecyclePurgeQueue, error) {
+	if adminStore == nil {
+		return nil, nil, errors.New("lifecycle cleanup requires the workspace mapping and channel policy stores")
+	}
+	queue, err := internal.NewLifecyclePurgeQueue(ctx, os.Getenv("SLACK_LIFECYCLE_QUEUE_URL"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("lifecycle purge queue init: %w", err)
+	}
 	if agentStore != nil {
-		return agentStore, nil
+		return agentStore, queue, nil
 	}
 	if !agentDisabled {
-		return nil, fmt.Errorf("lifecycle cleanup requires %s", slackdata.EnvAgentStateTable)
+		return nil, nil, fmt.Errorf("lifecycle cleanup requires %s", slackdata.EnvAgentStateTable)
 	}
 	table := strings.TrimSpace(os.Getenv(slackdata.EnvAgentStateTable))
 	if table == "" {
-		return nil, fmt.Errorf("lifecycle cleanup requires %s", slackdata.EnvAgentStateTable)
+		return nil, nil, fmt.Errorf("lifecycle cleanup requires %s", slackdata.EnvAgentStateTable)
 	}
 	cleanupClient, ok := adminStore.Client.(slackdata.AgentDynamoDBClient)
 	if !ok {
-		return nil, errors.New("lifecycle cleanup DDB client cannot purge agent metadata")
+		return nil, nil, errors.New("lifecycle cleanup DDB client cannot purge agent metadata")
 	}
-	return &slackdata.AgentStore{Client: cleanupClient, TableName: table}, nil
+	return &slackdata.AgentStore{Client: cleanupClient, TableName: table}, queue, nil
 }

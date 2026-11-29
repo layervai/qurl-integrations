@@ -367,22 +367,30 @@ func with(s agentSurfaceState, fn func(*agentSurfaceState)) agentSurfaceState {
 }
 
 func TestLifecycleCleanupAgentStoreReusesClientWhenAgentDisabled(t *testing.T) {
+	t.Setenv("SLACK_LIFECYCLE_QUEUE_URL", "http://127.0.0.1:9/fixture.fifo")
+	t.Setenv("AWS_REGION", "us-east-2")
+	t.Setenv("AWS_ACCESS_KEY_ID", "synthetic")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "synthetic")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 	t.Setenv(slackdata.EnvAgentStateTable, "agent-metadata-fixture")
 	db := dynamodb.NewFromConfig(aws.Config{Region: "us-east-2"})
 	admin := &slackdata.Store{Client: db}
-	store, err := lifecycleCleanupAgentStore(admin, nil, true)
-	if err != nil || store == nil || store.Client != db || store.TableName != "agent-metadata-fixture" {
+	store, queue, err := buildLifecycleCleanup(t.Context(), admin, nil, true)
+	if err != nil || queue == nil || store == nil || store.Client != db || store.TableName != "agent-metadata-fixture" {
 		t.Fatalf("cleanup metadata was not wired: %v", err)
 	}
-	if _, err := lifecycleCleanupAgentStore(admin, nil, false); err == nil {
+	if _, _, err := buildLifecycleCleanup(t.Context(), admin, nil, false); err == nil {
 		t.Fatal("enabled agent silently accepted missing store")
 	}
 	existing := &slackdata.AgentStore{Client: db, TableName: "existing"}
-	if got, err := lifecycleCleanupAgentStore(admin, existing, false); err != nil || got != existing {
+	if got, _, err := buildLifecycleCleanup(t.Context(), admin, existing, false); err != nil || got != existing {
 		t.Fatal("existing agent store replaced")
 	}
+	if _, _, err := buildLifecycleCleanup(t.Context(), nil, existing, false); err == nil {
+		t.Fatal("cleanup accepted missing admin stores")
+	}
 	t.Setenv(slackdata.EnvAgentStateTable, "")
-	if _, err := lifecycleCleanupAgentStore(admin, nil, true); err == nil {
+	if _, _, err := buildLifecycleCleanup(t.Context(), admin, nil, true); err == nil {
 		t.Fatal("disabled agent accepted missing cleanup table")
 	}
 }
