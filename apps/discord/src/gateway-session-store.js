@@ -43,7 +43,7 @@ const { PutCommand, GetCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb
 // writes less often than 1/s anyway. The cap protects against the
 // busy case (interaction storm during a feature launch).
 const DEFAULT_WRITE_THROTTLE_MS = 1000;
-const MAX_IN_FLIGHT_WRITES = 100;
+const MAX_IN_FLIGHT_WRITES = 1;
 const BACKPRESSURE_LOG_INTERVAL_MS = 60_000;
 
 function parseShardKey(value) {
@@ -102,7 +102,9 @@ function createGatewaySessionStore({
   let pendingFlush = null;
   let stopped = false;
   let flushed = false;
-  // Set of in-flight fire-and-forget DDB write promises. Each entry
+  let locallyUpdated = false;
+  let pendingWrite = null;
+  // The active fire-and-forget DDB write. Its promise
   // self-removes on settle; flushFinal awaits Promise.allSettled
   // across the live set so SIGTERM never exits mid-write.
   const inFlightWrites = new Set();
@@ -173,8 +175,8 @@ function createGatewaySessionStore({
   // would silently break.
   function fireWrite(write) {
     if (inFlightWrites.size >= MAX_IN_FLIGHT_WRITES) {
-      // shortcut: Full queues can force IDENTIFY; coalesce the latest state
-      // if skipped checkpoints recur during sustained backend stalls.
+      // Each checkpoint is complete: replace queued work with the latest state.
+      pendingWrite = write;
       skippedWrites++;
       const now = clock();
       if (lastBackpressureWarningAt === null || now - lastBackpressureWarningAt >= BACKPRESSURE_LOG_INTERVAL_MS || now < lastBackpressureWarningAt) {
@@ -193,7 +195,12 @@ function createGatewaySessionStore({
       promise = Promise.reject(error);
     }
     const wrapped = Promise.resolve(promise).catch(() => { /* shape guarantee */ });
-    const p = wrapped.finally(() => inFlightWrites.delete(p));
+    const p = wrapped.finally(() => {
+      inFlightWrites.delete(p);
+      const next = pendingWrite;
+      pendingWrite = null;
+      if (next) fireWrite(next);
+    });
     inFlightWrites.add(p);
   }
   function firePersist(info) {
@@ -257,11 +264,11 @@ function createGatewaySessionStore({
       if (stopped) return;
 
       if (info === null) {
+        locallyUpdated = true;
         mirror = null;
         lastWrittenSessionId = null;
         cancelPendingFlush();
-        // Best-effort delete. A backend failure or full write queue can leave
-        // stale resume data; Discord validates that session on the next boot.
+        // Clear after any earlier write; a later READY can replace this queued clear.
         // The local mirror clears without waiting on DDB.
         fireWrite(() => deleteRow().catch((err) => {
           logger.warn('gateway-session-store: null-clear delete failed', { error: err.message });
@@ -287,13 +294,14 @@ function createGatewaySessionStore({
 
       // Mirror always updated synchronously so retrieveSessionInfo
       // sees the latest sequence even if the DDB write is throttled.
-      mirror = info;
+      locallyUpdated = true;
+      mirror = { ...info };
 
       const sessionChanged = info.sessionId !== lastWrittenSessionId;
       const throttleExpired = (clock() - lastWriteAt) >= writeThrottleMs;
       if (sessionChanged || throttleExpired) {
         cancelPendingFlush();
-        firePersist(info);
+        firePersist(mirror);
       } else {
         scheduleFlush();
       }
@@ -415,19 +423,15 @@ function createGatewaySessionStore({
       flushed = true;
       stopped = true;
       cancelPendingFlush();
-      // Settle every in-flight fire-and-forget write before our
-      // own synchronous write — Promise.allSettled covers the
-      // case where multiple writes are concurrently outstanding
-      // (e.g. null-clear delete chased by a fresh-session put).
+      // Drain the active write and its coalesced successor before the final write.
       // Inner .catch handlers in firePersist/null-clear already
       // logged each error.
-      await Promise.allSettled([...inFlightWrites]);
-      // Null also means a cold replica with no snapshot, not authority to delete
-      // the shared shard row. A retry needs explicit clear/ownership tracking.
-      if (!mirror) return;
+      while (inFlightWrites.size) await Promise.allSettled([...inFlightWrites]);
+      // Hydration alone grants no authority to overwrite an active peer.
+      if (!locallyUpdated) return;
       try {
-        await persistRow(mirror);
-        lastWrittenSessionId = mirror.sessionId;
+        if (mirror) await persistRow(mirror); else await deleteRow();
+        lastWrittenSessionId = mirror?.sessionId ?? null;
         lastWriteAt = clock();
       } catch (err) {
         logger.error('gateway-session-store: final flush failed', { error: err.message });
@@ -465,7 +469,7 @@ function createGatewaySessionStore({
     // loop must remain non-blocking); flushFinal handles the
     // pre-exit synchronization.
     async _awaitInFlightForTest() {
-      await Promise.allSettled([...inFlightWrites]);
+      while (inFlightWrites.size) await Promise.allSettled([...inFlightWrites]);
     },
   };
 }

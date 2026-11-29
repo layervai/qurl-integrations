@@ -248,6 +248,7 @@ describe('updateSessionInfo — null-clear contract', () => {
     ddbMock.on(DeleteCommand).resolves({});
 
     await store.updateSessionInfo('0:1', sessionInfo({ sessionId: 'sess-A', sequence: 1 }));
+    await store._awaitInFlightForTest();
     expect(store._getMirrorForTest()).not.toBeNull();
 
     now += 100;
@@ -297,6 +298,7 @@ describe('updateSessionInfo — immediate-write path (sessionId change)', () => 
     expect(ddbMock.commandCalls(PutCommand)).toHaveLength(1);
 
     await store.updateSessionInfo('0:1', sessionInfo({ sessionId: 'sess-B', sequence: 6 }));
+    await store._awaitInFlightForTest();
     expect(ddbMock.commandCalls(PutCommand)).toHaveLength(2);
   });
 
@@ -469,7 +471,7 @@ describe('flushFinal', () => {
 
     store.updateSessionInfo('0:1', sessionInfo({ sessionId: 'sess-A', resumeURL: 'wss://r/a', sequence: 1 }));
     store.updateSessionInfo('0:1', sessionInfo({ sessionId: 'sess-B', resumeURL: 'wss://r/b', sequence: 2 }));
-    expect(secondWriteFired).toBe(true);
+    expect(secondWriteFired).toBe(false);
 
     const flushPromise = store.flushFinal();
     let flushSettled = false;
@@ -501,10 +503,12 @@ describe('flushFinal', () => {
     });
 
     store.updateSessionInfo('0:1', sessionInfo({ sessionId: 'sess-A', sequence: 1 }));
+    await store._awaitInFlightForTest();
     store.updateSessionInfo('0:1', null);
     expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(1);
     store.updateSessionInfo('0:1', sessionInfo({ sessionId: 'sess-B', sequence: 1 }));
-    expect(putFired).toBe(true);
+    putFired = false;
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(1);
 
     const flushPromise = store.flushFinal();
     let flushSettled = false;
@@ -558,129 +562,73 @@ describe('throttle default', () => {
   });
 });
 
-describe('bounded session write backpressure', () => {
-  test('ten minutes of stalled writes stay bounded while the mirror advances', async () => {
+describe('ordered checkpoint writes', () => {
+  test('a stalled old write cannot overwrite the latest checkpoint', async () => {
+    let release;
     let now = 0;
-    const { store, ddbMock, logger } = makeStore({ clock: () => now });
-    const settle = [];
-    const warningTimes = [];
-    ddbMock.on(PutCommand).callsFake(() => new Promise(resolve => { settle.push(resolve); }));
-    logger.warn.mockImplementation(message => {
-      if (message === 'gateway-session-store: write backpressure') warningTimes.push(now);
-    });
-    try {
-      for (let second = 0; second < 600; second++) {
-        now = second * 1000;
-        store.updateSessionInfo('0:1', sessionInfo({ sequence: second }));
-        expect(store._getInFlightCountForTest()).toBeLessThanOrEqual(MAX_IN_FLIGHT_WRITES);
-      }
-      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(MAX_IN_FLIGHT_WRITES);
-      expect(store._getInFlightCountForTest()).toBe(MAX_IN_FLIGHT_WRITES);
-      expect(store.retrieveSessionInfo('0:1').sequence).toBe(599);
-      expect(warningTimes[0]).toBe(100_000);
-      expect(warningTimes).toHaveLength(9);
-      for (const [, fields] of logger.warn.mock.calls.filter(([message]) => message === 'gateway-session-store: write backpressure')) {
-        expect(fields).toEqual({ in_flight_writes: MAX_IN_FLIGHT_WRITES, skipped_writes: expect.any(Number) });
-      }
-      settle.forEach(resolve => resolve({}));
-      await store._awaitInFlightForTest();
-      expect(store._getInFlightCountForTest()).toBe(0);
+    const { store, ddbMock } = makeStore({ clock: () => now });
+    ddbMock.on(PutCommand).callsFakeOnce(() => new Promise(resolve => { release = resolve; })).resolves({});
+    store.updateSessionInfo('0:1', sessionInfo({ sequence: 0 }));
+    for (let sequence = 1; sequence <= 600; sequence++) {
       now += 1000;
-      store.updateSessionInfo('0:1', sessionInfo({ sequence: 600 }));
-      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(MAX_IN_FLIGHT_WRITES + 1);
-    } finally {
-      settle.forEach(resolve => resolve({}));
-      ddbMock.on(PutCommand).resolves({});
-      await store.flushFinal();
-      ddbMock.restore();
+      store.updateSessionInfo('0:1', sessionInfo({ sequence }));
     }
+    expect(store._getInFlightCountForTest()).toBe(1);
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(1);
+    release({});
+    await store._awaitInFlightForTest();
+    expect(ddbMock.commandCalls(PutCommand).map(call => call.args[0].input.Item.sequence)).toEqual([0, 600]);
+    store.stop();
   });
 
-  test('null-clear shares the same cap and still clears the local mirror immediately', async () => {
-    let now = 0;
-    const { store, ddbMock } = makeStore({ clock: () => now });
-    const settle = [];
-    ddbMock.on(PutCommand).callsFake(() => new Promise(resolve => { settle.push(resolve); }));
+  test('queued snapshots do not retain a mutable caller object', async () => {
+    let release;
+    const { store, ddbMock } = makeStore();
+    ddbMock.on(PutCommand).callsFakeOnce(() => new Promise(resolve => { release = resolve; })).resolves({});
+    store.updateSessionInfo('0:1', sessionInfo({ sessionId: 'old' }));
+    const ready = sessionInfo({ sessionId: 'new', sequence: 2 });
+    store.updateSessionInfo('0:1', ready);
+    ready.sequence = 999;
+    release({});
+    await store._awaitInFlightForTest();
+    expect(ddbMock.commandCalls(PutCommand).at(-1).args[0].input.Item.sequence).toBe(2);
+    store.stop();
+  });
+
+  test('a queued null-clear cannot erase a newer READY', async () => {
+    let release;
+    const { store, ddbMock } = makeStore();
+    ddbMock.on(PutCommand).callsFakeOnce(() => new Promise(resolve => { release = resolve; })).resolves({});
     ddbMock.on(DeleteCommand).resolves({});
-    try {
-      for (let index = 0; index < MAX_IN_FLIGHT_WRITES; index++) {
-        now += 1000;
-        store.updateSessionInfo('0:1', sessionInfo({ sequence: index }));
-      }
-      store.updateSessionInfo('0:1', null);
-      expect(store.retrieveSessionInfo('0:1')).toBeNull();
-      expect(store._getInFlightCountForTest()).toBe(MAX_IN_FLIGHT_WRITES);
-      expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(0);
-      settle.forEach(resolve => resolve({}));
-      await store.flushFinal();
-      expect(store._getInFlightCountForTest()).toBe(0);
-      expect(store.retrieveSessionInfo('0:1')).toBeNull();
-      // A skipped best-effort delete is not retried by final flush.
-      expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(0);
-      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(MAX_IN_FLIGHT_WRITES);
-    } finally {
-      settle.forEach(resolve => resolve({}));
-      ddbMock.on(PutCommand).resolves({});
-      await store.flushFinal();
-      ddbMock.restore();
-    }
+    store.updateSessionInfo('0:1', sessionInfo({ sessionId: 'old' }));
+    store.updateSessionInfo('0:1', null);
+    store.updateSessionInfo('0:1', sessionInfo({ sessionId: 'new' }));
+    expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(0);
+    release({});
+    await store.flushFinal();
+    expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(PutCommand).at(-1).args[0].input.Item.session_id).toBe('new');
   });
 
-  test('a skipped READY remains in the mirror and final flush persists it after drain', async () => {
-    let now = 0;
-    const { store, ddbMock } = makeStore({ clock: () => now });
-    const settle = [];
-    ddbMock.on(PutCommand).callsFake(() => new Promise(resolve => { settle.push(resolve); }));
-    try {
-      for (let index = 0; index < MAX_IN_FLIGHT_WRITES; index++) {
-        now += 1000;
-        store.updateSessionInfo('0:1', sessionInfo({ sequence: index }));
-      }
-      const ready = sessionInfo({ sessionId: 'new-ready-session', sequence: 0 });
-      store.updateSessionInfo('0:1', ready);
-      expect(store.retrieveSessionInfo('0:1')).toEqual(ready);
-      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(MAX_IN_FLIGHT_WRITES);
-      settle.forEach(resolve => resolve({}));
-      ddbMock.on(PutCommand).resolves({});
-      await store.flushFinal();
-      const calls = ddbMock.commandCalls(PutCommand);
-      expect(calls).toHaveLength(MAX_IN_FLIGHT_WRITES + 1);
-      expect(calls.at(-1).args[0].input.Item).toMatchObject({ session_id: ready.sessionId, sequence: 0 });
-    } finally {
-      settle.forEach(resolve => resolve({}));
-      ddbMock.on(PutCommand).resolves({});
-      await store.flushFinal();
-      ddbMock.restore();
-    }
+  test('an explicit null-clear follows old writes and final flush retries it', async () => {
+    let release;
+    const { store, ddbMock } = makeStore();
+    ddbMock.on(PutCommand).callsFakeOnce(() => new Promise(resolve => { release = resolve; })).resolves({});
+    ddbMock.on(DeleteCommand).resolves({});
+    store.updateSessionInfo('0:1', sessionInfo());
+    store.updateSessionInfo('0:1', null);
+    expect(store.retrieveSessionInfo('0:1')).toBeNull();
+    release({});
+    await store.flushFinal();
+    expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(2);
   });
 
-  test('warnings have a one-minute budget and recover after wall-clock rollback', async () => {
-    let now = 0;
-    const { store, ddbMock, logger } = makeStore({ clock: () => now, writeThrottleMs: 1 });
-    const settle = [];
-    ddbMock.on(PutCommand).callsFake(() => new Promise(resolve => { settle.push(resolve); }));
-    try {
-      for (let index = 0; index < MAX_IN_FLIGHT_WRITES; index++) {
-        now++;
-        store.updateSessionInfo('0:1', sessionInfo({ sequence: index }));
-      }
-      now++;
-      store.updateSessionInfo('0:1', sessionInfo({ sequence: 1000 }));
-      expect(logger.warn).toHaveBeenCalledTimes(1);
-      now += 59_999;
-      store.updateSessionInfo('0:1', sessionInfo({ sequence: 1001 }));
-      expect(logger.warn).toHaveBeenCalledTimes(1);
-      now++;
-      store.updateSessionInfo('0:1', sessionInfo({ sequence: 1002 }));
-      expect(logger.warn).toHaveBeenCalledTimes(2);
-      now = 0;
-      store.updateSessionInfo('0:1', sessionInfo({ sessionId: 'sess-after-clock-change' }));
-      expect(logger.warn).toHaveBeenCalledTimes(3);
-    } finally {
-      settle.forEach(resolve => resolve({}));
-      ddbMock.on(PutCommand).resolves({});
-      await store.flushFinal();
-      ddbMock.restore();
-    }
+  test('a hydrated standby that never updates cannot overwrite its active peer', async () => {
+    const { store, ddbMock } = makeStore();
+    ddbMock.on(GetCommand).resolves({ Item: { session_id: 'peer', resume_url: 'wss://gateway.test', sequence: 1 } });
+    await store.hydrate();
+    await store.flushFinal();
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(0);
   });
 });
