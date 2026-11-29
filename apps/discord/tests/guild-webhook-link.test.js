@@ -600,8 +600,10 @@ describe('setup wait and shutdown drain', () => {
     const globals = {
       isShuttingDown: false, gatewayLeader: {}, connectionWatchdog: {}, eventPublisher: {}, logger: {},
       dispatchProbe: { stop: jest.fn() },
+      gatewayShim: { stop: jest.fn().mockResolvedValue(undefined) },
       stopAcceptingGuildWebhookSubscriptions: links.stopAcceptingGuildWebhookSubscriptions,
       runPushHandoffShutdown: async () => {
+        expect(globals.gatewayShim.stop).toHaveBeenCalledWith({ flushFinal: false });
         await expect(links.linkGuildWebhookSubscriptionForSetup(args)).resolves.toBe(false);
         expect(mockEnsureWebhookSubscription).not.toHaveBeenCalled();
         expect(mockAudit).toHaveBeenCalledWith(AUDIT_EVENTS.QURL_WEBHOOK_SUBSCRIPTION_REGISTER_FAILED,
