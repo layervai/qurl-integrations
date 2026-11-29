@@ -26,6 +26,7 @@ jest.mock('../src/webhook-subscriptions', () => ({
   ensureDefaultOwnerCacheEntry: mockEnsureDefaultOwnerCacheEntry,
   removeGuild: mockRemoveGuild,
   resolveDefaultOwnerForApiKey: mockResolveDefaultOwnerForApiKey,
+  resolveConnectorOwnerForApiKey: jest.fn().mockResolvedValue(null),
   isPrimed: () => true,
   getSecretForOwner: () => null,
   start: jest.fn(),
@@ -557,6 +558,7 @@ describe('setup wait and shutdown drain', () => {
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     const exit = jest.fn(code => order.push(`exit:${code}`));
     const globals = {
+      identifyFatalRequested: fatal, mintFailureCanaryTimer: null, clearInterval,
       isShuttingDown: false, httpServer: {}, logger: { info: mockInfo, warn: mockWarn, error: mockError },
       tryClose: async () => { order.push('http'); await sleep(fatal ? 5000 : 6000); },
       stopServerIntervals: () => order.push('intervals'),
@@ -598,8 +600,10 @@ describe('setup wait and shutdown drain', () => {
     const globals = {
       isShuttingDown: false, gatewayLeader: {}, connectionWatchdog: {}, eventPublisher: {}, logger: {},
       dispatchProbe: { stop: jest.fn() },
+      gatewayShim: { stop: jest.fn().mockResolvedValue(undefined) },
       stopAcceptingGuildWebhookSubscriptions: links.stopAcceptingGuildWebhookSubscriptions,
       runPushHandoffShutdown: async () => {
+        expect(globals.gatewayShim.stop).toHaveBeenCalledWith({ flushFinal: false });
         await expect(links.linkGuildWebhookSubscriptionForSetup(args)).resolves.toBe(false);
         expect(mockEnsureWebhookSubscription).not.toHaveBeenCalled();
         expect(mockAudit).toHaveBeenCalledWith(AUDIT_EVENTS.QURL_WEBHOOK_SUBSCRIPTION_REGISTER_FAILED,
@@ -620,4 +624,23 @@ describe('setup wait and shutdown drain', () => {
     await expect(links.drainGuildWebhookSubscriptions()).resolves.toBe(true);
     expect(jest.getTimerCount()).toBe(0);
   });
+});
+
+test.each([
+  [false, false, true],
+  [true, true, true],
+  [true, false, false],
+])('session flush respects hot-standby=%s and current ownership=%s', async (hotStandby, ownsLock, flushFinal) => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8');
+  const start = source.indexOf('  if (isGateway && config.ENABLE_GATEWAY_RESUME && gatewayShim) {', source.indexOf('async function gracefulShutdownTeardown('));
+  const end = source.indexOf('  } else if', start);
+  const gatewayShim = { stop: jest.fn().mockResolvedValue(undefined) };
+  await vm.runInNewContext(`(async () => { ${source.slice(start, end)} } })()`, {
+    isGateway: true, config: { ENABLE_GATEWAY_RESUME: true, ENABLE_GATEWAY_HOT_STANDBY: hotStandby },
+    gatewayShim, gatewayLeader: { isHoldingLock: () => ownsLock }, logger: { error: jest.fn() },
+  });
+  expect(gatewayShim.stop).toHaveBeenCalledWith({ flushFinal });
 });

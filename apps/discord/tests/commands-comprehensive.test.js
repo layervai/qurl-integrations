@@ -46,6 +46,7 @@ const mockDb = {
   updateSendDMStatus: jest.fn(),
   getGuildApiKey: jest.fn().mockResolvedValue(null),
   setGuildApiKey: jest.fn().mockResolvedValue(undefined),
+  getGuildConfigWithApiKey: jest.fn().mockResolvedValue(undefined),
   getRecentSends: jest.fn(() => []),
   getSendResourceIds: jest.fn(() => []),
   getSendItems: jest.fn(() => []),
@@ -93,6 +94,7 @@ jest.mock('../src/connector', () => ({
 const mockCreateOneTimeLink = jest.fn();
 const mockGetResourceStatus = jest.fn();
 jest.mock('../src/qurl', () => ({
+  getIdentity: jest.fn().mockResolvedValue({ owner_id: 'synthetic-owner', auth_type: 'api_key', api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] } }),
   createOneTimeLink: mockCreateOneTimeLink,
   getResourceStatus: mockGetResourceStatus,
 }));
@@ -494,6 +496,12 @@ describe('/qurl help subcommand', () => {
       config.isAuth0EmailConnectionRejected = originalRejected;
     }
   }
+
+  it.each([false, true])('describes verified status for OAuth=%s', async (qurlOAuth) => {
+    const content = await renderHelp({ qurlOAuth, discordInstall: false });
+    expect(content).toContain('`/qurl-admin status` — verify the saved key and show its prefix and scopes (admin only)');
+    expect(content).not.toContain('check if qURL is configured');
+  });
 
   it('replies with help text', async () => {
     const cmd = commands.find(c => c.data.name === 'qurl');
@@ -1578,7 +1586,10 @@ describe('handleSetupModal (dispatcher path)', () => {
   });
   beforeEach(() => {
     mockDeleteFlow.mockResolvedValue({ deleted: true });
-    global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200 });
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200,
+      json: async () => ({ data: { owner_id: 'owner-verified', auth_type: 'api_key',
+        api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] } } }),
+    });
   });
   afterAll(() => {
     global.fetch = originalFetch;
@@ -1607,6 +1618,49 @@ describe('handleSetupModal (dispatcher path)', () => {
     }
   });
 
+  it('refuses a pasted key from a different stored owner', async () => {
+    mockDb.getGuildConfigWithApiKey.mockResolvedValueOnce({ qurl_owner_id: 'another-owner', qurl_api_key: 'saved' });
+    const interaction = makeModalInteraction();
+    await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
+    expect(mockDb.setGuildApiKey).not.toHaveBeenCalled();
+    expect(interaction.editReply).toHaveBeenCalledWith({ content: expect.stringContaining('ownership could not be verified') });
+  });
+
+  it('reports a temporary identity outage without claiming an owner conflict', async () => {
+    mockDb.getGuildConfigWithApiKey.mockResolvedValueOnce({ qurl_api_key: 'saved-key' });
+    require('../src/qurl').getIdentity
+      .mockResolvedValueOnce({ owner_id: 'synthetic-owner', auth_type: 'api_key', api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] } })
+      .mockRejectedValueOnce(Object.assign(new Error('Unavailable'), { status: 503 }));
+    const interaction = makeModalInteraction();
+    await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
+    expect(mockDb.setGuildApiKey).not.toHaveBeenCalled();
+    expect(interaction.editReply).toHaveBeenCalledWith({ content: expect.stringContaining('temporarily unavailable') });
+  });
+
+  it.each([
+    { code: 'GUILD_SETUP_CHANGED' },
+    { name: 'ConditionalCheckFailedException' },
+  ])('asks for a retry after a concurrent setup change (%p)', async (failure) => {
+    mockDb.setGuildApiKey.mockRejectedValueOnce(Object.assign(new Error('raced'), failure));
+    const interaction = makeModalInteraction();
+    await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
+    const content = interaction.editReply.mock.calls.at(-1)[0].content;
+    expect(content).toContain('Server setup changed');
+    expect(content).toContain('Run `/qurl setup` again');
+    expect(content).not.toContain('contact the bot operator');
+  });
+
+  it.each([401, 403])('keeps a legacy saved-key rejection %s distinct from a bad submitted key', async (status) => {
+    mockDb.getGuildConfigWithApiKey.mockResolvedValueOnce({ qurl_api_key: 'saved-key' });
+    require('../src/qurl').getIdentity
+      .mockResolvedValueOnce({ owner_id: 'synthetic-owner', auth_type: 'api_key', api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] } })
+      .mockRejectedValueOnce(Object.assign(new Error('old key rejected'), { status }));
+    const interaction = makeModalInteraction();
+    await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
+    expect(mockDb.setGuildApiKey).not.toHaveBeenCalled();
+    expect(interaction.editReply.mock.calls.at(-1)[0].content).toContain('ownership could not be verified');
+  });
+
   it('validates key + persists + replies success', async () => {
     const interaction = makeModalInteraction();
     await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
@@ -1615,15 +1669,31 @@ describe('handleSetupModal (dispatcher path)', () => {
       '0:1#guild-1#ch-1#user-1',
       { stage: 'awaiting_setup_modal', reason: 'terminal' },
     );
-    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(require('../src/qurl').getIdentity).toHaveBeenCalledTimes(1);
+    expect(require('../src/qurl').getIdentity).toHaveBeenCalledWith(VALID_KEY, 'guild-1');
     expect(mockDb.setGuildApiKey).toHaveBeenCalledWith(
       'guild-1', VALID_KEY, 'user-1', 'paste',
+      { ownerId: 'synthetic-owner', expectedApiKey: null },
     );
     expect(interaction.editReply).toHaveBeenCalledWith(
       expect.objectContaining({
         content: expect.stringContaining('qURL is now configured'),
       }),
     );
+  });
+
+  it('rejects a read-only key with an actionable setup message', async () => {
+    require('../src/qurl').getIdentity.mockResolvedValueOnce({
+      owner_id: 'owner-verified', auth_type: 'api_key',
+      api_key: { kind: 'api_key', scopes: ['qurl:read'] },
+    });
+    const interaction = makeModalInteraction();
+    await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
+    expect(mockDb.setGuildApiKey).not.toHaveBeenCalled();
+    expect(interaction.editReply).toHaveBeenCalledWith({
+      content: expect.stringContaining('read and write access'),
+    });
   });
 
   it('skips work when deleteFlow loses dedup race', async () => {
@@ -1655,8 +1725,8 @@ describe('handleSetupModal (dispatcher path)', () => {
     expect(replyArg.content).toContain('Run `/qurl-admin setup` again');
   });
 
-  it('surfaces 401 from qURL API as invalid-key message', async () => {
-    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 401 });
+  it.each([401, 403])('surfaces submitted-key rejection %s as invalid-key message', async (status) => {
+    require('../src/qurl').getIdentity.mockRejectedValueOnce(Object.assign(new Error('rejected'), { status }));
     const interaction = makeModalInteraction();
 
     await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
@@ -1673,7 +1743,7 @@ describe('handleSetupModal (dispatcher path)', () => {
   });
 
   it('redacts network-error details from user-facing reply', async () => {
-    global.fetch = jest.fn().mockRejectedValue(
+    require('../src/qurl').getIdentity.mockRejectedValueOnce(
       new Error('connect ECONNREFUSED 10.0.0.5:8080'),
     );
     const interaction = makeModalInteraction();
@@ -1688,7 +1758,7 @@ describe('handleSetupModal (dispatcher path)', () => {
   });
 
   it('surfaces non-2xx non-401 as generic API error', async () => {
-    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 503 });
+    require('../src/qurl').getIdentity.mockRejectedValueOnce(Object.assign(new Error('Unavailable'), { status: 503 }));
     const interaction = makeModalInteraction();
 
     await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });

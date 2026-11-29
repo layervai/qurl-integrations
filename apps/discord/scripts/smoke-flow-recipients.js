@@ -20,7 +20,7 @@ async function main() {
   process.env.DDB_TABLE_PREFIX = `flow-recipients-${randomUUID()}-`;
   process.env.KEY_ENCRYPTION_KEY = randomBytes(32).toString('base64');
   const { createFlow, loadFlow, hydrateFlowRecipients, transitionFlow, deleteFlow, supersedeOrCreate, claimFlowWarning } = require('../src/flow-state');
-  const { decrypt, encryptStrict } = require('../src/utils/crypto');
+  const { decrypt, encrypt } = require('../src/utils/crypto');
   const { gzipSync } = require('node:zlib');
   const client = DynamoDBDocumentClient.from(new DynamoDBClient({ endpoint, region: 'us-east-2', maxAttempts: 1,
     credentials: { accessKeyId: 'localflowrecipients', secretAccessKey: 'localflowrecipients' } }));
@@ -46,7 +46,7 @@ async function main() {
     // Model an old worker's inline row, then renew it through the new writer.
     const oldPayload = { recipientIds: recipients.slice(0, 2).map(recipient => recipient.id),
       recipientAliases: { [recipients[0].id]: 'Legacy Alice' }, sendNonce: 'legacy' };
-    await client.send(new PutCommand({ TableName: table, Item: { ...(await get(legacyID)), payload: encryptStrict(JSON.stringify(oldPayload)) } }));
+    await client.send(new PutCommand({ TableName: table, Item: { ...(await get(legacyID)), payload: encrypt(JSON.stringify(oldPayload)) } }));
     const oldLegacy = await loadFlow(legacyID);
     assert.equal((await transitionFlow(legacyID, oldLegacy.version, { stage_to: stage, terminal: false,
       set_expires_at: expires + 180, expectedPayload: oldLegacy.payloadSnapshot })).result, 'success');
@@ -134,7 +134,7 @@ async function main() {
       const before = await get(raceFlow);
       let replaced = false;
       const replacementPayload = { recipients: recipients.slice(0, 1), sendNonce: 'concurrent-replacement' };
-      const replacement = kind === 'payload' ? { ...before, payload: encryptStrict(JSON.stringify(replacementPayload)) }
+      const replacement = kind === 'payload' ? { ...before, payload: encrypt(JSON.stringify(replacementPayload)) }
         : { ...before, version: before.version + 1 };
       DynamoDBDocumentClient.prototype.send = async function (command, options) {
         if (command instanceof BatchWriteCommand && !replaced) {
@@ -201,7 +201,7 @@ async function main() {
     // A malformed authenticated row must not bypass the decompression bound.
     const oversizedValues = recipients.slice(0, 256).map(recipient => ({ ...recipient, alias: 'x'.repeat(1000) }));
     await client.send(new PutCommand({ TableName: table, Item: { ...chunk,
-      payload: encryptStrict(gzipSync(JSON.stringify(oversizedValues)).toString('base64')) } }));
+      payload: encrypt(gzipSync(JSON.stringify(oversizedValues)).toString('base64')) } }));
     await assert.rejects(loadFlow(flow_id));
     await client.send(new PutCommand({ TableName: table, Item: chunk }));
     assert.deepEqual((await loadFlow(flow_id)).payload, payload);

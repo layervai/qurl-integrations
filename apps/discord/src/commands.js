@@ -1,3 +1,4 @@
+const { resolveGuildApiKey } = require('./utils/guild-api-key');
 const sendSlash = require('./qurl-send-slash');
 const {
   SELF_DESTRUCT_NO_TIMER_CHOICE,
@@ -109,6 +110,8 @@ const {
 } = require('./utils/autocomplete-rate-limit');
 const config = require('./config');
 const db = require('./store');
+const { prepareGuildOwnerBinding } = require('./guild-owner');
+const { qurlKeyOwner } = require('./utils/qurl-key-owner');
 const logger = require('./logger');
 const {
   MAX_FILE_SIZE,
@@ -117,6 +120,7 @@ const {
   GUILD_WEBHOOK_PENDING_NOTICE,
 } = require('./constants');
 const {
+  nowEpochSeconds,
   expiryToISO,
   SELF_DESTRUCT_PRESETS,
   settlesWithin,
@@ -168,7 +172,6 @@ const {
 const {
   renderViewCounter,
 } = require('./view-counter-render');
-
 
 
 const {
@@ -441,13 +444,13 @@ async function handleRevokeSelect(interaction, { flow_id }) {
   // at-least-once redelivery would then bill or trigger the side
   // effect once per duplicate, defeating the dedup gate's purpose.
   const [guildApiKey, deleteResult] = await Promise.all([
-    interaction.guildId ? db.getGuildApiKey(interaction.guildId) : null,
+    resolveGuildApiKey(interaction.guildId),
     deleteFlow(flow_id, {
       stage: REVOKE_STAGE_AWAITING_SELECT,
       reason: 'terminal',
     }),
   ]);
-  const apiKey = guildApiKey || config.QURL_API_KEY;
+  const apiKey = guildApiKey;
 
   if (!deleteResult.deleted) {
     // Another worker already completed (or admin_cleanup'd) this flow.
@@ -627,7 +630,7 @@ async function handleSetupButton(interaction, { flow_id, row }) {
   const result = await transitionFlow(flow_id, row.version, {
     stage_to: SETUP_STAGE_AWAITING_MODAL,
     terminal: false,
-    set_expires_at: Math.floor(Date.now() / 1000) + SETUP_MODAL_TTL_SECONDS,
+    set_expires_at: nowEpochSeconds() + SETUP_MODAL_TTL_SECONDS,
   });
 
   // Early-return branches below use `interaction.reply` directly
@@ -835,31 +838,40 @@ async function handleSetupModal(interaction, { flow_id }) {
   }
 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  let identity;
   try {
-    const resp = await fetch(`${config.QURL_ENDPOINT}/v1/qurls?limit=1`, {
-      headers: { 'Authorization': `Bearer ${submittedKey}`, 'Accept': 'application/json' },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (resp.status === 401 || resp.status === 403) {
-      logger.warn('validate-key rejected by qURL API', { ...logFields, status: resp.status });
+    identity = await getIdentity(submittedKey, interaction.guildId);
+    qurlKeyOwner({ data: identity });
+  } catch (err) {
+    const status = qurlApiErrorStatus(err);
+    logger.warn('Submitted guild key validation failed', { ...logFields, status, errorType: err?.name });
+    if (err?.code === 'QURL_KEY_OWNER_INVALID') {
+      return interaction.editReply({ content: 'Could not verify this API key. Use an ordinary qURL API key with read and write access, then run `/qurl setup` again.' });
+    }
+    if (status === 401 || status === 403) {
       return interaction.editReply({ content: '❌ **Invalid API key.** Double-check your key at **https://layerv.ai**.' });
     }
-    if (!resp.ok) {
-      logger.warn('validate-key non-2xx from qURL API', { ...logFields, status: resp.status });
-      return interaction.editReply({ content: `❌ **qURL API error** (${resp.status}). Try again later.` });
-    }
-  } catch (err) {
-    // Don't reflect err.message to Discord — network errors can
-    // contain internal hostnames/IPs (e.g. "connect ECONNREFUSED
-    // 10.0.0.5:8080") that should not leak to a guild admin's
-    // screen. Same redaction shape as the pre-conversion code.
-    logger.error('validate-key request failed', { ...logFields, error: err.message });
-    return interaction.editReply({
-      content: '❌ **Could not validate key.** Please try again in a moment.',
-    });
+    return interaction.editReply({ content: status
+      ? `❌ **qURL API error** (${status}). Try again later.`
+      : '❌ **Could not validate key.** Please try again in a moment.' });
   }
 
-  await db.setGuildApiKey(interaction.guildId, submittedKey, interaction.user.id, SETUP_VIA.PASTE);
+  try {
+    const binding = await prepareGuildOwnerBinding(interaction.guildId, identity.owner_id);
+    await db.setGuildApiKey(interaction.guildId, submittedKey, interaction.user.id, SETUP_VIA.PASTE, binding);
+  } catch (err) {
+    const status = qurlApiErrorStatus(err);
+    const changed = err?.code === 'GUILD_SETUP_CHANGED' || err?.name === 'ConditionalCheckFailedException';
+    const conflict = err?.code === 'GUILD_OWNER_CONFLICT' || status === 401 || status === 403;
+    const log = changed || conflict ? logger.warn : logger.error;
+    log('Guild key owner verification refused', { ...logFields, code: err?.code, status, errorType: err?.name });
+    if (changed) {
+      return interaction.editReply({ content: '❌ **Server setup changed.** Another setup changed this server. Run `/qurl setup` again with the existing qURL owner account.' });
+    }
+    return interaction.editReply({ content: conflict
+      ? '❌ **Server ownership could not be verified.** Use a key from the existing qURL owner account. If its saved key is no longer valid or ownership must change, contact the bot operator.'
+      : '❌ **Setup is temporarily unavailable.** The existing server connection is unchanged. Try again shortly.' });
+  }
   logger.info('Guild API key configured', logFields);
 
   const webhookLinked = await linkGuildWebhookSubscriptionForSetup({
@@ -1924,7 +1936,7 @@ const commands = [
       // docstring documents the contract explicitly.
       let resolvedApiKey = null;
       if (API_KEY_GATED_SUBCOMMANDS.has(sub)) {
-        const guildApiKey = interaction.guildId ? await db.getGuildApiKey(interaction.guildId) : null;
+        const guildApiKey = await resolveGuildApiKey(interaction.guildId);
         if (!guildApiKey && !config.QURL_API_KEY) {
           return interaction.reply({
             content: '❌ **qURL is not configured for this server.**\n\n' +
@@ -1933,7 +1945,7 @@ const commands = [
             flags: MessageFlags.Ephemeral,
           });
         }
-        resolvedApiKey = guildApiKey || config.QURL_API_KEY;
+        resolvedApiKey = guildApiKey;
       }
 
       // /qurl send and /qurl map deliberately don't accept the
@@ -1992,11 +2004,11 @@ const commands = [
         } else if (config.isQurlSetupAvailable) {
           oauthSetupSection = '**Setting up (for Admins):**\n'
             + '  `/qurl-admin setup` — connect qURL via OAuth (admin only). Click the link, sign in to layerv.ai, consent. No API key paste.\n'
-            + '  `/qurl-admin status` — check if qURL is configured (admin only)\n\n';
+            + '  `/qurl-admin status` — verify the saved key and show its prefix and scopes (admin only)\n\n';
         } else {
           oauthSetupSection = '**Setting up (for Admins):**\n'
             + '  `/qurl-admin setup` — configure your API key (admin only)\n'
-            + '  `/qurl-admin status` — check if qURL is configured (admin only)\n\n';
+            + '  `/qurl-admin status` — verify the saved key and show its prefix and scopes (admin only)\n\n';
         }
         const discordInstallSection = config.isDiscordInstallConfigured
           ? '_Adding the bot to a new server?_ Use the "Add to Discord" link on **https://layerv.ai** — '

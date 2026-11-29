@@ -330,10 +330,15 @@ const discordClientId = process.env.DISCORD_CLIENT_ID;
 const discordClientSecret = process.env.DISCORD_CLIENT_SECRET;
 const normalizedDiscordClientId = discordClientId?.trim();
 const normalizedDiscordClientSecret = discordClientSecret?.trim();
+// shortcut: old callbacks cannot read hashes, remove after fleet-wide hashed minting for 30 minutes.
+const installHashedState = (process.env.DISCORD_INSTALL_HASHED_STATE || 'false').trim();
+
 let discordInstallNotConfiguredReason = null;
-// Core config first so a deploy missing AUTH0_* is told that before an
-// optional-pin rejection it would only discover after the next redeploy.
-if (!isQurlOAuthConfigured) {
+// Validate the rollout setting, then core config before optional pins.
+if (!['true', 'false'].includes(installHashedState)) {
+  console.warn('[config] DISCORD_INSTALL_HASHED_STATE must be true or false; customer install disabled, other bot operations remain available.');
+  discordInstallNotConfiguredReason = 'DISCORD_INSTALL_HASHED_STATE must be true or false';
+} else if (!isQurlOAuthConfigured) {
   discordInstallNotConfiguredReason = 'AUTH0_* unset';
 } else if (isAuth0EmailConnectionRejected) {
   discordInstallNotConfiguredReason = 'AUTH0_EMAIL_CONNECTION rejected';
@@ -437,6 +442,7 @@ module.exports = {
   DISCORD_CLIENT_SECRET: isInfraSeedSentinel(normalizedDiscordClientSecret)
     ? null
     : normalizedDiscordClientSecret,
+  DISCORD_INSTALL_HASHED_STATE: installHashedState === 'true',
   GUILD_ID: normalizedGuildId,
   PREVIOUS_COMMAND_SCOPE: previousCommandScope,
   isMultiTenant,
@@ -453,7 +459,7 @@ module.exports = {
   // in src/utils/oauth-state.js (createStateSigner);
   // boot-requirements.js's invalidStateSecretValues enforces the floor
   // (when set) and presence (when qURL OAuth is configured) at
-  // production boot.
+  // every non-test boot.
   OAUTH_STATE_SECRET: process.env.OAUTH_STATE_SECRET,
 
   // qURL webhook receiver HMAC. Written to SSM by the webhook-registrar
@@ -526,11 +532,13 @@ module.exports = {
     minPositive: true, strictInteger: true, max: 1000,
   }),
 
+  MINT_FAILURE_CANARY_ENABLED: process.env.MINT_FAILURE_CANARY_ENABLED === 'true',
+
   // qURL. In production we fall back to the real endpoints; in dev we fall
   // back to localhost so a missing .env file doesn't silently hit prod APIs.
   //
   // QURL_ENDPOINT can't be missing — the
-  // ternary below always yields a value. QURL_API_KEY is only the
+  // ternary below always yields a value. QURL_API_KEY supplies detect and the
   // global fallback for /qurl send + /qurl map; every deployment shape
   // configures a per-guild key through /qurl-admin setup, so it is
   // absent from prodRequired(). The separate production webhook gate requires
@@ -546,10 +554,10 @@ module.exports = {
   // for the bot's current IP — immediately before each /api/detect POST. No
   // pre-seeded access token: the bot mints per call with its own QURL_API_KEY.
   // A plain NON-secret env (e.g. `detect-sandbox` / `detect-prod`), read
-  // verbatim; no default. When unset, /qurl detect surfaces a clear
+  // trimmed; no default. When unset, /qurl detect surfaces a clear
   // configured-error (resolveDetectTarget throws) rather than silently failing.
   // Set at detect activation, the same gated step that flips DETECT_COMMAND_ENABLED.
-  DETECT_TUNNEL_SLUG: process.env.DETECT_TUNNEL_SLUG,
+  DETECT_TUNNEL_SLUG: process.env.DETECT_TUNNEL_SLUG?.trim(),
 
   // Env-extendable additions to connector.js's non-prod detect-tunnel
   // allowlist — see the parsing + fail-fast validation above. Empty
