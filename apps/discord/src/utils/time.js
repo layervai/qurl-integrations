@@ -136,31 +136,47 @@ function formatSelfDestructLabel(seconds) {
   return `${seconds}s`;
 }
 
+// TODO(upstream-contract): the server's one-second minimum also applies below 1s.
+// Under a minute, explain that an already-open viewer may continue loading.
+function formatSelfDestructTimingNote(seconds) {
+  if (!isPositiveFinite(seconds) || seconds >= 60) return '';
+  return seconds < 1
+    ? 'Access uses a one-second minimum; open content may briefly continue loading.'
+    : 'Access stops at the timer; open content may briefly continue loading.';
+}
+
 // formatSelfDestructSegment — renders the self-destruct status as a
-// stand-alone segment for the post-send confirm header
+// header segment with an optional second line for short-timer precision
 // (`Sent to N | Expires: 24h | Self-destruct: ...`). A null/undefined/
 // non-finite/non-positive value renders as "off" — the "no timer
 // selected" sentinel — so the segment is always present and aligned
-// with the rest of the header.
+// with the rest of the header. Append it last so its note stays on its own line.
 function formatSelfDestructSegment(seconds) {
   if (isPositiveFinite(seconds)) {
-    return `Self-destruct: ${formatSelfDestructLabel(seconds)}`;
+    const label = `Self-destruct: ${formatSelfDestructLabel(seconds)}`;
+    const note = formatSelfDestructTimingNote(seconds);
+    return note ? `${label}\n${note}` : label;
   }
   return 'Self-destruct: off';
 }
 
+// TODO(upstream-contract): qurl-service MaxSessionDuration caps mint sessions at 24h.
+const MAX_SESSION_DURATION_SECONDS = 86400;
+
 // formatSessionDurationSeconds maps a SELF_DESTRUCT_PRESETS-shaped
 // number to the qurl-service-format duration string the connector's
-// `mint_link` body and the upload-time `CreateQURL` body both expect.
+// `mint_link` body expects. Upload viewer timers use their own wire bound.
 //
 // Co-located with SELF_DESTRUCT_PRESETS because the preset values are
-// the ONLY legitimate input source — keeping the formatter here
-// prevents the bot's wire-format mapping from drifting if the preset
+// the normal UI input source; saved send configurations also reach this helper.
+// Keeping the formatter here prevents the bot's wire-format mapping from drifting if the preset
 // set ever changes (e.g., adding a 100ms preset would force a decision
-// here about how to floor it).
+// here about how to round it up).
 //
 // Returns the duration string (e.g. "1s", "30s") when the input is a
-// finite positive number; returns null otherwise. Callers should omit
+// finite positive number up to 24 hours; larger values throw an identifier-free
+// error. Upload viewer timers have a separate 0.5–3600s bound. Returns null
+// for other inputs. Callers should omit
 // the wire field entirely when the result is null (qurl-service then
 // uses QURL_SESSION_TTL as the default).
 //
@@ -171,17 +187,14 @@ function formatSelfDestructSegment(seconds) {
 //                                                       floor — fileviewer's
 //                                                       500ms client-side
 //                                                       blank still fires)
-//   N >= 1                                            → "Ns" (Math.ceil
-//                                                       defensively floors
-//                                                       any non-preset
-//                                                       fractional input)
+//   0 < N <= 86400                                   → "ceil(N)s"
+//   N > 86400                                        → throws
 //
-// Mirrors qurl-s3-connector's `sessionDurationFor()` (Go) so the
-// upload-time and mint-time wire mappings stay in lockstep. If one
-// changes, the other must too — fenced by the infrastructure repository
-// PR #764 + this PR landing as a coordinated pair.
+// TODO(upstream-contract): rounding matches qurl-s3-connector's
+// sessionDurationFor() for accepted viewer timers; mint sessions have a wider cap.
 function formatSessionDurationSeconds(seconds) {
   if (!isPositiveFinite(seconds)) return null;
+  if (seconds > MAX_SESSION_DURATION_SECONDS) throw new Error('Session duration exceeds 24 hours');
   // Math.ceil of any value in (0, 1] is 1; of any positive finite
   // number is ≥1. Combined with the isPositiveFinite guard above,
   // this never emits "0s".
@@ -212,6 +225,7 @@ module.exports = {
   // rendering a wrong-time marker.
   parseExpiryMs,
   formatSelfDestructLabel,
+  formatSelfDestructTimingNote,
   formatSelfDestructSegment,
   formatSessionDurationSeconds,
   isPositiveFinite,
