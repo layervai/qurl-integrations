@@ -22,7 +22,7 @@
 //    immediately, so the next retrieve cannot repeat that rejected session.
 //    The cross-process delete is best-effort: failure or write backpressure
 //    can leave stale resume data for Discord to reject on the next boot.
-//    Final flush drains admitted writes; a null mirror does not retry deletes.
+//    Final flush drains admitted writes and retries an explicit local clear.
 //
 // 3. Write throttling. READY or an expired write budget starts a checkpoint;
 //    other updates use one scheduled flush. Mirror always reflects the latest

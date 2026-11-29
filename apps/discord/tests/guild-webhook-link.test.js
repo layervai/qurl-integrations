@@ -623,3 +623,22 @@ describe('setup wait and shutdown drain', () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 });
+
+test.each([
+  [false, false, true],
+  [true, true, true],
+  [true, false, false],
+])('session flush respects hot-standby=%s and current ownership=%s', async (hotStandby, ownsLock, flushFinal) => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8');
+  const start = source.indexOf('  if (isGateway && config.ENABLE_GATEWAY_RESUME && gatewayShim) {', source.indexOf('async function gracefulShutdownTeardown('));
+  const end = source.indexOf('  } else if', start);
+  const gatewayShim = { stop: jest.fn().mockResolvedValue(undefined) };
+  await vm.runInNewContext(`(async () => { ${source.slice(start, end)} } })()`, {
+    isGateway: true, config: { ENABLE_GATEWAY_RESUME: true, ENABLE_GATEWAY_HOT_STANDBY: hotStandby },
+    gatewayShim, gatewayLeader: { isHoldingLock: () => ownsLock }, logger: { error: jest.fn() },
+  });
+  expect(gatewayShim.stop).toHaveBeenCalledWith({ flushFinal });
+});

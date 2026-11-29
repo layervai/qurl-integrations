@@ -369,8 +369,7 @@ permission. `/qurl` keeps send, revoke, help and enabled optional user actions.
 Old cached `/qurl setup` and `/qurl status` submissions still reach the same
 runtime permission checks; they are absent from the new public command list.
 
-`npm test` mocks the AWS SDK and needs no external services. Running the bot
-locally (`npm run dev`) needs a DynamoDB endpoint — `docker-compose.yml` spins
+Running the bot locally (`npm run dev`) needs a DynamoDB endpoint — `docker-compose.yml` spins
 up a local DynamoDB and `scripts/provision-ddb-local.js` creates the tables.
 See `.env.example` for the local-development environment setup.
 
