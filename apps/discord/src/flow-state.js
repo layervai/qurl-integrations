@@ -709,7 +709,7 @@ async function transitionFlow(flow_id, expectedVersion, { stage_to, payload, ter
   }
 
   const snapshot = expectedPayload !== undefined ? expectedPayload
-    : (nextPayload && Object.hasOwn(nextPayload, 'recipients') ? priorItem?.payload : undefined);
+    : (nextPayload && (Object.hasOwn(nextPayload, 'recipients') || Array.isArray(nextPayload.recipientIds)) ? priorItem?.payload : undefined);
   if (snapshot !== undefined) {
     exprNames['#p'] = 'payload';
     exprValues[':expected_payload'] = snapshot;
