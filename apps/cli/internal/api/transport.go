@@ -34,6 +34,7 @@ const (
 // allowlisted read-like request or when the caller supplied an Idempotency-Key.
 // A 503 requires the key. It implements qurl.HTTPDoer.
 type transport struct {
+	ownerID      string
 	next         *http.Client
 	userAgent    string
 	newRequestID func() string
@@ -67,9 +68,19 @@ func newTransport(cfg *Config) *transport {
 	if newRequestID == nil {
 		newRequestID = randomRequestID
 	}
+	// TODO(upstream-contract): the API classifies clients by the first
+	// User-Agent product token, so the host product must stay first and the
+	// CLI product must remain present. The value is self-reported, so the
+	// server must use it for attribution only, never for authorization.
+	userAgent := cliProduct + "/" + cfg.Version
+	// Deliberately re-validated: any caller of this package may set the field.
+	if ValidClientProduct(cfg.ClientProduct) {
+		userAgent = cfg.ClientProduct + " " + userAgent
+	}
 	return &transport{
+		ownerID:      cfg.OwnerID,
 		next:         httpClient,
-		userAgent:    "qurl-cli/" + cfg.Version,
+		userAgent:    userAgent,
 		newRequestID: newRequestID,
 		// nil means the context-aware timer path in backoff; tests inject a
 		// recorder.
@@ -114,6 +125,9 @@ func (t *transport) DoOnce(req *http.Request) (*http.Response, error) {
 
 func (t *transport) do(req *http.Request, allowRetry bool) (*http.Response, error) {
 	request := req.Clone(req.Context())
+	if t.ownerID != "" {
+		request.Header.Set("X-QURL-Owner", t.ownerID)
+	}
 	request.Header.Set("User-Agent", t.userAgent)
 	request.Header.Set("X-Request-Id", t.newRequestID())
 

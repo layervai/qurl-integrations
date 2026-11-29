@@ -19,10 +19,11 @@ Polyglot monorepo for qURL integrations. SDKs live in separate repos: [qurl-pyth
 - `apps/edge-extension/` — Edge version and store documents
 - `apps/teams/` — Node.js (TypeScript ESM, `src/*.ts`); Microsoft Teams bot, OAuth start/callback routes, `@microsoft/teams.apps` SDK adapter, and a production HTTP entrypoint (`bin: qurl-teams`)
 - `origins/s3-static-connector/` — reusable private S3 static origin image
+- `templates/` — standalone edge mint examples; no release track or provider deploy from this repository
 - `internal/ciworkflows/` — repo-wide tests for required-check workflow contracts
 - `shared/` — Go packages consumed by every Go app; changes here affect all of them
 - `e2e/` — TypeScript end-to-end tests (Jest)
-- Per-app release tracks via Release Please monorepo mode (`release-please-config.json`); tags are `<component>-v*` except the CLI, which intentionally tags bare `v*` for OSS GoReleaser — see the `.github/workflows/release-please.yml` header before "normalizing" it. A track is earned by cutting a semver version stream that something downstream pins to (Lambda/container deploy, Chrome Web Store, GoReleaser + `install.sh`) — not by having code, nor even by publishing an artifact: `shared/` and `apps/teams/` publish nothing, and `origins/s3-static-connector/` publishes an image tagged only `:main`/`:<sha>`, so none of them have a track. `apps/teams/` is the case worth spelling out: it has a production entrypoint, but the container image and deploy live in `qurl-integrations-infra`, and nothing pins a semver stream from here — so it stays trackless for that reason, not for lack of a runtime. Adding one means editing `release-please-config.json` **and** `.release-please-manifest.json` together — `scripts/check-release-please-sync.sh` fails the build if their keys drift. That script also pins that `apps/cli` declares **no** `component`: because the CLI is bare-tagged its component never reaches a tag, changelog heading or release name, but release-please still compares it against the manifest release PR's branch component and refuses to build the release whenever the CLI is alone in that PR — a green run that tags nothing, then every component's release PR blocked. `scripts/verify-cli-release.sh` fails the release run if it ever happens again; the `.github/workflows/release-please.yml` header has the full mechanism
+- Per-app release tracks via Release Please monorepo mode (`release-please-config.json`); tags are `<component>-v*` except the CLI, which intentionally tags bare `v*` for OSS GoReleaser — see the `.github/workflows/release-please.yml` header before "normalizing" it. A track is earned by cutting a semver version stream that something downstream pins to (Lambda/container deploy, Chrome Web Store, GoReleaser + `install.sh`) — not by having code, nor even by publishing an artifact: `shared/` and `apps/teams/` publish nothing, and `origins/s3-static-connector/` publishes an image tagged only `:main`/`:<sha>`, so none of them have a track. `apps/teams/` is the case worth spelling out: it has a production entrypoint, but the container image and deploy live in the infrastructure repository, and nothing pins a semver stream from here — so it stays trackless for that reason, not for lack of a runtime. Adding one means editing `release-please-config.json` **and** `.release-please-manifest.json` together — `scripts/check-release-please-sync.sh` fails the build if their keys drift. That script also pins that `apps/cli` declares **no** `component`: because the CLI is bare-tagged its component never reaches a tag, changelog heading or release name, but release-please still compares it against the manifest release PR's branch component and refuses to build the release whenever the CLI is alone in that PR — a green run that tags nothing, then every component's release PR blocked. `scripts/verify-cli-release.sh` fails the release run if it ever happens again; the `.github/workflows/release-please.yml` header has the full mechanism
 
 ### Browser extension source
 
@@ -43,7 +44,7 @@ each package checks every shipped non-PNG file and reports each offender.
 <type>(<scope>): <description>
 
 type:  feat | fix | docs | style | refactor | perf | test | build | ci | chore | revert
-scope: slack | teams | discord | cli | chrome-extension | edge-extension | origins | shared | ci
+scope: slack | teams | discord | cli | chrome-extension | edge-extension | origins | shared | infra | ci | deps
 ```
 
 > Keep this type list aligned with CONTRIBUTING.md and `.github/workflows/pr-title.yml`'s `types:` block.
@@ -51,12 +52,11 @@ scope: slack | teams | discord | cli | chrome-extension | edge-extension | origi
 > - When adding a new type: touch CLAUDE.md, CONTRIBUTING.md, and
 >   `.github/workflows/pr-title.yml`.
 >
-> Keep this scope list aligned with the Component dropdown in `.github/ISSUE_TEMPLATE/bug_report.yml`. `.github/workflows/pr-title.yml`'s `scopes:` block is the CI-enforced superset:
+> Keep this scope list aligned with the Component dropdown in `.github/ISSUE_TEMPLATE/bug_report.yml`. `.github/workflows/pr-title.yml`'s `scopes:` block enforces the same set:
 >
-> - It currently lists two extra scopes (`infra`, `deps`) that aren't in this list or the issue template — tracked in #463 for sync.
 > - `requireScope: false`, so a scope is optional in PR titles; but when one is present, `amannn/action-semantic-pull-request` validates it against the workflow's list.
 > - When adding a new scope: touch CLAUDE.md, CONTRIBUTING.md, and
->   `bug_report.yml`, plus `pr-title.yml` if it isn't already in its superset.
+>   `bug_report.yml`, and `pr-title.yml` in the same PR.
 > - The dropdown's `other` option is a reporter-UX escape hatch — do NOT add it here (not a valid commit scope).
 
 ## Brand spelling
@@ -71,7 +71,7 @@ The following stay literal — don't "finish" the rebrand:
 - Go identifiers: types/structs/funcs (`QURL`, `QURLClient`, `Qurl`, `CreateQurlRequest`, `QURLLink`)
 - Env vars (`QURL_API_KEY`, `QURL_ENDPOINT`, `QURL_BASE_URL`, `QURL_TIMEOUT`)
 - DDB table/column names and JSON keys (`qurl_sends`, `qurl_send_configs`, `qurl_link`, `qurl_id`)
-- Wire-protocol HTTP headers (`QURL-Signature`, `X-QURL-*`) and User-Agent strings (`qurl-cli/...`, `qurl-go-client/...`, `qurl-discord-bot/1.0`)
+- Wire-protocol HTTP headers (`QURL-Signature`, `X-QURL-*`) and User-Agent strings (`qurl-cli/...`, `qurl-go-client/...`, `qurl-bot-slack/...`, `qurl-discord-bot/1.0`)
 - Slash command names (`/qurl file`, `/qurl map`, `/qurl help`) and the CLI binary `qurl`
 - OAuth scope identifiers (`qurl:read`, `qurl:write`, `qurl:resolve`)
 - Domain literals (`qurl.link`, `qurl.site`)

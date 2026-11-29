@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	connectorshare "github.com/layervai/qurl-connector/pkg/share"
 	qurl "github.com/layervai/qurl-go/qurl"
 	"github.com/spf13/cobra"
 
@@ -27,6 +28,7 @@ type localShareRegistry interface {
 	BindOwner(context.Context, string) error
 	OwnerID(context.Context) (string, bool, error)
 	Get(context.Context, string) (*connectorstate.LocalShare, error)
+	ValidateTarget(context.Context, string, connectorstate.LocalTarget) error
 	Put(context.Context, *connectorstate.LocalShare) error
 	SetDesired(context.Context, string, string, uint64) (*connectorstate.LocalShare, error)
 	Retarget(context.Context, string, connectorstate.LocalTarget, uint64) (*connectorstate.LocalShare, error)
@@ -74,7 +76,7 @@ func shareRestartCmd(opts *globalOpts) *cobra.Command {
 		Long: `Restart sharing a local app.
 
 Rotates the share on a fresh serving epoch so no stale session keeps serving
-it. With --target the share also moves to a different loopback origin on this
+it. With --target the share also moves to a different local origin on this
 machine; the CRID and Connector identity stay the same, so every link already
 handed out keeps working — and now resolves to whatever serves the new
 origin.`,
@@ -90,13 +92,13 @@ origin.`,
 			return changeShareState(cmd.Context(), opts, args[0], "restart", destination)
 		},
 	}
-	cmd.Flags().StringVar(&target, "target", "", "move the share to this loopback HTTP origin, e.g. http://127.0.0.1:4000")
+	cmd.Flags().StringVar(&target, "target", "", "move the share to a loopback HTTP or platform-specific private origin")
 	return cmd
 }
 
 // restartTarget validates a restart --target with the local publish rules
 // before the command touches local state or the network. A share's target is
-// what the daemon proxies to on this machine, so only a loopback origin can
+// what the daemon proxies to on this machine, so only a local origin can
 // be a destination.
 func restartTarget(raw string) (*publishTarget, error) {
 	target, err := classifyPublishTarget(raw)
@@ -104,7 +106,7 @@ func restartTarget(raw string) (*publishTarget, error) {
 		return nil, err
 	}
 	if target.kind != publishTargetLocal {
-		return nil, invalidPublishTarget(errors.New("a local share can only move to a loopback HTTP origin such as http://127.0.0.1:4000"))
+		return nil, invalidPublishTarget(errors.New("a local share requires a loopback HTTP or platform-specific private origin"))
 	}
 	return target, nil
 }
@@ -122,7 +124,12 @@ func shareReadStateCmd(opts *globalOpts, use, short string, inspect bool) *cobra
 
 For a remote URL, this command reports the resource type, target, and active or
 revoked state. For a local app, it reports durable desired state separately from
-the platform's observed Connector state and serving epoch.`
+the platform's observed Connector state and serving epoch.
+
+Both views show the publisher that people who request a link are shown, and
+when the resource was created. A publisher name is self-declared; the status
+is UNVERIFIED unless LayerV has verified the publisher. Change the name with
+"qurl publisher set <name>".`
 	if inspect {
 		long += "\n\nInspect also reports redacted daemon, retry, transition, and local target health diagnostics."
 	}
@@ -172,7 +179,7 @@ the platform's observed Connector state and serving epoch.`
 			if inspect {
 				return inspectLocalSharing(cmd.Context(), opts, local, stateDir, localLookup.err, sharing)
 			}
-			return opts.printer().Sharing(target, sharing)
+			return opts.printer().SharingStatus(target, sharing)
 		},
 	}
 }
@@ -206,11 +213,7 @@ func changeShareState(ctx context.Context, opts *globalOpts, id, action string, 
 	if err != nil {
 		return err
 	}
-	preflightIP, preflightPort := local.LocalIP, local.LocalPort
-	if target != nil {
-		preflightIP, preflightPort = target.localIP, target.localPort
-	}
-	if err := opts.preflightTarget(ctx, preflightIP, preflightPort); err != nil {
+	if err := preflightShareChange(ctx, opts, registry, local, target); err != nil {
 		return err
 	}
 	client, err := opts.newClient(ctx)
@@ -255,7 +258,7 @@ func changeShareState(ctx context.Context, opts *globalOpts, id, action string, 
 				compensateOff, client, registry, local, sharing)
 		}
 		updated, updateErr = registry.Retarget(ctx, local.ResourceID,
-			connectorstate.LocalTarget{URL: target.canonicalOrigin, IP: target.localIP, Port: target.localPort}, sharing.ServingEpoch)
+			target.localTarget(), sharing.ServingEpoch)
 	} else {
 		updated, updateErr = registry.SetDesired(ctx, local.ResourceID, string(sharing.DesiredState), sharing.ServingEpoch)
 	}
@@ -271,6 +274,17 @@ func changeShareState(ctx context.Context, opts *globalOpts, id, action string, 
 		return err
 	}
 	return opts.printer().Sharing(local.TargetURL, sharing)
+}
+
+func preflightShareChange(ctx context.Context, opts *globalOpts, registry localShareRegistry, local *connectorstate.LocalShare, target *publishTarget) error {
+	destination := local.Target()
+	if target != nil {
+		destination = target.localTarget()
+	}
+	if err := registry.ValidateTarget(ctx, local.ConnectorID, destination); err != nil {
+		return err
+	}
+	return preflightShareTarget(ctx, opts, destination)
 }
 
 func controllableLocalShare(ctx context.Context, registry localShareRegistry, id, action string) (*connectorstate.LocalShare, error) {
@@ -609,7 +623,7 @@ func inspectLocalSharing(ctx context.Context, opts *globalOpts, local *connector
 	lastTransition := local.UpdatedAt.UTC()
 	inspection.LastTransition = &lastTransition
 	healthCtx, cancelHealth := context.WithTimeout(ctx, 2*time.Second)
-	healthErr := opts.preflightTarget(healthCtx, local.LocalIP, local.LocalPort)
+	healthErr := preflightShareTarget(healthCtx, opts, local.Target())
 	cancelHealth()
 	if healthErr == nil {
 		inspection.TargetHealth = "healthy"
@@ -641,7 +655,7 @@ func inspectLocalSharing(ctx context.Context, opts *globalOpts, local *connector
 		return opts.printer().InspectSharing(&inspection)
 	}
 	statusCtx, cancelStatus := context.WithTimeout(ctx, time.Second)
-	status, running, statusErr := (connectordaemon.IPCClient{SocketPath: socketPath}).Status(statusCtx)
+	status, running, statusErr := (connectordaemon.IPCClient{SocketPath: socketPath, StateDir: stateDir}).Status(statusCtx)
 	cancelStatus()
 	if statusErr != nil {
 		if running {
@@ -688,7 +702,7 @@ func waitForSharingWithDiagnostics(ctx context.Context, opts *globalOpts, client
 	if socketErr != nil {
 		return nil, fmt.Errorf("qURL share did not become ready (daemon socket unresolved: %w): %w", socketErr, err)
 	}
-	status, running, statusErr := settledSharingDaemonStatus(ctx, socketPath, local.ResourceID)
+	status, running, statusErr := settledSharingDaemonStatus(ctx, stateDir, socketPath, local.ResourceID)
 	if statusErr != nil {
 		return nil, fmt.Errorf("qURL share did not become ready (daemon state unavailable): %w", err)
 	}
@@ -721,10 +735,10 @@ func waitForSharingWithDiagnostics(ctx context.Context, opts *globalOpts, client
 // deadline expires. A single IPC sample can therefore see only "starting".
 // This poll never extends recovery, and a terminal or already-diagnostic state
 // returns immediately.
-func settledSharingDaemonStatus(ctx context.Context, socketPath, resourceID string) (connectordaemon.IPCStatus, bool, error) {
+func settledSharingDaemonStatus(ctx context.Context, stateDir, socketPath, resourceID string) (connectordaemon.IPCStatus, bool, error) {
 	settleCtx, cancel := context.WithTimeout(ctx, sharingDiagnosticSettleLimit)
 	defer cancel()
-	client := connectordaemon.IPCClient{SocketPath: socketPath}
+	client := connectordaemon.IPCClient{SocketPath: socketPath, StateDir: stateDir}
 	var lastStatus connectordaemon.IPCStatus
 	var lastRunning bool
 	var lastErr error
@@ -913,4 +927,37 @@ func preflightLocalTarget(ctx context.Context, ip string, port int) error {
 		return fmt.Errorf("local app is not accepting TCP connections at %s: start it, then try again: %w", address, err)
 	}
 	return conn.Close()
+}
+
+func preflightShareTarget(ctx context.Context, opts *globalOpts, target connectorstate.LocalTarget) error {
+	if target.SocketPath == "" && target.PipeName == "" && !strings.HasPrefix(target.URL, "http+unix:") && !strings.HasPrefix(target.URL, "http+npipe:") {
+		return opts.preflightTarget(ctx, target.IP, target.Port)
+	}
+	checked, err := connectorstate.ParsePrivateTarget(target.URL)
+	if err != nil || checked != target {
+		return errors.New("local private target is invalid")
+	}
+	// Enforce the documented owner-only (0700) parent instead of trusting the
+	// supervisor alone. The fixed message keeps the private path out of output.
+	if target.SocketPath != "" && connectordaemon.ValidateOwnerOnlyParent(target.SocketPath) != nil {
+		return errors.New("local Unix origin must be inside a directory you own with mode 0700")
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	var conn net.Conn
+	if target.PipeName != "" {
+		conn, err = connectorshare.DialLocalPipe(dialCtx, target.PipeName)
+		if err != nil {
+			return err // Connector errors preserve the failure class without naming the pipe.
+		}
+	} else {
+		conn, err = (&net.Dialer{}).DialContext(dialCtx, "unix", target.SocketPath)
+	}
+	if err != nil {
+		return errors.New("local private origin is not accepting connections; start it and retry")
+	}
+	if err := conn.Close(); err != nil {
+		return errors.New("local private origin connection could not be closed")
+	}
+	return nil
 }

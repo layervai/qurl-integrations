@@ -144,6 +144,7 @@ func TestExternalRecoveryRejectsMixedAuthority(t *testing.T) {
 		env         map[string]string
 		wantMessage string
 	}{
+		{"anonymous", []string{"--anonymous"}, externalLoginEnv(), "cannot be combined"},
 		{"enrollment", []string{"--enrollment-token-file", "unused"}, externalLoginEnv(), "cannot be combined"},
 		{"account", nil, externalLoginEnv("QURL_API_KEY", "unused"), "account API key"},
 		{"account file", nil, externalLoginEnv("QURL_API_KEY_FILE", "unused"), "account API key"},

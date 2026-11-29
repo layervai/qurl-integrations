@@ -18,6 +18,7 @@ import (
 	"github.com/layervai/qurl-integrations/apps/slack/internal/slackaudit"
 	"github.com/layervai/qurl-integrations/apps/slack/internal/slackdata"
 	"github.com/layervai/qurl-integrations/shared/client"
+	"github.com/layervai/qurl-integrations/shared/observability"
 )
 
 const (
@@ -27,6 +28,10 @@ const (
 )
 
 func TestRateLimitErrorMessage(t *testing.T) {
+	clockSkew := &slackdata.Error{StatusCode: http.StatusServiceUnavailable, Code: slackdata.ErrCodeRateLimitClockSkew}
+	if got := rateLimitErrorMessage(clockSkew); got != "Rate limiting needs an operator check. Please contact the bot administrator." {
+		t.Fatalf("clock-state copy = %q", got)
+	}
 	notBound := &slackdata.Error{
 		StatusCode: http.StatusNotFound,
 		Code:       slackdata.ErrCodeWorkspaceNotBound,
@@ -356,6 +361,10 @@ func TestHandleGet_InBotRateLimitDeniesAfterLimit(t *testing.T) {
 	})
 	h := newAdminTestHandler(t, ts)
 	enableAdminStoreRateLimit(t, h, 1)
+	logs := &capturedLogs{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(observability.NewRedactingJSONHandler(logs, nil)))
+	t.Cleanup(func() { h.Wait(); slog.SetDefault(previous) })
 
 	_, _, first := newAdminSlashInvoker(t, h).invokeAdminAsync("get $prod-db", testAdminTeamID, testAdminUserID)
 	if !strings.Contains(first, "https://qurl.link/allowed") {
@@ -368,6 +377,19 @@ func TestHandleGet_InBotRateLimitDeniesAfterLimit(t *testing.T) {
 	}
 	if got := mintHits.Load(); got != 1 {
 		t.Fatalf("mint hits = %d, want only the under-limit call to reach qURL", got)
+	}
+	h.Wait()
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["level"] == "ERROR" {
+			t.Fatalf("normal quota denial logged as outage: %s", line)
+		}
 	}
 }
 
@@ -990,7 +1012,7 @@ func TestResourceLinkExpiryConstsInSync(t *testing.T) {
 func TestRenderGetSuccess(t *testing.T) {
 	t.Parallel()
 	const link = "https://qurl.link/enter-me"
-	fallback, blocks := renderGetSuccess(link)
+	fallback, blocks := renderGetSuccess(link, oneTimeUseNotice())
 
 	if !strings.Contains(fallback, link) {
 		t.Errorf("fallback missing link: %q", fallback)
@@ -1324,6 +1346,15 @@ func TestMapMintErrorDependencyAuthAudit(t *testing.T) {
 			wantAudit: false,
 		},
 		{
+			name: "consumer_access_required 403 is a policy refusal, not an auth failure",
+			apiErr: &client.APIError{
+				StatusCode: http.StatusForbidden,
+				Code:       errCodeConsumerAccessRequired,
+				RequestID:  "req_consumer_access",
+			},
+			wantAudit: false,
+		},
+		{
 			name: "expected api_key_limit 403 stays quiet",
 			apiErr: &client.APIError{
 				StatusCode: http.StatusForbidden,
@@ -1346,7 +1377,7 @@ func TestMapMintErrorDependencyAuthAudit(t *testing.T) {
 			var logs bytes.Buffer
 			log := slog.New(slog.NewJSONHandler(&logs, nil))
 
-			gotErr := mapMintError(log, tc.apiErr)
+			gotErr := mapMintError(context.Background(), log, tc.apiErr)
 
 			var audit map[string]any
 			for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
@@ -1417,7 +1448,7 @@ func TestMapMintError_RetiredTunnelDisabledFailsLoud(t *testing.T) {
 	var logs bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&logs, nil))
 
-	gotErr := mapMintError(log, &client.APIError{
+	gotErr := mapMintError(context.Background(), log, &client.APIError{
 		StatusCode: http.StatusForbidden,
 		Code:       "tunnel_disabled",
 		RequestID:  "req_retired_tunnel_disabled",
@@ -1796,4 +1827,45 @@ func TestHandleGet_DollarSlugAdminAlsoChannelScoped(t *testing.T) {
 			t.Errorf("admin should mint a tunnel exposed in this channel: %q", async)
 		}
 	})
+}
+
+// TestHandleGet_DMWithRuleCarriesRuleNotice pins that dm:true delivers a
+// rule link with the rule's notice, not the default one.
+func TestHandleGet_DMWithRuleCarriesRuleNotice(t *testing.T) {
+	ts := newAdminTestServers(t)
+	ts.seedAdmin(t)
+	ts.seedPolicySet(t, testAdminTeamID, "C_test", "prod-db", []string{testResourceIDFix})
+	ts.addCustomer(http.MethodGet, accessRulesPath, func(w http.ResponseWriter, _ *http.Request) { writeAccessRules(t, w) })
+	ts.addCustomer(http.MethodPost, mintByTestResourcePath, func(w http.ResponseWriter, _ *http.Request) {
+		writeCreateFixture(t, w, "https://qurl.link/dm-rule", testResourceIDFix)
+	})
+	var dmText string
+	h := newAdminTestHandler(t, ts)
+	h.cfg.PostDMBlocks = func(_ context.Context, _, _, _ string, _ []any, fallbackText string) error {
+		dmText = fallbackText
+		return nil
+	}
+	newAdminSlashInvoker(t, h).invokeAdminAsync("get $prod-db rule:once dm:true", testAdminTeamID, testAdminUserID)
+	if !strings.Contains(dmText, "one-time use · link expires in 30d") {
+		t.Errorf("DM fallback = %q, want the One-time link notice", dmText)
+	}
+}
+
+func TestGetClientSanitizesAuthFailureLog(t *testing.T) {
+	var logs bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&logs, nil))
+	h := &Handler{cfg: Config{AuthProvider: failingAuthProvider{err: errors.New("backend\r\nforged entry")}}}
+	c, err := h.getClient(t.Context(), log, testAdminTeamID)
+	if c != nil || err == nil || err.Error() != authFailureMessage {
+		t.Fatalf("auth failure = %v, %v", c, err)
+	}
+	var entry struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+		t.Fatal(err)
+	}
+	if entry.Error != `backend\r\nforged entry` {
+		t.Fatalf("log error = %q, want escaped control bytes", entry.Error)
+	}
 }
