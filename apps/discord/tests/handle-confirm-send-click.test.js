@@ -58,6 +58,16 @@ describe('handleConfirmSendClick', () => {
     );
   });
 
+  test('a canonical recipient card follows the normal send path', async () => {
+    const int = makeInteraction({ guildMembers: { [u1]: {} } });
+    const payload = { ...validPayload, recipients: [{ id: u1, alias: 'Saved Alice' }] };
+    delete payload.recipientIds;
+    mockDb.getGuildApiKey.mockResolvedValueOnce('apikey-1');
+    await handleConfirmSendClick(int, { flow_id: 'fid', row: { payload, version: 1 } });
+    expect(int.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringMatching(/Preparing send/) }));
+    expect(mockDeleteFlow).toHaveBeenCalledWith('fid', expect.objectContaining({ stage: SEND_STAGE_AWAITING_CONFIRM, reason: 'terminal' }));
+  });
+
   test('happy path → deferUpdate + deleteFlow + editReply "Preparing"', async () => {
     const int = makeInteraction({ guildMembers: { [u1]: {} } });
     mockDb.getGuildApiKey.mockResolvedValueOnce('apikey-1');
@@ -70,6 +80,20 @@ describe('handleConfirmSendClick', () => {
       content: expect.stringMatching(/Preparing send/),
     }));
     expect(int.update).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['guild-current-key', 'guild-current-key'],
+    [null, 'test-api-key'],
+  ])('uses current guild key %s or the configured fallback', async (guildKey, expectedKey) => {
+    mockDb.getGuildApiKey.mockResolvedValueOnce(guildKey);
+    require('../src/connector').downloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-current', fileBuffer: new ArrayBuffer(8) });
+    mockMintLinks.mockResolvedValueOnce([{ qurl_id: 'q_aaaaaaaaaa1', qurl_link: 'https://q.test/1', resource_id: 'res-current' }]);
+    mockSendDM.mockResolvedValueOnce({ ok: false });
+    const int = makeInteraction({ guildMembers: { [u1]: {} } });
+    int.guild.iconURL = () => null;
+    await handleConfirmSendClick(int, { flow_id: 'fid', row: { payload: validPayload, version: 1 } });
+    expect(mockMintLinks).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ apiKey: expectedKey }));
   });
 
   test('deleteFlow dedup loser → version-fenced "Recipients changed" reply, no pipeline call', async () => {
@@ -119,6 +143,8 @@ describe('handleConfirmSendClick', () => {
     expect(int.editReply).toHaveBeenCalledWith(expect.objectContaining({
       content: expect.stringMatching(/not configured|setup/i),
     }));
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDeleteFlow).not.toHaveBeenCalled();
     expect(isOnCooldown(SENDER_ID)).toBe(false);
   });
 
@@ -315,7 +341,7 @@ describe('handleConfirmSendClick', () => {
     sendCooldowns.set(SENDER_ID, Date.now());
     await handleConfirmSendClick(int, { flow_id: 'fid', row: { payload: validPayload, version: 1 } });
     expect(int.editReply).toHaveBeenCalledWith(expect.objectContaining({
-      content: expect.stringMatching(/bot is no longer in this server/i),
+      content: expect.stringMatching(/qURL is no longer in this server/i),
       components: [],
     }));
     expect(mockDeleteFlow).toHaveBeenCalledWith('fid', expect.objectContaining({

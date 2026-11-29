@@ -42,14 +42,10 @@ const (
 	// the cell reply is the assigned-cell PublicExchanges SuccessBodyJSON. The
 	// recovery grant is test-local; only its qrg1. prefix is contract.
 	//
-	// TODO(upstream-contract): these values, the recover-mode fields added in
-	// nativeRecoveryHubReply, and the usrData.recovery_grant and
-	// usrData.credential request fields read by nativeRecoveryUserData mirror
-	// the private agent-credential-recovery vectors, as do the assumptions that a
-	// refresh reply may advance assignment_generation past the recover reply and
-	// that the native runtime releases agent state synchronously on Close, which
-	// lets this test reopen the store in-process.
-	// Nothing here fails when that platform contract moves (#1483).
+	// TODO(upstream-contract): these local fixtures mirror recovery request/reply
+	// shapes; the private platform suite owns wire conformance against the
+	// released Connector. This test checks CLI orchestration, including generation
+	// advancement and synchronous state release on Close so the store can reopen.
 	connectorIntegrationRecoveryCredential = "lv_live_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
 	connectorIntegrationRecoveryGrant      = "qrg1.integration-recovery-grant-0001"
 	connectorIntegrationRecoveredKeyID     = "key_RcV8mP3qTn5W"
@@ -167,7 +163,15 @@ func (s *nativeRecoveryUDPServer) serve() {
 			continue
 		}
 
-		opened, openErr := relayknocktest.OpenInitiatorMessage(s.serverPriv, s.agentPub, packet)
+		var opened *relayknock.Reply
+		var openErr error
+		if len(s.agentPub) == 0 {
+			// Cold enrollment generates its own key. Learn it only from an
+			// authenticated packet, then pin every subsequent request to it.
+			opened, s.agentPub, openErr = relayknocktest.OpenUnknownInitiatorMessage(s.serverPriv, packet)
+		} else {
+			opened, openErr = relayknocktest.OpenInitiatorMessage(s.serverPriv, s.agentPub, packet)
+		}
 		if openErr != nil {
 			s.t.Errorf("open synthetic native request: %v", openErr)
 			continue
@@ -197,7 +201,11 @@ func (s *nativeRecoveryUDPServer) serve() {
 			s.t.Errorf("build synthetic cell result: %v", replyErr)
 			continue
 		}
-		if writeErr := s.writeReply(remote, relayknock.TypeListResult, opened.Counter, body, sequence); writeErr != nil {
+		replyType := relayknock.TypeListResult
+		if opened.Type == relayknock.TypeRegister {
+			replyType = relayknock.TypeRegisterAck
+		}
+		if writeErr := s.writeReply(remote, replyType, opened.Counter, body, sequence); writeErr != nil {
 			s.t.Errorf("write synthetic cell result: %v", writeErr)
 		}
 		sequence++
@@ -287,7 +295,7 @@ func nativeRecoveryHubReply(
 		}
 		// The recover reply is the public refresh reply plus the recovery grant,
 		// so both modes start from it. Recover mode is locally assembled, not
-		// vector-backed; see TODO(upstream-contract) above.
+		// vector-backed; the authoritative Connector check stays in the private suite.
 		var body map[string]any
 		if err := json.Unmarshal([]byte(assignment.RefreshAssignment.Result.BodyJSON), &body); err != nil {
 			return nil, err

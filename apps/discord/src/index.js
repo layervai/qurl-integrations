@@ -1,5 +1,6 @@
 const config = require('./config');
 const logger = require('./logger');
+const { startMintFailureCanary } = require('./mint-failure-canary');
 const { isPositiveFinite } = require('./utils/time');
 const { client, GATEWAY_INTENTS_BITFIELD, refreshCache, shutdown: discordShutdown } = require('./discord');
 const { registerCommands, handleCommand } = require('./commands');
@@ -37,6 +38,7 @@ const {
   baseUrlHttpsProblem,
   missingEventShipperKeys,
   missingMapCommandKeys,
+  missingDetectCommandKeys,
   missingWebhookSecretKeys,
   unsupportedRoleShipperCombo,
   unsupportedRoleResumeCombo,
@@ -50,7 +52,10 @@ const {
 const { initHttpOnly } = require('./http-only-init');
 const eventConsumer = require('./event-consumer');
 const eventPublisher = require('./event-publisher');
+const { createDispatchProbe, getRuntimeProbeStore } = require('./dispatch-probe');
+let dispatchProbe = null;
 const webhookSubscriptions = require('./webhook-subscriptions');
+const { drainGuildWebhookSubscriptions, stopAcceptingGuildWebhookSubscriptions } = require('./guild-webhook-link');
 const { LOG_KINDS } = require('./constants');
 
 // Process role — selects which subset of the bot runs in this
@@ -153,10 +158,9 @@ if (isMultiTenant) {
 // workflows stay convenient. Keep this list in sync with the production
 // comments in .env.example.
 if (process.env.NODE_ENV === 'production') {
-  // QURL_API_KEY is deliberately NOT required: it is only the global
-  // fallback for /qurl send + /qurl map, and every deployment shape
-  // relies on per-guild /qurl-admin setup. List is in boot-requirements.js
-  // for testability.
+  // QURL_API_KEY is not unconditional: send/map can use per-guild setup.
+  // Detect and default-webhook discovery check their own key requirements.
+  // The unconditional list lives in boot-requirements.js for testability.
   const prodMissing = missingProdKeys(process.env);
   if (prodMissing.length > 0) {
     logger.error(`NODE_ENV=production but missing required env vars: ${prodMissing.join(', ')}`);
@@ -188,7 +192,11 @@ if (process.env.NODE_ENV === 'production') {
     logger.error(baseUrlProblem);
     process.exit(1);
   }
+}
 
+// Active OAuth flows must fail at boot in preview/dev as well as production.
+// Only the explicit test environment may use the signer's test fallback.
+if (process.env.NODE_ENV !== 'test') {
   // Presence + length-floor policy for the OAuth state-signing secrets
   // lives in boot-requirements.js (invalidStateSecretValues) so it's
   // unit-testable; this is just the log-and-exit plumbing, same
@@ -202,10 +210,9 @@ if (process.env.NODE_ENV === 'production') {
 
 // Any deploy that runs the qURL OAuth setup flow must encrypt persisted
 // credentials at rest, in any NODE_ENV — guild_configs.qurl_api_key is
-// written straight out of that callback. setGuildApiKey uses
-// encryptStrict as a backstop, but failing closed at boot is the loud
-// signal. Smoke-test the key material so a malformed value is caught here
-// instead of on the first encrypt() call minutes into serving traffic.
+// written straight out of that callback. setGuildApiKey uses strict encryption
+// even without OAuth; operator-managed attachment config has an explicit fallback.
+// Smoke-test key material here instead of failing on the first write.
 //
 // Role-agnostic by design: a `gateway`-role process doesn't mount the
 // OAuth callback, but env vars are uniform across roles in a single
@@ -217,17 +224,12 @@ if (kekMissing.length > 0) {
   logger.error('Generate KEY_ENCRYPTION_KEY with: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'base64\'))"');
   process.exit(1);
 }
-if (process.env.KEY_ENCRYPTION_KEY) {
+if (process.env.KEY_ENCRYPTION_KEY || process.env.KEY_ENCRYPTION_KEY_PREV) {
   try {
-    // encryptStrict (not encrypt) so a future refactor that drops the
-    // outer env-var guard fails loudly here instead of silently falling
-    // through encrypt's plaintext-passthrough branch.
-    const { encryptStrict, decrypt } = require('./utils/crypto');
-    if (decrypt(encryptStrict('boot-smoke')) !== 'boot-smoke') {
-      throw new Error('round-trip mismatch');
-    }
+    const { smokeTestKeys } = require('./utils/crypto');
+    smokeTestKeys();
   } catch (err) {
-    logger.error('KEY_ENCRYPTION_KEY smoke test failed at boot — refusing to start', { error: err.message });
+    logger.error('Encryption key smoke test failed at boot — refusing to start', { error: err.message });
     process.exit(1);
   }
 }
@@ -356,6 +358,15 @@ if (mapCommandMissing.length > 0) {
     `MAP_COMMAND_ENABLED=true but ${mapCommandMissing.join(', ')} is missing or still the literal "PLACEHOLDER" sentinel. ` +
     'Seed a real Google Maps Platform API key (Places API enabled, no HTTP-referrer restriction) into the ' +
     '/qurl-bot-discord/GOOGLE_MAPS_API_KEY SSM parameter before re-flipping the toggle.'
+  );
+  process.exit(1);
+}
+
+const detectCommandMissing = missingDetectCommandKeys(config);
+if (detectCommandMissing.length > 0) {
+  logger.error(
+    `DETECT_COMMAND_ENABLED=true but required settings are invalid (missing/blank, or a padded/PLACEHOLDER QURL_API_KEY): ${detectCommandMissing.join(', ')}. ` +
+    'Seed the bot API key and detect tunnel slug before enabling detect.'
   );
   process.exit(1);
 }
@@ -536,6 +547,7 @@ if (isGateway && !config.ENABLE_GATEWAY_RESUME) {
   // function directly (not wrapped) so v8 keeps a single shape and
   // avoids per-frame closure allocation.
   client.on('raw', noteGatewayActivity);
+  client.on('raw', packet => dispatchProbe?.capture(packet));
 
   // Publish-to-SQS hook for the worker tier (zero-downtime Pillar 1).
   // Fires on every gateway dispatch; `publish` filters internally to
@@ -601,6 +613,7 @@ if (isGateway && config.ENABLE_GATEWAY_RESUME && gatewayShim) {
     }
     noteGatewayActivity();
     eventPublisher.publish(data);
+    dispatchProbe?.capture(data);
   });
 }
 
@@ -632,13 +645,18 @@ process.on('uncaughtException', error => {
 let httpServer = null;
 let gatewayHeartbeatTimer = null;
 let activeGuildCountTimer = null;
+let mintFailureCanaryTimer = null;
 let isShuttingDown = false;
+let identifyFatalRequested = false;
 
 async function gracefulShutdownTeardown({
   awaitControlChannelServer = true,
   awaitConnectionWatchdog = true,
   awaitGatewayLeader = true,
 } = {}) {
+  dispatchProbe?.stop();
+  clearInterval(mintFailureCanaryTimer);
+  mintFailureCanaryTimer = null;
   // Wait for in-flight HTTP requests to drain — server.close() is async,
   // and process.exit() called immediately after would truncate an OAuth
   // callback mid-flight, leaving the admin's /qurl-admin setup without a
@@ -659,6 +677,9 @@ async function gracefulShutdownTeardown({
   // actually running per process (combined + flag-on is rejected
   // at boot), so the sequencing matters only as documentation.
   await eventPublisher.stop();
+  // Finish accepted links before storage closes or gateway session state is sealed.
+  // Fatal shutdown must preserve its existing session-flush deadline.
+  if (awaitGatewayLeader) await drainGuildWebhookSubscriptions();
   // Clear gateway-metrics timers BEFORE discordShutdown(): a stray
   // heartbeat tick during client.destroy() would race with the
   // WebSocketShard teardown and surface as a confusing "Sampler
@@ -692,7 +713,7 @@ async function gracefulShutdownTeardown({
   // built the hot-standby surface.
   //
   // Normal shutdown awaits both stop calls; a wedged final renew is bounded
-  // by runGracefulShutdown's 10 s force-exit. IDENTIFY-fatal shutdown still
+  // by runGracefulShutdown's 25 s normal force-exit. IDENTIFY-fatal shutdown still
   // invokes both idempotent stop methods to set their guards, but does not
   // await work parked behind manager.connect(). Earlier HTTP/publisher drains
   // can still consume the exit deadline before the session flush. A resumable
@@ -724,7 +745,10 @@ async function gracefulShutdownTeardown({
   // disconnect rather than a clean close.
   if (isGateway && config.ENABLE_GATEWAY_RESUME && gatewayShim) {
     try {
-      await gatewayShim.stop();
+      // A former leader must not overwrite the peer that now owns the shard.
+      await gatewayShim.stop({
+        flushFinal: !config.ENABLE_GATEWAY_HOT_STANDBY || gatewayLeader?.isHoldingLock?.() === true,
+      });
     } catch (err) {
       logger.error('gateway shim stop failed', { error: err.message });
     }
@@ -748,9 +772,14 @@ async function gracefulShutdown(code = 0, {
 } = {}) {
   return runGracefulShutdown({
     code,
+    // Keep 10s for prior teardown, 10s for links, and 5s for final storage close.
+    // TODO(upstream-contract): managed Fargate tasks allow 30s before SIGKILL.
+    ceilingMs: awaitGatewayLeader ? 25_000 : 10_000,
+    isFatalRequested: () => identifyFatalRequested,
     claimShutdown: () => {
       if (isShuttingDown) return false;
       isShuttingDown = true;
+      stopAcceptingGuildWebhookSubscriptions();
       return true;
     },
     teardown: () => gracefulShutdownTeardown({
@@ -763,6 +792,7 @@ async function gracefulShutdown(code = 0, {
 }
 
 function gatewayFatalShutdown() {
+  identifyFatalRequested = true;
   return runGatewayFatalShutdown({
     gracefulShutdown,
     getConnectionWatchdog: () => connectionWatchdog,
@@ -788,8 +818,17 @@ function gatewayFatalShutdown() {
 async function pushHandoffShutdown(code = 0) {
   if (isShuttingDown) return;
   isShuttingDown = true;
+  dispatchProbe?.stop();
+  stopAcceptingGuildWebhookSubscriptions();
+  // Stop checkpoint admission before ownership can move; keep the socket resumable.
+  try {
+    await gatewayShim?.stop({ flushFinal: false });
+  } catch (err) {
+    logger.error('gateway shim seal failed before handoff', { error: err.message });
+  }
   await runPushHandoffShutdown({
     code, gatewayLeader, connectionWatchdog, eventPublisher, logger,
+    isFatalRequested: () => identifyFatalRequested,
   });
 }
 
@@ -1114,6 +1153,12 @@ async function start() {
     });
   }
 
+  if (!isShuttingDown) {
+    mintFailureCanaryTimer = startMintFailureCanary({
+      enabled: config.MINT_FAILURE_CANARY_ENABLED, endpoint: config.QURL_ENDPOINT,
+    });
+  }
+
   // SQS consumer for the worker tier (zero-downtime Pillar 1).
   // Started after the HTTP listener is up so the /health endpoint
   // can accept probes during the consumer's first poll. Gated on
@@ -1148,12 +1193,7 @@ async function start() {
     eventPublisher.start();
   }
 
-  // TODO(upstream-contract): the infrastructure repository still emits and
-  // provisions the retired view-update queue. No app producer remains; remove
-  // its variables, queue, and IAM there, then delete this compatibility log.
-  if (process.env.ENABLE_VIEW_UPDATE_PUSH === 'true' && isHttp && !isShuttingDown) {
-    logger.info('ENABLE_VIEW_UPDATE_PUSH is retired; using the webhook fast path and polling fallback');
-  }
+  // TODO(upstream-contract): #875 retains view-update resources until all deployed old producers are gone.
 
   // Resume uses the shim's persisted Discord session. The legacy path keeps
   // discord.js as the WebSocket owner. HTTP-only replicas open no gateway.
@@ -1205,6 +1245,26 @@ async function start() {
       gatewayHeartbeatTimer = startGatewayHeartbeat(client);
       activeGuildCountTimer = startActiveGuildCount(client);
     }
+  }
+  if (isGateway && config.ENABLE_DISPATCH_PROBE && !isShuttingDown) {
+    const transport = gatewayShim ? {
+      isReady: () => gatewayShim.isReady() && gatewayShim.isConnected(),
+      getTarget: () => gatewayShim.getDispatchProbeTarget(),
+      request: (target, packet) => gatewayShim.requestDispatchProbe(target, packet),
+    } : {
+      isReady: () => client.isReady(),
+      getTarget: async () => {
+        const guild = client.guilds.cache.find(g => g.available);
+        return guild && client.user ? { guildId: guild.id, userId: client.user.id, shardId: guild.shardId } : null;
+      },
+      // TODO(upstream-contract): pinned SDK field returns the send Promise; public shard.send drops it.
+      request: (target, packet) => client.ws._ws.send(target.shardId, packet),
+    };
+    dispatchProbe = createDispatchProbe({
+      store: getRuntimeProbeStore(), transport, client, logger,
+      publish: config.ENABLE_EVENT_SHIPPER ? eventPublisher.publishDispatchProbe : null,
+    });
+    dispatchProbe.start();
   }
 }
 

@@ -102,7 +102,9 @@ const mockLoadFlow = jest.fn();
 const mockTransitionFlow = jest.fn();
 const mockDeleteFlow = jest.fn();
 const mockSupersedeOrCreate = jest.fn();
+// Give corrupt fixtures unique lifecycle IDs; the real warning cache survives mock clearing.
 jest.mock('../../src/flow-state', () => ({
+  claimFlowWarning: jest.fn(async () => 'claimed'),
   createFlow: (...a) => mockCreateFlow(...a),
   loadFlow: (...a) => mockLoadFlow(...a),
   transitionFlow: (...a) => mockTransitionFlow(...a),
@@ -112,6 +114,7 @@ jest.mock('../../src/flow-state', () => ({
 
 const commands = require('../../src/commands');
 const { _test } = commands;
+const sendSlash = require('../../src/qurl-send-slash');
 const logger = require('../../src/logger');
 const { sendDM: mockSendDM } = require('../../src/discord');
 const { mintLinks: mockMintLinks } = require('../../src/connector');
@@ -127,9 +130,6 @@ const {
   parseLocationInput,
   resolveLocation,
   RESOLVE_REASON,
-  handleAutocomplete,
-  _resetAutocompleteFailureBurst,
-  AUTOCOMPLETE_FAILURE_LOG_BURST,
   safeDecodeURIComponent,
   SEND_STAGE_AWAITING_CONFIRM,
   CONFIRM_USER_SELECT_CUSTOM_ID,
@@ -149,13 +149,18 @@ const {
   SELF_DESTRUCT_NO_TIMER_CHOICE,
   isOnCooldown,
   setCooldown,
-  setDetectCooldown,
   clearCooldown,
   sendCooldowns,
   executeSendPipeline,
   getActiveFileSends,
   setActiveFileSends,
   resolveRoleNames,
+} = sendSlash;
+const {
+  handleAutocomplete,
+  _resetAutocompleteFailureBurst,
+  AUTOCOMPLETE_FAILURE_LOG_BURST,
+  setDetectCooldown,
   handleQurlDetect,
   detectCooldowns,
   isOnDetectCooldown,
@@ -173,7 +178,7 @@ const {
   handleConfirmNoteModal,
   handleConfirmVoiceEveryone,
   handleConfirmPickManual,
-} = commands;
+} = sendSlash;
 
 const SENDER_ID = '900000000000000001';
 
@@ -223,6 +228,7 @@ function makeInteraction({
   const optGetAttachment = jest.fn((name) => options[name] ?? null);
 
   const interaction = {
+    createdTimestamp: Date.now(),
     user: { id: userId, username: 'Sender' },
     guildId,
     channelId,

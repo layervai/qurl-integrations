@@ -5,7 +5,7 @@ const {
 } = require('@layervai/qurl');
 const config = require('./config');
 const logger = require('./logger');
-const { AUDIT_EVENTS } = require('./constants');
+const { AUDIT_EVENTS, REVOKE_BATCH_MAX_IDS } = require('./constants');
 const {
   qurlPath,
   resourceIdLogRef,
@@ -63,8 +63,6 @@ const RESOURCE_QURL_LOG_PATH = '/resources/:resourceId/qurls/:qurlId';
 // TODO(upstream-contract): SDK GET retries can sleep for a long Retry-After
 // without caller cancellation. Disable retries for this bounded user action;
 // failed reads/deletes stay unconfirmed for the next explicit revoke attempt.
-// Shared with connector.js's revoke_links chunk size, which must never exceed it.
-const REVOKE_BATCH_MAX_IDS = 10;
 const ORDINARY_REVOKE_ATTEMPT_TIMEOUT_MS = 10_000;
 const ORDINARY_REVOKE_MAX_RETRIES = 0;
 // Each child can need a 10s lookup and a 10s delete, plus scheduling headroom.
@@ -230,7 +228,8 @@ async function getIdentity(apiKey, guildId) {
     // TODO(upstream-contract): mirrors qurl-service's GET /v1/me envelope.
     const identity = body?.data;
     const key = identity?.api_key;
-    if (!key || typeof key !== 'object' || Array.isArray(key)) {
+    if (typeof identity?.owner_id !== 'string' || !identity.owner_id.trim()
+        || !key || typeof key !== 'object' || Array.isArray(key)) {
       throw new Error('qURL identity response had an unexpected shape');
     }
     // A 200 already proves the service accepted the key. Display fields are
@@ -332,6 +331,8 @@ async function createOneTimeLink(targetUrl, expiresIn, label, apiKey) {
   const result = await callQurl('POST', '/qurls', () =>
     client.create({
       target_url: targetUrl,
+      // The load-test label is safe to show to recipients.
+      name: label,
       one_time_use: true,
       expires_in: expiresIn,
       // The create endpoint uses `label`, not `description` (qurl-service
@@ -341,7 +342,11 @@ async function createOneTimeLink(targetUrl, expiresIn, label, apiKey) {
     }),
   );
 
-  logger.info('Created one-time qURL', { resource_id: result.resource_id, crid: result.crid, expires_in: expiresIn });
+  logger.info('Created one-time qURL', {
+    resource_ref: resourceIdLogRef(result.resource_id),
+    crid_ref: result.crid ? resourceIdLogRef(result.crid) : undefined,
+    expires_in: expiresIn,
+  });
   return result;
 }
 
@@ -354,7 +359,7 @@ async function revokeResource(resourceId, apiKey) {
   // Revoke at the resource level: every link minted on the resource stops
   // resolving. Repeats against an existing revoked row are idempotent 204;
   // a never-existent CRID remains 404, so a corrupt send-row ID cannot report
-  // false success. SDK 2.x deleteResource() accepts only a CRID and rejects a
+  // false success. The SDK deleteResource() accepts only a CRID and rejects a
   // public-key resource_id before any request (surfaced as client_validation).
   await callQurl(
     'DELETE',
@@ -362,7 +367,7 @@ async function revokeResource(resourceId, apiKey) {
     () => client.deleteResource(resourceId),
     { logContext: { resource_ref: resourceIdLogRef(resourceId) } },
   );
-  logger.info('Revoked qURL resource', { resource_id: resourceId });
+  logger.info('Revoked qURL resource', { resource_ref: resourceIdLogRef(resourceId) });
 }
 
 // Revoke ordinary (non-connector-managed) children one by one, never their
@@ -456,7 +461,7 @@ async function revokeOrdinaryLinks(resourceId, rawQurlIds, apiKey, { signal } = 
 async function getResourceStatus(resourceId, apiKey) {
   qurlPath(resourceId);
   const client = makeClient(apiKey);
-  // SDK 2.x get() accepts a CRID or `q_` display ID and rejects a public-key
+  // The SDK get() accepts a CRID or `q_` display ID and rejects a public-key
   // resource_id before making this request.
   // Returns the SDK's QURL shape — access tokens are under `access_tokens`
   // (the SDK renames the API's wire-format `qurls` field).

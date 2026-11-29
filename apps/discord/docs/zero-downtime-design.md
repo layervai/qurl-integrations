@@ -674,11 +674,12 @@ completed_flows        = count(FLOW_DELETED)
 silently_dropped_flows = total_flows - completed_flows
 ```
 
-Every `createFlow()` emits `FLOW_CREATED`; every explicit `deleteFlow()`
-(terminal stage, abort, admin cleanup) emits `FLOW_DELETED`. TTL-reaped
-flows — the silent-drop case the SLI is designed to catch — emit no event
-by design, because DDB TTL deletion is asynchronous and a synchronous
-"reaped" signal would require a separate sweeper. Counting the difference
+Every `createFlow()` emits `FLOW_CREATED`; ordinary explicit `deleteFlow()`
+calls (terminal stage, abort, admin cleanup) emit `FLOW_DELETED`. Expired-only
+recovery emits `FLOW_REAPED` instead, including expired same-stage predecessors,
+preserving the abandoned-flow count. This event is a structured log; it has no
+dedicated CloudWatch metric filter. Native DDB TTL deletion is asynchronous and
+emits no application event. Counting the difference
 captures every unclean drop: process crash mid-flow, worker hang, TTL reap
 of an abandoned flow.
 
@@ -716,3 +717,38 @@ sandbox bot and verify Discord accepts the `RESUME` from the second process
 using session state captured by the first.
 
 See `scripts/gateway-resume-spike.js` for the runbook.
+
+### Duplicate instance-ID alarm
+
+The heartbeat producer stamps each coordinator instance with a random `writer_id`.
+Its existing PutItem requests `ALL_OLD`, so it can detect a different recent
+writer on the same `instance_id` without a separate read or scan. After its first
+successful write, replacing another writer's unexpired row within the heartbeat
+TTL emits one dimensionless `gateway_instance_id_collision` audit event. The first
+write is excluded so a stopped predecessor's row does not alert on an in-task
+process restart. Distinct ECS tasks must have distinct IDs even during rolling
+replacement; overlapping writers that reuse an ID violate that invariant and
+should alert. No extra startup grace period hides that overlap.
+The event carries no instance, writer, IP, guild or shard dimension.
+
+The paired infrastructure filter counts the event as `GatewayInstanceIdCollision`
+in `QurlBot` and alarms on one count in a minute through the existing Phase 1
+SNS route. Source preparation is not proof that the filter is deployed or its
+notification route works; rollout needs approved readback and a test alarm.
+
+This detects alternating writers; it does not repair split leadership. Stop the
+extra writer and restore unique task identities before resuming the pair.
+Legacy writers without `writer_id` cannot be identified by this detector; deploy
+all writers before relying on the alarm. A writer that never succeeds, or a
+collision that ends before either writer observes a replacement after startup,
+may not be reported. The existing row TTL and heartbeat cadence do not change.
+
+To repeat the actual database check, start DynamoDB Local on a loopback port,
+then run from `apps/discord`:
+
+```sh
+GATEWAY_HEARTBEAT_DDB_TEST_ENDPOINT=http://127.0.0.1:8000 node tests/gateway-peer-heartbeat.ddb.cjs
+```
+
+The test refuses non-loopback endpoints, uses explicit fixture credentials,
+and creates/deletes only its own random table. Run this integration check separately from the mocked Jest suite. No cloud credential or notification is needed.
