@@ -141,6 +141,6 @@ tool golang.org/x/vuln/cmd/govulncheck
 // TODO(upstream-contract): keep this FRP replacement aligned with qurl-connector;
 // Go does not inherit dependency replacements. The signed fork keeps system CA
 // verification, InitialRunID binding, and stream-aware drain.
-replace github.com/fatedier/frp => github.com/layervai/frp v1.0.6-0.20261105061151-e091a7ca0123
+replace github.com/fatedier/frp => github.com/layervai/frp v1.0.9-0.20261129224527-5789522ede28
 
 ignore node_modules
