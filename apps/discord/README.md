@@ -370,8 +370,9 @@ function as `/qurl send`, with `synthetic=true` and
 `send_id=TEST-mint-failure-canary`. It sends no Discord message and creates no
 qURL, resource, token or other authority. Shutdown stops its timer.
 
-Deploy the capable bot image before enabling the sandbox flag in integrations
-infra. Synthetic samples have separate per-role CloudWatch metrics and labeled
-missing-sample alarms; they must not count as customer mint failures. The alarms
+Deploy the capable bot image and the infra filters that exclude synthetic
+samples from customer metrics before enabling the Sandbox flag. Companion
+infra PR #1813 adds separate per-role CloudWatch metrics and labeled
+missing-sample alarms. Keep the flag off until those filters are live. The alarms
 check three consecutive hourly windows. This checks the audit path, not whether
 a customer can send a file. Production must keep the flag off.

@@ -5,6 +5,7 @@ function startMintFailureCanary({ enabled, endpoint }) {
   if (!enabled) return null;
   let host;
   try { host = new URL(endpoint).hostname; } catch { return null; }
+  // TODO(upstream-contract): this exact host is the Sandbox API deployment.
   if (host !== 'api.layerv.xyz') {
     logger.warn('Mint failure canary refused a non-sandbox API endpoint');
     return null;

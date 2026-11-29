@@ -80,6 +80,8 @@ function emitMintFailureAudit(error, { sendId, kind, synthetic = false }) {
     api_code: error?.apiCode ?? null,
     status_code: error?.status ?? null,
     kind,
+    // TODO(upstream-contract): infra filters must exclude synthetic samples
+    // from customer metrics before the default-off canary flag is enabled.
     ...(synthetic ? { synthetic: true } : {}),
   });
 }
