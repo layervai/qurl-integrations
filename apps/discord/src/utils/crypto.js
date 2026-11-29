@@ -18,6 +18,8 @@ const logger = require('../logger');
 // been re-encrypted; new writes always use KEY_ENCRYPTION_KEY.
 // Re-encrypt guild_configs.qurl_api_key and .webhook_secret, plus
 // qurl_send_configs.attachment_url and .interaction_token before removing PREV.
+// Include retained flow payloads and recipient chunks; renewal and delayed TTL
+// deletion mean elapsed time alone cannot prove old ciphertext is gone.
 
 const PREFIX = 'enc:v1:';
 const ALGO = 'aes-256-gcm';

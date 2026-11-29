@@ -230,6 +230,7 @@ test('conditional dependency flags use the same literal true rule as config', ()
   }
 });
 
+// QURL_DEPLOYMENT is an SDK/preflight requirement; the app boot helper does not read it.
 test('detect deployment prerequisites cover its actual boot requirements', () => {
   const { missingDetectCommandKeys } = require('../src/boot-requirements');
   expect(manifest.env.required_if_enabled.DETECT_COMMAND_ENABLED).toEqual(
