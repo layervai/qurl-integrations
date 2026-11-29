@@ -1,5 +1,6 @@
 const config = require('./config');
 const logger = require('./logger');
+const { startMintFailureCanary } = require('./mint-failure-canary');
 const { isPositiveFinite } = require('./utils/time');
 const { client, GATEWAY_INTENTS_BITFIELD, refreshCache, shutdown: discordShutdown } = require('./discord');
 const { registerCommands, handleCommand } = require('./commands');
@@ -51,7 +52,10 @@ const {
 const { initHttpOnly } = require('./http-only-init');
 const eventConsumer = require('./event-consumer');
 const eventPublisher = require('./event-publisher');
+const { createDispatchProbe, getRuntimeProbeStore } = require('./dispatch-probe');
+let dispatchProbe = null;
 const webhookSubscriptions = require('./webhook-subscriptions');
+const { drainGuildWebhookSubscriptions, stopAcceptingGuildWebhookSubscriptions } = require('./guild-webhook-link');
 const { LOG_KINDS } = require('./constants');
 
 // Process role — selects which subset of the bot runs in this
@@ -125,7 +129,7 @@ logger.info('Process role configured', { role: PROCESS_ROLE, isGateway, isHttp }
 // bot treats itself as a public multi-server app and commands register
 // globally. When GUILD_ID is set to a valid Discord snowflake, commands
 // register to that guild only so they propagate instantly. Per-guild qURL
-// API keys come from /qurl setup (stored encrypted in guild_configs) in
+// API keys come from /qurl-admin setup (stored encrypted in guild_configs) in
 // either mode.
 const { isMultiTenant } = config;
 
@@ -166,7 +170,7 @@ if (process.env.NODE_ENV === 'production') {
 
   // BASE_URL https check — fail fast at boot when the qURL guided setup flow
   // is configured (isQurlOAuthConfigured) but BASE_URL isn't a usable https
-  // origin, so /qurl setup can't dead-end at the OAuth redirect later (#619).
+  // origin, so /qurl-admin setup can't dead-end at the OAuth redirect later (#619).
   // The qURL OAuth router (server.js) mounts unconditionally, so this applies
   // to plain single-guild and multi-tenant deploys alike.
   //
@@ -188,8 +192,6 @@ if (process.env.NODE_ENV === 'production') {
     logger.error(baseUrlProblem);
     process.exit(1);
   }
-
-
 }
 
 // Active OAuth flows must fail at boot in preview/dev as well as production.
@@ -208,8 +210,8 @@ if (process.env.NODE_ENV !== 'test') {
 
 // Any deploy that runs the qURL OAuth setup flow must encrypt persisted
 // credentials at rest, in any NODE_ENV — guild_configs.qurl_api_key is
-// written straight out of that callback. Operator-managed local config keeps
-// its explicit plaintext fallback; OAuth deployments require this boot gate.
+// written straight out of that callback. setGuildApiKey uses strict encryption
+// even without OAuth; operator-managed attachment config has an explicit fallback.
 // Smoke-test key material here instead of failing on the first write.
 //
 // Role-agnostic by design: a `gateway`-role process doesn't mount the
@@ -526,12 +528,10 @@ if (shouldRegisterInteractionListener({
 if (isGateway && !config.ENABLE_GATEWAY_RESUME) {
   // Register commands when ready
   client.once('ready', async () => {
-    // registerCommands takes REST + appId + a guilds map so the
-    // shim path can call the same function without a Client.
+    // Registration uses REST + appId in both gateway implementations.
     await registerCommands({
       rest: client.rest,
       appId: client.application.id,
-      guilds: new Map([...client.guilds.cache.values()].map((g) => [g.id, g.name])),
     });
   });
 
@@ -547,6 +547,7 @@ if (isGateway && !config.ENABLE_GATEWAY_RESUME) {
   // function directly (not wrapped) so v8 keeps a single shape and
   // avoids per-frame closure allocation.
   client.on('raw', noteGatewayActivity);
+  client.on('raw', packet => dispatchProbe?.capture(packet));
 
   // Publish-to-SQS hook for the worker tier (zero-downtime Pillar 1).
   // Fires on every gateway dispatch; `publish` filters internally to
@@ -601,14 +602,10 @@ if (isGateway && config.ENABLE_GATEWAY_RESUME && gatewayShim) {
         logger.warn('registerCommands (shim path) skipped: appId not populated by READY');
       } else {
         commandsRegistered = true;
-        // Gateway-tier shim doesn't maintain a guild cache (that's
-        // the worker tier's job); empty map skips purge. The
-        // handleCommand dispatch-time filter remains the correctness
-        // guarantee for stale registrations.
+        // Previous-scope cleanup uses explicit config, not a guild cache.
         registerCommands({
           rest: gatewayShim.getRest(),
           appId,
-          guilds: new Map(),
         }).catch((err) => {
           logger.error('registerCommands (shim path) failed', { error: err.message });
         });
@@ -616,6 +613,7 @@ if (isGateway && config.ENABLE_GATEWAY_RESUME && gatewayShim) {
     }
     noteGatewayActivity();
     eventPublisher.publish(data);
+    dispatchProbe?.capture(data);
   });
 }
 
@@ -647,16 +645,21 @@ process.on('uncaughtException', error => {
 let httpServer = null;
 let gatewayHeartbeatTimer = null;
 let activeGuildCountTimer = null;
+let mintFailureCanaryTimer = null;
 let isShuttingDown = false;
+let identifyFatalRequested = false;
 
 async function gracefulShutdownTeardown({
   awaitControlChannelServer = true,
   awaitConnectionWatchdog = true,
   awaitGatewayLeader = true,
 } = {}) {
+  dispatchProbe?.stop();
+  clearInterval(mintFailureCanaryTimer);
+  mintFailureCanaryTimer = null;
   // Wait for in-flight HTTP requests to drain — server.close() is async,
   // and process.exit() called immediately after would truncate an OAuth
-  // callback mid-flight, leaving the admin's /qurl setup without a
+  // callback mid-flight, leaving the admin's /qurl-admin setup without a
   // persisted API key.
   await tryClose('HTTP server', httpServer, logger);
   stopServerIntervals();
@@ -674,6 +677,9 @@ async function gracefulShutdownTeardown({
   // actually running per process (combined + flag-on is rejected
   // at boot), so the sequencing matters only as documentation.
   await eventPublisher.stop();
+  // Finish accepted links before storage closes or gateway session state is sealed.
+  // Fatal shutdown must preserve its existing session-flush deadline.
+  if (awaitGatewayLeader) await drainGuildWebhookSubscriptions();
   // Clear gateway-metrics timers BEFORE discordShutdown(): a stray
   // heartbeat tick during client.destroy() would race with the
   // WebSocketShard teardown and surface as a confusing "Sampler
@@ -707,7 +713,7 @@ async function gracefulShutdownTeardown({
   // built the hot-standby surface.
   //
   // Normal shutdown awaits both stop calls; a wedged final renew is bounded
-  // by runGracefulShutdown's 10 s force-exit. IDENTIFY-fatal shutdown still
+  // by runGracefulShutdown's 25 s normal force-exit. IDENTIFY-fatal shutdown still
   // invokes both idempotent stop methods to set their guards, but does not
   // await work parked behind manager.connect(). Earlier HTTP/publisher drains
   // can still consume the exit deadline before the session flush. A resumable
@@ -763,9 +769,14 @@ async function gracefulShutdown(code = 0, {
 } = {}) {
   return runGracefulShutdown({
     code,
+    // Keep 10s for prior teardown, 10s for links, and 5s for final storage close.
+    // TODO(upstream-contract): managed Fargate tasks allow 30s before SIGKILL.
+    ceilingMs: awaitGatewayLeader ? 25_000 : 10_000,
+    isFatalRequested: () => identifyFatalRequested,
     claimShutdown: () => {
       if (isShuttingDown) return false;
       isShuttingDown = true;
+      stopAcceptingGuildWebhookSubscriptions();
       return true;
     },
     teardown: () => gracefulShutdownTeardown({
@@ -778,6 +789,7 @@ async function gracefulShutdown(code = 0, {
 }
 
 function gatewayFatalShutdown() {
+  identifyFatalRequested = true;
   return runGatewayFatalShutdown({
     gracefulShutdown,
     getConnectionWatchdog: () => connectionWatchdog,
@@ -803,8 +815,11 @@ function gatewayFatalShutdown() {
 async function pushHandoffShutdown(code = 0) {
   if (isShuttingDown) return;
   isShuttingDown = true;
+  dispatchProbe?.stop();
+  stopAcceptingGuildWebhookSubscriptions();
   await runPushHandoffShutdown({
     code, gatewayLeader, connectionWatchdog, eventPublisher, logger,
+    isFatalRequested: () => identifyFatalRequested,
   });
 }
 
@@ -1082,7 +1097,7 @@ async function start() {
     // from env at boot.
     //
     // PER-GUILD subscriptions (BYOK view counter) are in-process:
-    // every guild that links its own API key (via /qurl setup or the
+    // every guild that links its own API key (via /qurl-admin setup or the
     // OAuth callback) gets its own subscription. The registry below
     // owns the in-memory map<owner_id, secret> the multi-secret
     // receiver consults on every inbound webhook, primes from
@@ -1129,6 +1144,12 @@ async function start() {
     });
   }
 
+  if (!isShuttingDown) {
+    mintFailureCanaryTimer = startMintFailureCanary({
+      enabled: config.MINT_FAILURE_CANARY_ENABLED, endpoint: config.QURL_ENDPOINT,
+    });
+  }
+
   // SQS consumer for the worker tier (zero-downtime Pillar 1).
   // Started after the HTTP listener is up so the /health endpoint
   // can accept probes during the consumer's first poll. Gated on
@@ -1163,12 +1184,7 @@ async function start() {
     eventPublisher.start();
   }
 
-  // TODO(upstream-contract): the infrastructure repository still emits and
-  // provisions the retired view-update queue. No app producer remains; remove
-  // its variables, queue, and IAM there, then delete this compatibility log.
-  if (process.env.ENABLE_VIEW_UPDATE_PUSH === 'true' && isHttp && !isShuttingDown) {
-    logger.info('ENABLE_VIEW_UPDATE_PUSH is retired; using the webhook fast path and polling fallback');
-  }
+  // TODO(upstream-contract): #875 retains view-update resources until all deployed old producers are gone.
 
   // Resume uses the shim's persisted Discord session. The legacy path keeps
   // discord.js as the WebSocket owner. HTTP-only replicas open no gateway.
@@ -1220,6 +1236,26 @@ async function start() {
       gatewayHeartbeatTimer = startGatewayHeartbeat(client);
       activeGuildCountTimer = startActiveGuildCount(client);
     }
+  }
+  if (isGateway && config.ENABLE_DISPATCH_PROBE && !isShuttingDown) {
+    const transport = gatewayShim ? {
+      isReady: () => gatewayShim.isReady() && gatewayShim.isConnected(),
+      getTarget: () => gatewayShim.getDispatchProbeTarget(),
+      request: (target, packet) => gatewayShim.requestDispatchProbe(target, packet),
+    } : {
+      isReady: () => client.isReady(),
+      getTarget: async () => {
+        const guild = client.guilds.cache.find(g => g.available);
+        return guild && client.user ? { guildId: guild.id, userId: client.user.id, shardId: guild.shardId } : null;
+      },
+      // TODO(upstream-contract): pinned SDK field returns the send Promise; public shard.send drops it.
+      request: (target, packet) => client.ws._ws.send(target.shardId, packet),
+    };
+    dispatchProbe = createDispatchProbe({
+      store: getRuntimeProbeStore(), transport, client, logger,
+      publish: config.ENABLE_EVENT_SHIPPER ? eventPublisher.publishDispatchProbe : null,
+    });
+    dispatchProbe.start();
   }
 }
 

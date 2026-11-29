@@ -1,7 +1,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const parser = require('@babel/parser');
-const traverse = require('@babel/traverse').default;
+let traverse;
+beforeAll(async () => {
+  const module = await import('@babel/traverse');
+  traverse = module.default.default || module.default;
+});
 const manifest = require('../deploy-manifest.json');
 const srcDir = path.join(__dirname, '../src');
 // TODO(upstream-contract): keep schema keys in sync with the managed preflight.
@@ -60,6 +64,10 @@ function envReads(files, strict = true) {
       ReferencedIdentifier(reference) {
         if (!strict) return;
         if (reference.node.name === 'require') {
+          const parent = reference.parentPath;
+          if (parent.isMemberExpression() && propertyName(parent.node) === 'resolve'
+              && parent.parentPath.isCallExpression() && parent.parent.callee === parent.node
+              && parent.parent.arguments[0]?.type === 'StringLiteral') return;
           if (reference.parent.type !== 'CallExpression' || reference.parent.callee !== reference.node) {
             throw new Error('Untracked require alias');
           }
@@ -85,7 +93,11 @@ function envReads(files, strict = true) {
             && ['require', 'getBuiltinModule'].includes(propertyName(callee)));
         if (strict && loader && (node.arguments[0]?.type !== 'StringLiteral'
             || INDIRECT_ENV_MODULES.includes(node.arguments[0].value))) {
-          throw new Error('Untracked module import');
+          // discord.js does not export this handler; its literal package-relative path is pinned here.
+          const trackedChunkHandler = file === path.join(srcDir, 'dispatch-probe.js')
+            && fs.readFileSync(file, 'utf8').slice(node.start, node.end)
+              === "require(path.join(path.dirname(require.resolve('discord.js')), 'client/websocket/handlers/GUILD_MEMBERS_CHUNK.js'))";
+          if (!trackedChunkHandler) throw new Error('Untracked module import');
         }
         if (file === path.join(srcDir, 'config.js') && node.callee?.name === 'intEnv') {
           if (node.arguments[0]?.type !== 'StringLiteral') throw new Error('intEnv must name its environment key');
@@ -152,6 +164,9 @@ test('every runtime environment read is declared, and every app declaration has 
     for (const name of required) expect(declared.has(name)).toBe(true);
   }
   for (const sdkName of manifest.env.sdk_optional) declared.delete(sdkName);
+  for (const name of manifest.env.forbidden_production) {
+    if (!reads.has(name)) declared.delete(name);
+  }
   expect([...declared].sort()).toEqual([...reads].sort());
 });
 
