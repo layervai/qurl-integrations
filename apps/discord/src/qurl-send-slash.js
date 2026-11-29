@@ -1812,18 +1812,9 @@ async function executeSendPipeline(interaction, {
     components: [],
   }).catch(logIgnoredDiscordErr);
 
-  // Nested so it closes over `interaction` + `cancelEdit` without
-  // parameter sprawl at the call sites. The `@returns {never}`
-  // annotation lets static analysis treat the call as terminating.
-  /**
-   * @param {new (msg: string) => Error} ErrorCtor
-   * @param {string} msg
-   * @returns {never}
-   */
-  function failGate(ErrorCtor, msg) {
-    clearCooldown(interaction.user.id);
-    cancelEdit();
-    throw new ErrorCtor(msg);
+  const failures = [];
+  function addGateFailure(ErrorCtor, msg, reason) {
+    failures.push({ ErrorCtor, msg, reason });
   }
 
   // Defense-in-depth SSRF re-check. `/qurl send`'s front-half
@@ -1832,7 +1823,7 @@ async function executeSendPipeline(interaction, {
   // forgets.
   // FILE-only because location sends carry no attacker-controlled
   // URL (locationUrl is built from sanitized user-text via
-  // google.com/maps/search). logger.warn fires before failGate so
+  // google.com/maps/search). logger.warn fires before validation finishes so
   // the breadcrumb lands even if cancelEdit later throws.
   if (resourceType === RESOURCE_TYPES.FILE) {
     if (!attachment || typeof attachment.url !== 'string' || !isAllowedSourceUrl(attachment.url)) {
@@ -1841,7 +1832,7 @@ async function executeSendPipeline(interaction, {
         send_nonce: sendNonce,
         host: attachment?.url && safeUrlHost(attachment.url),
       });
-      failGate(Error, `executeSendPipeline: attachment.url failed SSRF re-validation (resourceType=${String(resourceType)})`);
+      addGateFailure(Error, `executeSendPipeline: attachment.url failed SSRF re-validation (resourceType=${String(resourceType)})`, 'attachment_url_ssrf');
     }
   }
 
@@ -1852,7 +1843,7 @@ async function executeSendPipeline(interaction, {
   // DB and trips downstream when `expiryToISO` / `expiryToMs`
   // hit it. Validate at the boundary instead.
   if (!isValidSavedExpiry(expiresIn)) {
-    failGate(TypeError, `executeSendPipeline: expiresIn must be one of ${[...Object.keys(EXPIRY_LABELS), '7d (legacy)'].join('|')} (got ${truncForLog(expiresIn)})`);
+    addGateFailure(TypeError, `executeSendPipeline: expiresIn must be one of ${[...Object.keys(EXPIRY_LABELS), '7d (legacy)'].join('|')} (got ${truncForLog(expiresIn)})`, 'invalid_expires_in');
   }
 
   // `personalMessage` shape gate. The DM-embed renderer expects
@@ -1863,7 +1854,7 @@ async function executeSendPipeline(interaction, {
   // here would be user-authored DM prose; we don't want even a
   // truncated 64-char prefix of that landing in prod logs.
   if (personalMessage !== null && typeof personalMessage !== 'string') {
-    failGate(TypeError, `executeSendPipeline: personalMessage must be null or string (got typeof=${typeof personalMessage})`);
+    addGateFailure(TypeError, `executeSendPipeline: personalMessage must be null or string (got typeof=${typeof personalMessage})`, 'invalid_personal_message');
   }
 
   // `recipients` shape + cap gates. The docstring's "non-empty,
@@ -1885,16 +1876,29 @@ async function executeSendPipeline(interaction, {
     const detail = Array.isArray(recipients)
       ? 'typeof=object, value=<empty array>'
       : `typeof=${typeof recipients}, value=${truncForLog(recipients)}`;
-    failGate(TypeError, `executeSendPipeline: recipients must be a non-empty array (got ${detail})`);
+    addGateFailure(TypeError, `executeSendPipeline: recipients must be a non-empty array (got ${detail})`, 'invalid_recipients');
+  } else if (recipients.length > config.QURL_SEND_MAX_RECIPIENTS) {
+    addGateFailure(RangeError, `executeSendPipeline: recipients.length (${recipients.length}) exceeds QURL_SEND_MAX_RECIPIENTS (${config.QURL_SEND_MAX_RECIPIENTS})`, 'recipient_cap_exceeded');
   }
-  if (recipients.length > config.QURL_SEND_MAX_RECIPIENTS) {
-    failGate(RangeError, `executeSendPipeline: recipients.length (${recipients.length}) exceeds QURL_SEND_MAX_RECIPIENTS (${config.QURL_SEND_MAX_RECIPIENTS})`);
-  }
-  for (const [index, recipient] of recipients.entries()) {
-    if (!recipient || typeof recipient !== 'object' || Array.isArray(recipient)
-        || typeof recipient.id !== 'string' || !recipient.id.trim()) {
-      failGate(TypeError, `executeSendPipeline: recipients[${index}] must be an object with a non-empty string id`);
+  if (Array.isArray(recipients) && recipients.length <= config.QURL_SEND_MAX_RECIPIENTS) {
+    for (const [index, recipient] of recipients.entries()) {
+      if (!recipient || typeof recipient !== 'object' || Array.isArray(recipient)
+          || typeof recipient.id !== 'string' || !recipient.id.trim()) {
+        addGateFailure(TypeError, `executeSendPipeline: recipients[${index}] must be an object with a non-empty string id`, 'invalid_recipients');
+        break;
+      }
     }
+  }
+  if (failures.length > 0) {
+    logger.audit(AUDIT_EVENTS.DISPATCH_BLOCKED, {
+      reason: failures.length === 1 ? failures[0].reason : 'multiple_invalid_inputs',
+    });
+    clearCooldown(interaction.user.id);
+    cancelEdit();
+    const ErrorCtor = failures.length === 1 ? failures[0].ErrorCtor : TypeError;
+    const message = failures.length === 1 ? failures[0].msg
+      : `executeSendPipeline: ${failures.length} input gates failed: ${failures.map(failure => failure.msg).join('; ')}`;
+    throw new ErrorCtor(message);
   }
   // Add Recipients owns this snapshot; callers may retain or freeze their input.
   recipients = [...recipients];
@@ -2979,6 +2983,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
   // #352: reject bad stored requests before expiryToISO can silently default.
   // Keep the retired 7d setting readable; actual link expiry comes from the mint.
   if (!isValidSavedExpiry(sendConfig.expires_in)) {
+    logger.audit(AUDIT_EVENTS.DISPATCH_BLOCKED, { send_id: sendId, reason: 'invalid_expires_in' });
     // warn (not error): a stale/corrupted DDB row is user-recoverable
     // (re-send), not paging-worthy. Matches renderConfirmCardRows's
     // analogous off-EXPIRY_LABELS log level. Forensics-only signal.
