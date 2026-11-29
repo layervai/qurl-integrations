@@ -16,13 +16,13 @@ const { isPrivateHost, revokeOrdinaryLinks, REVOKE_BATCH_MAX_IDS } = require('./
 const { sanitizeFilename } = require('./utils/sanitize');
 const { formatSessionDurationSeconds, isPositiveFinite, settlesWithin } = require('./utils/time');
 
-const { MAX_FILE_SIZE, MAX_OVERFLOW_REVOKE_IDS } = require('./constants');
+const { MAX_FILE_SIZE, MAX_OVERFLOW_REVOKE_IDS, REVOKE_CHILD_BATCH_SIZE } = require('./constants');
 const MAX_CDN_REDIRECTS = 3;
 // TODO(upstream-contract): infra repo #1551's POST /api/revoke_links
 // processes at most 10 unique ids under one 55s handler deadline. Leave 10s for
 // response transport so the caller, not an accidental race, owns the bound.
 // The endpoint rejects larger requests atomically, so chunk rather than couple
-// to commands.js's independently tunable TOKENS_PER_RESOURCE. The same chunk
+// to the separate mint request bound. The same chunk
 // feeds the SDK fallback, so its size is CONNECTOR_REVOKE_MAX_IDS below. A 404
 // is remembered only within one call, so each resource re-probes the route on
 // purpose: a process-wide negative cache would hide the route once enabled.
@@ -31,7 +31,7 @@ const REVOKE_LINKS_TIMEOUT_MS = 65_000;
 // fallback's per-call cap because every chunk may be handed to it whole. (A
 // missing import yields NaN, which the coverage check in revokeMintedLinks
 // turns into a throw, never a false success.)
-const CONNECTOR_REVOKE_MAX_IDS = Math.min(10, REVOKE_BATCH_MAX_IDS);
+const CONNECTOR_REVOKE_MAX_IDS = Math.min(REVOKE_CHILD_BATCH_SIZE, REVOKE_BATCH_MAX_IDS);
 const REVOKE_RETRY_AFTER_MAX_SECONDS = 2;
 // Waiting budget for inline partial-mint cleanup before the mint error is
 // rethrown: one connector revoke chunk plus slack. Larger partial sets (up to
@@ -337,16 +337,24 @@ function connectorAuthHeaders(apiKey) {
   return headers;
 }
 
+// TODO(upstream-contract): qurl-s3-connector API.md viewer_ttl_seconds is 0.5–3600s.
+const MIN_VIEWER_TTL_SECONDS = 0.5;
+const MAX_VIEWER_TTL_SECONDS = 3600;
+function assertViewerTtlSeconds(seconds) {
+  if (isPositiveFinite(seconds) && (seconds < MIN_VIEWER_TTL_SECONDS || seconds > MAX_VIEWER_TTL_SECONDS)) {
+    throw new Error('Viewer timer must be between 0.5 and 3600 seconds');
+  }
+}
+
 // Append `viewer_ttl_seconds` to the multipart form when a positive value
 // is provided. Centralized so all four upload paths (file initial,
 // re-upload, file via Discord CDN download, JSON) thread the same wire
-// field name. The connector validates the value (PR #477); we forward
-// it as a string and let the connector own the contract.
+// field name. Upload entrypoints validate before CDN or connector HTTP.
 //
 // Asymmetry note: viewer_ttl_seconds is forwarded VERBATIM (so 0.5 →
 // "0.5"; the fileviewer's client-side blank reads the value directly).
 // The sibling formatSessionDurationSeconds() helper in utils/time.js
-// FLOORS 0.5 to "1s" because qurl-service's MinSessionDuration is
+// ROUNDS UP 0.5 to "1s" because qurl-service's MinSessionDuration is
 // 1 * time.Second. A reader looking at one wire field should know the
 // other has the opposite handling for the 0.5s preset.
 function appendViewerTtl(form, viewerTtlSeconds) {
@@ -369,6 +377,7 @@ function appendViewerTtl(form, viewerTtlSeconds) {
  * cases would lose coverage if it were removed.
  */
 async function uploadToConnector(sourceUrl, filename, contentType, apiKey, viewerTtlSeconds) {
+  assertViewerTtlSeconds(viewerTtlSeconds);
   filename = sanitizeFilename(filename);
   if (!apiKey && !config.QURL_API_KEY) throw new Error('QURL_API_KEY is not configured');
   if (!isAllowedSourceUrl(sourceUrl)) {
@@ -415,7 +424,7 @@ async function uploadToConnector(sourceUrl, filename, contentType, apiKey, viewe
 
   logger.info('Uploaded to connector', {
     md5_prefix: md5Prefix(result.hash),
-    resource_id: result.resource_id,
+    resource_ref: resourceIdLogRef(result.resource_id),
   });
 
   return result;
@@ -428,6 +437,7 @@ async function uploadToConnector(sourceUrl, filename, contentType, apiKey, viewe
  * quota (10) is exhausted and more recipients need links.
  */
 async function reUploadBuffer(fileBuffer, filename, contentType, apiKey, viewerTtlSeconds) {
+  assertViewerTtlSeconds(viewerTtlSeconds);
   filename = sanitizeFilename(filename);
   if (!apiKey && !config.QURL_API_KEY) throw new Error('QURL_API_KEY is not configured');
 
@@ -452,7 +462,7 @@ async function reUploadBuffer(fileBuffer, filename, contentType, apiKey, viewerT
 
   logger.info('Re-uploaded to connector (new resource)', {
     md5_prefix: md5Prefix(result.hash),
-    resource_id: result.resource_id,
+    resource_ref: resourceIdLogRef(result.resource_id),
   });
 
   return result;
@@ -463,6 +473,7 @@ async function reUploadBuffer(fileBuffer, filename, contentType, apiKey, viewerT
  * The buffer is cached so subsequent re-uploads don't re-download.
  */
 async function downloadAndUpload(sourceUrl, filename, contentType, apiKey, viewerTtlSeconds) {
+  assertViewerTtlSeconds(viewerTtlSeconds);
   filename = sanitizeFilename(filename);
   if (!isAllowedSourceUrl(sourceUrl)) {
     throw new Error('Source URL is not a valid Discord CDN URL');
@@ -531,7 +542,7 @@ async function mintLinks(resourceId, { expiresAt, n, apiKey, selfDestructSeconds
   // cross-wired token into a caller's logs.
   validateResourceId(resourceId);
   // Bound `n` defensively — callers in this codebase already cap at 10
-  // (TOKENS_PER_RESOURCE) or 50 (recipient max), but mintLinks is exported
+  // (MINT_BATCH_SIZE) or 50 (recipient max), but mintLinks is exported
   // so validate at the API boundary. Negative or non-integer values would
   // make the qURL backend behave unpredictably; 100 is a comfortable ceiling.
   if (!Number.isInteger(n) || n < 1 || n > 100) {
@@ -572,7 +583,7 @@ async function mintLinks(resourceId, { expiresAt, n, apiKey, selfDestructSeconds
     const { parsed } = parseConnectorBody(bodyText);
     const retryAfter = response.headers?.get?.('retry-after')?.trim() ?? '';
     if (response.status !== 429 || parsed?.success !== false
-        || parsed.code !== 'request_admission_rejected'
+        || !['request_admission_rejected', 'tenant_admission_rejected'].includes(parsed.code)
         || !Array.isArray(parsed.links) || parsed.links.length !== 0
         || !/^[0-2]$/.test(retryAfter) || attempt >= 5) break;
     await delay(Math.max(Number(retryAfter), 2 ** attempt) * 1000, undefined, { signal: budget });
@@ -646,7 +657,7 @@ async function mintLinks(resourceId, { expiresAt, n, apiKey, selfDestructSeconds
     throw new Error('Connector mint_link returned no links array');
   }
 
-  logger.info('Minted links', { resource_id: resourceId, count: result.links.length });
+  logger.info('Minted links', { resource_ref: resourceIdLogRef(resourceId), count: result.links.length });
   return result.links;
 }
 
@@ -657,8 +668,8 @@ async function discardBody(response) {
 }
 
 // POST one revoke chunk. A 429 from the connector's local admission gate
-// (Retry-After: 1) is retried once, so /qurl revoke's own 5-resource fan-out
-// does not fail itself; a second 429 is returned for the caller to fail closed.
+// (Retry-After: 1) is retried once. The caller fans out two resources per owner;
+// a second 429 is returned for the caller to fail closed.
 // Both attempts share one REVOKE_LINKS_TIMEOUT_MS budget.
 async function postRevokeLinks(resourceId, batchIds, apiKey) {
   const signal = AbortSignal.timeout(REVOKE_LINKS_TIMEOUT_MS);
@@ -1323,6 +1334,7 @@ async function detectWatermark(imageBytes, { guildId, contentType } = {}) {
  * Used for structured payloads like location data.
  */
 async function uploadJsonToConnector(jsonPayload, filename, apiKey, viewerTtlSeconds) {
+  assertViewerTtlSeconds(viewerTtlSeconds);
   filename = sanitizeFilename(filename);
   if (!apiKey && !config.QURL_API_KEY) throw new Error('QURL_API_KEY is not configured');
 
@@ -1347,7 +1359,7 @@ async function uploadJsonToConnector(jsonPayload, filename, apiKey, viewerTtlSec
 
   logger.info('Uploaded JSON to connector', {
     md5_prefix: md5Prefix(result.hash),
-    resource_id: result.resource_id,
+    resource_ref: resourceIdLogRef(result.resource_id),
   });
 
   return result;

@@ -22,14 +22,17 @@ const {
 const crypto = require('crypto');
 const config = require('./config');
 const db = require('./store');
+const { qurlKeyOwner } = require('./utils/qurl-key-owner');
 const logger = require('./logger');
+const { classifyMintFailure, emitMintFailureAudit } = require('./mint-failure-audit');
 const {
   COLORS,
   TIMEOUTS,
   RESOURCE_TYPES,
   DM_STATUS,
   MAX_FILE_SIZE,
-  TOKENS_PER_RESOURCE,
+  MINT_BATCH_SIZE,
+  REVOKE_CHILD_BATCH_SIZE,
   MAX_OVERFLOW_REVOKE_IDS,
   MAX_CONCURRENT_MONITORS,
   DISCORD_MEMBERS_PAGE_SIZE,
@@ -54,9 +57,10 @@ const {
 } = require('./utils/time');
 const { signQurlOAuthState } = require('./utils/qurl-oauth-state');
 const { getIdentity } = require('./qurl');
+const { prepareGuildOwnerBinding } = require('./guild-owner');
 const { resourceIdLogRef } = require('./utils/resource-id');
 const { qurlApiErrorStatus } = require('./utils/qurl-errors');
-const { downloadAndUpload, reUploadBuffer, mintLinks, detectWatermark, uploadJsonToConnector, isAllowedSourceUrl, revokeMintedLinks } = require('./connector');
+const { downloadAndUpload, mintLinks, detectWatermark, uploadJsonToConnector, isAllowedSourceUrl, revokeMintedLinks } = require('./connector');
 const { qurlIdForCleanup, hasPersistableQurlIdShape } = require('./utils/qurl-id');
 const { deleteFlow, transitionFlow, supersedeOrCreate } = require('./flow-state');
 const { fireAndForgetLinkGuildWebhookSubscription } = require('./guild-webhook-link');
@@ -83,8 +87,8 @@ const {
 // Absolute floor above which a single send earns a `WARN`-level
 // audit log at executeSendPipeline entry. 1000 chosen as the cliff
 // where DM fan-out at Discord's ~5/sec per-bot limit starts taking
-// minutes (1000 / 5 = ~3 min) and qurl-service re-uploads get
-// non-trivial (1000 / TOKENS_PER_RESOURCE = 100 re-uploads).
+// minutes (1000 / 5 = ~3 min) and Connector mint requests get
+// non-trivial (1000 / MINT_BATCH_SIZE = 100 mint requests).
 //
 // The effective threshold (`largeSendThreshold()` below) takes the
 // MIN of this floor and half the configured cap, so operators who
@@ -104,67 +108,6 @@ function largeSendThreshold() {
   return Math.min(LARGE_SEND_RECIPIENT_FLOOR, half || 1);
 }
 
-// classifyMintFailure maps a thrown error from the upload + mint phase
-// of /qurl send into a small enum of reason strings. Used as the
-// `reason` field on the QURL_SEND_CREATE_LINK_FAILURE audit event
-// (qurl-integrations#276) so the CloudWatch metric filter can split
-// failures by class — 4xx (likely client/contract problem) vs 5xx
-// (likely upstream outage) vs timeout (likely network/cold-start).
-//
-// Don't add per-API-code branches here — that explodes the metric
-// cardinality. New reasons should map to one of the existing
-// categories or earn a new top-level category with a clear
-// dimensional purpose (e.g. a future "rate_limit" if we add upstream
-// 429 handling).
-function classifyMintFailure(error) {
-  if (!error) return 'unknown';
-  // AbortError is ambiguous: undici/fetch raises it on deadline-fired
-  // aborts AND on user-cancellations. error.cause is the only reliable
-  // disambiguator — bucket as `timeout` only when cause corroborates a
-  // timeout signal; otherwise fall through to `unknown` so a future
-  // cancel-button adoption doesn't silently mis-bucket cancellations
-  // as timeouts.
-  if (error.name === 'AbortError') {
-    const causeStr = String((error.cause && (error.cause.message || error.cause)) || '');
-    // Word-anchored to drop strange concatenations like "rtimeout" or
-    // "timeouted" — but it does NOT defend against "not due to timeout"
-    // because "timeout" is still a complete word in that string. The
-    // false-positive class for negation-containing causes is acceptable
-    // because real timeout-driven aborts in undici raise TimeoutError
-    // (handled by the name/code branch below) rather than AbortError; this
-    // branch defends against libraries that use controller.abort('timeout')
-    // as their deadline signal, where the cause is the deliberate marker.
-    // This returns BEFORE the status check below — an abort's error.status
-    // (if it somehow carried one) is not meaningful, so abort disambiguation
-    // deliberately takes priority over status classification.
-    if (/\btimed?\s*out\b/i.test(causeStr)) return 'timeout';
-    return 'unknown';
-  }
-  // libuv socket codes + undici/fetch TimeoutError DOMException — all
-  // unambiguous deadline-shaped failures. The message-regex branch was
-  // removed: `/timeout/i.test(error.message)` over-matched
-  // any string containing the substring "timeout" (e.g. "not a timeout
-  // related error") and a future upstream message like "completed
-  // after timeout retry" would mis-bucket. The name/code paths above
-  // cover every real shape we've seen.
-  if (error.code === 'ETIMEDOUT' || error.code === 'ECONNABORTED' ||
-      error.name === 'TimeoutError') {
-    return 'timeout';
-  }
-  // The connector answered 200 but its own upstream qURL create failed; name
-  // that hop instead of bucketing on the upstream status. Gated on the local
-  // redaction marker only assertUploadResult sets, never on apiCode alone:
-  // other paths parse apiCode out of response bodies, so a 5xx body claiming
-  // `qurl_creation_failed` must still bucket as upstream_5xx.
-  if (error.apiDetailRedacted === true && error.apiCode === 'qurl_creation_failed') {
-    return 'upstream_create_failed';
-  }
-  const status = error.status ?? 0;
-  if (status >= 500 && status < 600) return 'upstream_5xx';
-  if (status >= 400 && status < 500) return 'upstream_4xx';
-  return 'unknown';
-}
-
 // Only an apiDetail that connector.js bounded and redacted itself
 // (assertUploadResult → redactUploadApiDetail, which sets apiDetailRedacted)
 // is log-safe. Gate on that local marker, never on apiCode: other paths parse
@@ -174,27 +117,6 @@ function logSafeApiDetail(error) {
   return error?.apiDetailRedacted === true && typeof error.apiDetail === 'string'
     ? { apiDetail: error.apiDetail }
     : {};
-}
-
-// emitMintFailureAudit centralizes the QURL_SEND_CREATE_LINK_FAILURE
-// emission contract so the three catch sites (initial /qurl send +
-// addRecipients file branch + addRecipients location branch) cannot
-// drift on the skip rule or field shape. Adding a fourth call site
-// goes through here too — owns both the contract and the cardinality
-// discipline in one place. See #276.
-function emitMintFailureAudit(error, { sendId, kind }) {
-  if (error && error.apiCode === 'quota_exceeded') return;
-  logger.audit(AUDIT_EVENTS.QURL_SEND_CREATE_LINK_FAILURE, {
-    send_id: sendId,
-    reason: classifyMintFailure(error),
-    // `?? null` (not `|| null`) preserves an empty-string `apiCode` —
-    // `|| null` would collapse it to null and lose a forensic dimension.
-    // (Status 0 doesn't apply: native fetch throws on transport errors
-    // rather than returning a 0-status response.)
-    api_code: error?.apiCode ?? null,
-    status_code: error?.status ?? null,
-    kind,
-  });
 }
 
 // Shared helper: many Discord API calls (edits, updates, follow-ups) are
@@ -565,8 +487,8 @@ const ALLOWED_FILE_TYPES = [
 const DENY_MIME_SUBSTRINGS = ['macroenabled', 'macro-enabled'];
 
 // Bound concurrent in-flight file sends to prevent N × 25MB = high memory
-// pressure under burst. Each send holds its attachment buffer through the
-// mint-batches re-upload cycle; cap here rather than trust users to
+// pressure under burst. Each send downloads an attachment before minting;
+// cap here rather than trust users to
 // self-throttle. Over-cap sends get a user-facing "try again" rather than
 // exhausting the process.
 const MAX_CONCURRENT_FILE_SENDS = 5;
@@ -707,6 +629,18 @@ function setDetectCooldown(guildId, userId) {
 
 function clearDetectCooldown(guildId, userId) {
   detectCooldowns.delete(detectCooldownKey(guildId, userId));
+}
+
+// Keep revoke failures local to one bounded group, even when many recipients
+// share an upload. batchSettled must still attempt groups after a failure.
+function revokeWorkUnits(byResource) {
+  return [...byResource].flatMap(([resourceId, children]) => {
+    const units = [];
+    for (let i = 0; i < children.length; i += REVOKE_CHILD_BATCH_SIZE) {
+      units.push([resourceId, children.slice(i, i + REVOKE_CHILD_BATCH_SIZE)]);
+    }
+    return units;
+  });
 }
 
 async function batchSettled(items, fn, batchSize = 5) {
@@ -1681,18 +1615,12 @@ const REVOKE_SELECT_RESULT_WAIT_MS = 13 * 60 * 1000;
 const REVOKE_RUNNING_MSG = 'Revocation is still running. Run `/qurl revoke` again in a few minutes to check the result.';
 
 /**
- * Mint one-time links across a stream of connector resources, each capped at
- * TOKENS_PER_RESOURCE tokens. When a resource is exhausted, the caller's
- * `reuploadFn` is invoked to produce a new one.
- *
- * Centralizes the re-upload / batching / quota logic so a fix lands in one
- * place across the send pipeline (file/location) and handleAddRecipients
- * (file/location).
+ * Mint one-time links for one uploaded resource in requests of at most
+ * MINT_BATCH_SIZE links. This is a request bound, not a resource quota.
+ * All batches retain the same guild scope and child cleanup behavior.
  *
  * @param {object} opts
- * @param {string} opts.initialResourceId — resource_id from the first upload
- * @param {() => Promise<{resource_id: string}>} opts.reuploadFn — called when
- *   the current resource's token pool is drained. Must return a fresh resource.
+ * @param {string} opts.initialResourceId — resource_id from the upload
  * @param {string} opts.expiresAt — ISO string; forwarded to mintLinks.
  * @param {number} opts.recipientCount — number of tokens to mint in total.
  * @param {string} opts.apiKey — QURL API key.
@@ -1709,25 +1637,13 @@ const REVOKE_RUNNING_MSG = 'Revocation is still running. Run `/qurl revoke` agai
  *   Optional/back-compat — omitting it leaves the mint body unchanged.
  * @returns {Array<{qurl_link: string, qurl_id: string, resourceId: string}>}
  */
-async function mintLinksInBatches({ initialResourceId, reuploadFn, expiresAt, recipientCount, apiKey, selfDestructSeconds = null, guildId }) {
+async function mintLinksInBatches({ initialResourceId, expiresAt, recipientCount, apiKey, selfDestructSeconds = null, guildId }) {
   const allLinks = [];
-  let currentResourceId = initialResourceId;
-  let tokensUsed = 0;
+  const currentResourceId = initialResourceId;
 
-  // Mirrored by planMintBatches in scripts/loadtest-standalone.js, so the load
-  // test issues the upload/mint pattern a real send does. Nothing ties the two
-  // at compile time — tests/loadtest-mint-batches.test.js re-implements this
-  // loop as an oracle and diffs the shapes. If the guard, the increment or the
-  // batchSize formula below changes, update that oracle in the same PR or the
-  // load test keeps measuring the old shape while staying green.
   try {
-    for (let i = 0; i < recipientCount; i += TOKENS_PER_RESOURCE) {
-      if (tokensUsed >= TOKENS_PER_RESOURCE && i > 0) {
-        const re = await reuploadFn();
-        currentResourceId = re.resource_id;
-        tokensUsed = 0;
-      }
-      const batchSize = Math.min(TOKENS_PER_RESOURCE, recipientCount - i);
+    for (let i = 0; i < recipientCount; i += MINT_BATCH_SIZE) {
+      const batchSize = Math.min(MINT_BATCH_SIZE, recipientCount - i);
       const minted = await mintLinks(currentResourceId, {
         expiresAt,
         n: batchSize,
@@ -1772,7 +1688,6 @@ async function mintLinksInBatches({ initialResourceId, reuploadFn, expiresAt, re
           throw new Error(`Connector mint_link returned a link without a qurl_link (entry ${i + idx})`);
         }
       });
-      tokensUsed += batchSize;
     }
   } catch (error) {
     // Earlier batches' links were never delivered; revoke them (and the
@@ -1791,7 +1706,7 @@ async function mintLinksInBatches({ initialResourceId, reuploadFn, expiresAt, re
       ids.push(qurlId);
       idsByResource.set(link.resourceId, ids);
     }
-    const entries = [...idsByResource];
+    const entries = revokeWorkUnits(idsByResource);
     const compensation = batchSettled(entries, ([resourceId, ids]) => (
       revokeMintedLinks(resourceId, ids, apiKey)
     ), 5);
@@ -1814,9 +1729,10 @@ async function mintLinksInBatches({ initialResourceId, reuploadFn, expiresAt, re
       error: result.reason?.message,
     }] : []));
     if (failures.length > 0 || unidentifiedCount > 0) {
+      const failedResources = new Set(entries.filter((_, i) => results[i].status === 'rejected').map(([id]) => id));
       logger.error('Failed to revoke links after a mint failure', {
-        failed_count: failures.length,
-        total: results.length,
+        failed_count: failedResources.size,
+        total: idsByResource.size,
         unidentified_count: unidentifiedCount,
         failures,
       });
@@ -1838,10 +1754,8 @@ async function mintLinksInBatches({ initialResourceId, reuploadFn, expiresAt, re
 //     when `resourceType === RESOURCE_TYPES.FILE`.
 //   - `expiresIn` must be a key of `EXPIRY_LABELS`.
 //   - `personalMessage` must be `null` or `string`.
-//   - `recipients` must be a non-empty array (element shape is
-//     `{ id: <discord-user-id>, username: <string> }`; the gate
-//     does NOT validate elements — only the array's outer shape +
-//     length ≤ `config.QURL_SEND_MAX_RECIPIENTS`).
+//   - `recipients` must be a non-empty, capped array of objects with
+//     a non-empty string id. Optional username fields are caller-provided.
 // Each gate clears the caller's stale ephemeral with a cancel-
 // edit then throws — the user still sees the outer catch's
 // generic followUp, but the gate's specific cancel replaces
@@ -1855,12 +1769,6 @@ async function mintLinksInBatches({ initialResourceId, reuploadFn, expiresAt, re
 //     is the second line, not the first). A tampered persisted
 //     payload reaching the gate produces a generic "Internal
 //     error" cancel without leaking the SSRF detail.
-//
-//   - `recipients` is MUTATED in-place on the Add Recipients post-
-//     send branch (deduped push of new IDs). Treat as transferred
-//     ownership for the lifetime of the call, not as a snapshot.
-//     A caller that reuses the same array across retries will see
-//     silent double-adds.
 //
 // Required `interaction` surface (fail loudly at the corresponding
 // call site if missing):
@@ -1931,12 +1839,7 @@ async function executeSendPipeline(interaction, {
   attachment,
   locationUrl,
   locationName,
-  // MUTATES: the Add Recipients post-send branch dedupe-pushes into
-  // this array (see docstring's "transferred ownership" note). The
-  // initial `recipients` is already deduped + bot-filtered by
-  // partitionRecipients (see contract pin at commands.js:~3552):
-  // upstream owns dedup, this function does NOT re-dedup the initial set.
-  // Sender CAN appear in `recipients` — self-send is supported.
+  // Initial recipients are deduped and bot-filtered upstream; self-send is allowed.
   recipients,
   expiresIn,
   selfDestructSeconds,
@@ -2037,9 +1940,18 @@ async function executeSendPipeline(interaction, {
   if (recipients.length > config.QURL_SEND_MAX_RECIPIENTS) {
     failGate(RangeError, `executeSendPipeline: recipients.length (${recipients.length}) exceeds QURL_SEND_MAX_RECIPIENTS (${config.QURL_SEND_MAX_RECIPIENTS})`);
   }
+  for (const [index, recipient] of recipients.entries()) {
+    if (!recipient || typeof recipient !== 'object' || Array.isArray(recipient)
+        || typeof recipient.id !== 'string' || !recipient.id.trim()) {
+      failGate(TypeError, `executeSendPipeline: recipients[${index}] must be an object with a non-empty string id`);
+    }
+  }
+  // Add Recipients owns this snapshot; callers may retain or freeze their input.
+  recipients = [...recipients];
+
   // Operator-visibility hook for big sends. Fires when a single send
-  // crosses `largeSendThreshold()` so the operational cost (qurl-
-  // service re-uploads + DM fan-out duration at Discord's per-bot
+  // crosses `largeSendThreshold()` so the operational cost (mint
+  // requests + DM fan-out duration at Discord's per-bot
   // rate limit) surfaces in logs before it shows up on a rate-limit
   // dashboard. Sender + guild ids + resourceType are the natural
   // pivots for "which guild kicked off this 5k-recipient file send."
@@ -2107,40 +2019,21 @@ async function executeSendPipeline(interaction, {
       const filename = sanitizeFilename(attachment.name);
       const expiresAt = expiryToISO(expiresIn);
 
-      // Download once, cache the buffer for re-uploads.
-      // selfDestructSeconds threads through both initial upload AND every
-      // re-upload, so the bot's "Add Recipients" mints the same TTL on
-      // each new resource that gets registered (TOKENS_PER_RESOURCE
-      // exhaustion → re-upload → new connector resource).
       const firstUpload = await downloadAndUpload(attachment.url, filename, attachment.contentType, apiKey, selfDestructSeconds);
       connectorResourceId = firstUpload.resource_id;
-      // Use a holder so we can null out the reference after all re-uploads
-      // finish — the subsequent link-monitor closure would otherwise pin up
-      // to 25MB in memory for up to an hour per concurrent send.
-      const bufHolder = { buf: firstUpload.fileBuffer };
-
-      // try/finally around mintLinksInBatches so a throw inside batching
-      // still releases the 25 MB buffer — otherwise the reuploadFn closure
-      // would pin it on the activeMonitors set / pending error handler for
-      // up to an hour per concurrent send under GC pressure.
-      let allLinks;
-      try {
-        allLinks = await mintLinksInBatches({
-          initialResourceId: firstUpload.resource_id,
-          reuploadFn: () => reUploadBuffer(bufHolder.buf, filename, attachment.contentType, apiKey, selfDestructSeconds),
-          expiresAt,
-          recipientCount: recipients.length,
-          apiKey,
-          selfDestructSeconds,
-          // Guild-scope the mint so watermark attribution (/qurl detect,
-          // #1101) can resolve back to this guild. interaction.guildId is
-          // guaranteed non-null here — the /qurl send + /qurl map entry
-          // points both DM-reject before reaching the pipeline.
-          guildId: interaction.guildId,
-        });
-      } finally {
-        bufHolder.buf = null;
-      }
+      firstUpload.fileBuffer = null;
+      const allLinks = await mintLinksInBatches({
+        initialResourceId: firstUpload.resource_id,
+        expiresAt,
+        recipientCount: recipients.length,
+        apiKey,
+        selfDestructSeconds,
+        // Guild-scope the mint so watermark attribution (/qurl detect,
+        // #1101) can resolve back to this guild. interaction.guildId is
+        // guaranteed non-null here — the /qurl send + /qurl map entry
+        // points both DM-reject before reaching the pipeline.
+        guildId: interaction.guildId,
+      });
 
       if (allLinks.length < recipients.length) {
         logger.error('mintLinks returned fewer links than expected', { expected: recipients.length, got: allLinks.length });
@@ -2157,7 +2050,7 @@ async function executeSendPipeline(interaction, {
       logger.audit(AUDIT_EVENTS.UPLOAD_SUCCESS, { send_id: sendId, kind: 'file' });
     } else {
       // Location send — upload JSON payload to connector, then mint in batches
-      // of TOKENS_PER_RESOURCE and re-upload when the pool is drained.
+      // of at most MINT_BATCH_SIZE links against the same resource.
       const locPayload = { type: 'google-map', url: locationUrl, name: locationName || locationUrl };
       // Note: google-map JSON resources hit the connector's render
       // carve-out (mapEmbedTmpl/mapFallbackTmpl don't honor
@@ -2170,7 +2063,6 @@ async function executeSendPipeline(interaction, {
       const expiresAt = expiryToISO(expiresIn);
       const allLinks = await mintLinksInBatches({
         initialResourceId: firstUpload.resource_id,
-        reuploadFn: () => uploadJsonToConnector(locPayload, 'location.json', apiKey, selfDestructSeconds),
         expiresAt,
         recipientCount: recipients.length,
         apiKey,
@@ -2221,14 +2113,9 @@ async function executeSendPipeline(interaction, {
     // after a return-from-catch, and `releaseSlot` is idempotent via
     // the `fileSendSlotClaimed` flag. Dropping the duplicate call here
     // keeps the single-release-path invariant visible at a glance.
-    // Surface a specific message for known upstream failure codes so the
-    // user knows what to do (re-upload to refresh the per-resource quota)
-    // instead of seeing a generic "try again" that won't help.
     if (error.apiCode === 'quota_exceeded') {
-      const isFile = resourceType === RESOURCE_TYPES.FILE;
-      const verb = isFile ? 're-upload the file' : 'edit the location query and resend';
       return interaction.editReply({
-        content: `Couldn't create more links — this ${isFile ? 'file' : 'location'} has hit its share limit (${TOKENS_PER_RESOURCE} per upload). To send to more recipients, ${verb}.`,
+        content: "Couldn't create more links — your account has reached a quota. Check your account limits before retrying.",
       });
     }
     return interaction.editReply({ content: 'Failed to create links. Please try again.' });
@@ -2388,7 +2275,7 @@ async function executeSendPipeline(interaction, {
 
   // Save send config for "Add Recipients" reuse. For file sends, also stash
   // the Discord CDN URL + content type so we can re-download + re-upload when
-  // adding recipients (the original resource's 10-token pool may be drained).
+  // adding recipients with a renewed expiry.
   // Logged-and-swallowed: a failure here doesn't block DM delivery (already
   // done above) but it disables future Add Recipients / revoke-via-ui for
   // this send. The per-link rows in qurl_sends persisted above, so /qurl
@@ -2645,11 +2532,14 @@ async function executeSendPipeline(interaction, {
     let revokeShowAll = false;
     let revokeInFlight = false;
     let revokeSucceeded = false;
+    let revokeAttempted = false;
     let revokeResultKnown = false;
 
     collector.on('collect', async (btnInteraction) => {
       if (btnInteraction.customId === `qurl_expand_${sendId}`) {
         await btnInteraction.deferUpdate().catch(logIgnoredDiscordErr);
+        // The result card has a separate qurl_revoke_expand action.
+        if (revokeAttempted) return;
         showAllRecipients = !showAllRecipients;
         // buildConfirmMsg now returns {content, attachmentText, needsExpand};
         // extract content for the monitor + editReply (string-only).
@@ -2711,6 +2601,7 @@ async function executeSendPipeline(interaction, {
         // collector-setup block; the guard above already proved truthy.
         let revoking;
         try {
+          revokeAttempted = true;
           monitor.stop();
           await btnInteraction.deferUpdate().catch(logIgnoredDiscordErr);
           let persistedSendConfig;
@@ -2805,8 +2696,8 @@ async function executeSendPipeline(interaction, {
             content: 'Failed to revoke links. Try `/qurl revoke` instead.',
             components: [],
           }).catch(logIgnoredDiscordErr);
-          // Release only this collector's retry gate. Durable revoking_at
-          // keeps Add Recipients closed after a partial/external failure.
+          // Release the in-process gate; retry from /qurl revoke after this card closes.
+          // Durable revoking_at also protects other collectors/processes.
           revokeInFlight = false;
         } finally {
           if (!revoking) revokingSendLocks.delete(revokeLockKey);
@@ -2844,6 +2735,13 @@ async function executeSendPipeline(interaction, {
             }
           }
           await btnInteraction.reply({ content, ephemeral: true }).catch(logIgnoredDiscordErr);
+          return;
+        }
+        if (revokeAttempted) {
+          await btnInteraction.reply({
+            content: 'This management card is closed after a revoke attempt. Run `/qurl revoke` to check the result.',
+            ephemeral: true,
+          }).catch(logIgnoredDiscordErr);
           return;
         }
         if (addRecipientsLocks.has(sendId)) {
@@ -3062,11 +2960,11 @@ async function cleanupFreshAddRecipientResources(batchSends, apiKey, sendId, opt
     ids.push(qurlId);
     qurlIdsByResource.set(s.resourceId, ids);
   }
-  const resourceIds = [...qurlIdsByResource.keys()];
-  if (resourceIds.length === 0 && unidentifiedCount === 0) return;
+  const entries = revokeWorkUnits(qurlIdsByResource);
+  if (entries.length === 0 && unidentifiedCount === 0) return;
 
-  const cleanup = batchSettled(resourceIds, async (resourceId) => {
-    await revokeMintedLinks(resourceId, qurlIdsByResource.get(resourceId), apiKey);
+  const cleanup = batchSettled(entries, async ([resourceId, ids]) => {
+    await revokeMintedLinks(resourceId, ids, apiKey);
     return resourceId;
   }, 5);
   // Same bounded wait as mint-failure compensation: the Add Recipients reply
@@ -3076,19 +2974,22 @@ async function cleanupFreshAddRecipientResources(batchSends, apiKey, sendId, opt
       sendId,
       reason: cleanupReason,
       unidentified_count: unidentifiedCount,
-      resources: resourceIds.map(resourceId => ({
+      resources: entries.map(([resourceId, ids]) => ({
         resource_ref: resourceIdLogRef(resourceId),
-        qurl_ids: qurlIdsByResource.get(resourceId),
+        qurl_ids: ids,
       })),
     });
     return;
   }
   const results = await cleanup;
   const failed = [];
+  const failedResources = new Set();
   results.forEach((result, index) => {
     if (result.status === 'rejected') {
+      failedResources.add(entries[index][0]);
       failed.push({
-        resource_ref: resourceIdLogRef(resourceIds[index]),
+        resource_ref: resourceIdLogRef(entries[index][0]),
+        qurl_ids: entries[index][1],
         error: result.reason?.message,
       });
     }
@@ -3097,8 +2998,8 @@ async function cleanupFreshAddRecipientResources(batchSends, apiKey, sendId, opt
     logger.error('Failed to clean up freshly minted Add Recipients qURL resources', {
       sendId,
       reason: cleanupReason,
-      failed_count: failed.length,
-      total: resourceIds.length,
+      failed_count: failedResources.size,
+      total: qurlIdsByResource.size,
       unidentified_count: unidentifiedCount,
       failures: failed,
     });
@@ -3106,7 +3007,7 @@ async function cleanupFreshAddRecipientResources(batchSends, apiKey, sendId, opt
     logger.info('Cleaned up freshly minted Add Recipients qURL resources', {
       sendId,
       reason: cleanupReason,
-      total: resourceIds.length,
+      total: qurlIdsByResource.size,
     });
   }
 }
@@ -3233,10 +3134,8 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
   try {
     if (hasFile) {
       activeKind = 'file';
-      // Re-download from the stored Discord CDN URL, then upload a fresh
-      // resource so the 10-token pool is full. Re-upload again every
-      // TOKENS_PER_RESOURCE recipients. The original resource is drained by
-      // the initial send, so we CANNOT reuse sendConfig.connector_resource_id.
+      // Retain the existing fresh-upload behavior for Add Recipients. Its
+      // renewed expiry must not depend on the original upload still existing.
       if (!sendConfig.attachment_url) {
         return {
           msg: 'Cannot add file recipients — original attachment is no longer available. Please create a new send.',
@@ -3261,17 +3160,15 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
 
       const expiresAt = expiryToISO(sendConfig.expires_in);
       let allLinks = [];
-      let fileBuffer = null;
       const filename = sendConfig.attachment_name || 'file';
       const contentType = sendConfig.attachment_content_type || 'application/octet-stream';
 
       try {
-        // Initial download+upload gives us the buffer for subsequent re-uploads.
+        // Upload once for this added-recipient operation.
         const first = await downloadAndUpload(sendConfig.attachment_url, filename, contentType, apiKey, inheritedDestruct);
-        fileBuffer = first.fileBuffer;
+        first.fileBuffer = null;
         allLinks = await mintLinksInBatches({
           initialResourceId: first.resource_id,
-          reuploadFn: () => reUploadBuffer(fileBuffer, filename, contentType, apiKey, inheritedDestruct),
           expiresAt,
           recipientCount: newRecipients.length,
           apiKey,
@@ -3350,7 +3247,6 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
       const expiresAt = expiryToISO(sendConfig.expires_in);
       const allLinks = await mintLinksInBatches({
         initialResourceId: firstUpload.resource_id,
-        reuploadFn: () => uploadJsonToConnector(locPayload, 'location.json', apiKey, inheritedDestruct),
         expiresAt,
         recipientCount: newRecipients.length,
         apiKey,
@@ -3692,7 +3588,12 @@ async function handleRevoke(interaction, apiKey) {
   }
   await interaction.deferReply({ ephemeral: true });
 
-  const recentSends = await db.getRecentSends(interaction.user.id, 5);
+  if (config.isMultiTenant && !interaction.guildId) {
+    return interaction.editReply({ content: 'Use this command in a server.' });
+  }
+  const recentSends = config.isMultiTenant
+    ? await db.getRecentSends(interaction.user.id, 5, interaction.guildId)
+    : await db.getRecentSends(interaction.user.id, 5);
 
   if (recentSends.length === 0) {
     return interaction.editReply({ content: 'No recent sends to revoke.' });
@@ -4204,31 +4105,40 @@ async function handleSetupModal(interaction, { flow_id }) {
   }
 
   await interaction.deferReply({ ephemeral: true });
+  let identity;
   try {
-    const resp = await fetch(`${config.QURL_ENDPOINT}/v1/qurls?limit=1`, {
-      headers: { 'Authorization': `Bearer ${submittedKey}`, 'Accept': 'application/json' },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (resp.status === 401 || resp.status === 403) {
-      logger.warn('validate-key rejected by qURL API', { ...logFields, status: resp.status });
+    identity = await getIdentity(submittedKey, interaction.guildId);
+    qurlKeyOwner({ data: identity });
+  } catch (err) {
+    const status = qurlApiErrorStatus(err);
+    logger.warn('Submitted guild key validation failed', { ...logFields, status, errorType: err?.name });
+    if (err?.code === 'QURL_KEY_OWNER_INVALID') {
+      return interaction.editReply({ content: 'Could not verify this API key. Use an ordinary qURL API key with read and write access, then run `/qurl setup` again.' });
+    }
+    if (status === 401 || status === 403) {
       return interaction.editReply({ content: '❌ **Invalid API key.** Double-check your key at **https://layerv.ai**.' });
     }
-    if (!resp.ok) {
-      logger.warn('validate-key non-2xx from qURL API', { ...logFields, status: resp.status });
-      return interaction.editReply({ content: `❌ **qURL API error** (${resp.status}). Try again later.` });
-    }
-  } catch (err) {
-    // Don't reflect err.message to Discord — network errors can
-    // contain internal hostnames/IPs (e.g. "connect ECONNREFUSED
-    // 10.0.0.5:8080") that should not leak to a guild admin's
-    // screen. Same redaction shape as the pre-conversion code.
-    logger.error('validate-key request failed', { ...logFields, error: err.message });
-    return interaction.editReply({
-      content: '❌ **Could not validate key.** Please try again in a moment.',
-    });
+    return interaction.editReply({ content: status
+      ? `❌ **qURL API error** (${status}). Try again later.`
+      : '❌ **Could not validate key.** Please try again in a moment.' });
   }
 
-  await db.setGuildApiKey(interaction.guildId, submittedKey, interaction.user.id, SETUP_VIA.PASTE);
+  try {
+    const binding = await prepareGuildOwnerBinding(interaction.guildId, identity.owner_id);
+    await db.setGuildApiKey(interaction.guildId, submittedKey, interaction.user.id, SETUP_VIA.PASTE, binding);
+  } catch (err) {
+    const status = qurlApiErrorStatus(err);
+    const changed = err?.code === 'GUILD_SETUP_CHANGED' || err?.name === 'ConditionalCheckFailedException';
+    const conflict = err?.code === 'GUILD_OWNER_CONFLICT' || status === 401 || status === 403;
+    const log = changed || conflict ? logger.warn : logger.error;
+    log('Guild key owner verification refused', { ...logFields, code: err?.code, status, errorType: err?.name });
+    if (changed) {
+      return interaction.editReply({ content: '❌ **Server setup changed.** Another setup changed this server. Run `/qurl setup` again with the existing qURL owner account.' });
+    }
+    return interaction.editReply({ content: conflict
+      ? '❌ **Server ownership could not be verified.** Use a key from the existing qURL owner account. If its saved key is no longer valid or ownership must change, contact the bot operator.'
+      : '❌ **Setup is temporarily unavailable.** The existing server connection is unchanged. Try again shortly.' });
+  }
   logger.info('Guild API key configured', logFields);
 
   fireAndForgetLinkGuildWebhookSubscription({
@@ -8588,9 +8498,8 @@ async function revokeAllLinks(sendId, senderDiscordId, apiKey, senderAlias = DIS
   // step skips them.
   const items = await db.getSendItems(sendId, senderDiscordId, { consistentRead: true });
 
-  // Revoke each resource's children in one call per unique resource_id and
-  // fan the result out to every recipient sharing it (mintLinksInBatches packs
-  // up to TOKENS_PER_RESOURCE recipients per resource).
+  // Revoke bounded child groups independently. A failed group must not stop
+  // later groups or hide confirmed outcomes for other recipients.
   // A row without a usable qurl_id cannot be revoked: a watermarked child lives
   // on the connector's tunnel, so deleting the shared parent would neither
   // reach it nor be safe for other sends. Only that row's recipient fails;
@@ -8607,7 +8516,7 @@ async function revokeAllLinks(sendId, senderDiscordId, apiKey, senderAlias = DIS
     list.push({ recipientId: item.recipient_discord_id, qurlId });
     byResource.set(item.resource_id, list);
   }
-  const resourceEntries = [...byResource.entries()];
+  const resourceEntries = revokeWorkUnits(byResource);
   const totalUsers = new Set(items.map(it => it.recipient_discord_id)).size;
 
   const successUserIds = [];
@@ -8616,7 +8525,7 @@ async function revokeAllLinks(sendId, senderDiscordId, apiKey, senderAlias = DIS
   const results = await batchSettled(resourceEntries, async ([resourceId, children]) => {
     await revokeMintedLinks(resourceId, children.map(child => child.qurlId), apiKey);
     return resourceId;
-  }, 5);
+  }, 2); // Leave connector request capacity for other authenticated owners.
 
   // User-centric: strict-success = recipient whose every link was
   // revoked (in success but not in failure). Mixed-outcome users
@@ -8659,7 +8568,8 @@ async function revokeAllLinks(sendId, senderDiscordId, apiKey, senderAlias = DIS
   // affected recipients in a separate field while keeping finalization
   // fail-closed.
   const auditTotal = byResource.size;
-  const auditSuccess = results.filter(r => r.status === 'fulfilled').length;
+  const failedResources = new Set(resourceEntries.filter((_, i) => results[i].status === 'rejected').map(([id]) => id));
+  const auditSuccess = auditTotal - failedResources.size;
   const unresolvableRecipients = invalidResourceRecipientIds.size;
   const fullyConfirmed = auditSuccess === auditTotal && unresolvableRecipients === 0;
 
@@ -9001,7 +8911,7 @@ const commands = [
       );
       builder.addSubcommand(sub =>
         sub.setName('status')
-          .setDescription('Check if qURL is configured (admin only)')
+          .setDescription('Verify the saved qURL key, prefix, and scopes (admin only)')
       );
       return builder;
     })(),
@@ -9446,11 +9356,11 @@ const commands = [
         } else if (config.isQurlSetupAvailable) {
           oauthSetupSection = '**Setting up (for Admins):**\n'
             + '  `/qurl setup` — connect qURL via OAuth (admin only). Click the link, sign in to layerv.ai, consent. No API key paste.\n'
-            + '  `/qurl status` — check if qURL is configured (admin only)\n\n';
+            + '  `/qurl status` — verify the saved key and show its prefix and scopes (admin only)\n\n';
         } else {
           oauthSetupSection = '**Setting up (for Admins):**\n'
             + '  `/qurl setup` — configure your API key (admin only)\n'
-            + '  `/qurl status` — check if qURL is configured (admin only)\n\n';
+            + '  `/qurl status` — verify the saved key and show its prefix and scopes (admin only)\n\n';
         }
         const discordInstallSection = config.isDiscordInstallConfigured
           ? '_Adding the bot to a new server?_ Use the "Add to Discord" link on **https://layerv.ai** — '
