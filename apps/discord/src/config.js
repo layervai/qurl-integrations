@@ -178,6 +178,10 @@ function isDiscordSnowflake(value) {
 // null so every downstream truthy check (`if (config.GUILD_ID)`) correctly
 // treats the bot as multi-tenant. Prevents a malformed SSM value from
 // silently registering commands to a nonexistent guild.
+// TODO(upstream-contract): infra qurl-bot-discord/terraform/variables.tf
+// accepts "" for multi-tenant mode. Keep its silent unset path here (no
+// warning) and coordinate policy changes. Runtime trims defensively;
+// Terraform rejects whitespace-only input.
 const rawGuildId = process.env.GUILD_ID;
 let normalizedGuildId = null;
 if (rawGuildId) {
@@ -278,6 +282,11 @@ const isQurlOAuthConfigured = Boolean(
   && process.env.AUTH0_CLIENT_SECRET
   && process.env.AUTH0_AUDIENCE,
 );
+// Optional endpoint-owned contract, matching Slack's startup drift guard.
+const expectedAuth0Audience = (process.env.AUTH0_EXPECTED_AUDIENCE || '').trim();
+if (isQurlOAuthConfigured && expectedAuth0Audience && process.env.AUTH0_AUDIENCE !== expectedAuth0Audience) {
+  throw new Error('AUTH0_AUDIENCE must exactly match AUTH0_EXPECTED_AUDIENCE for this qURL endpoint');
+}
 // A rejected pin blocks setup only while OAuth is configured, where it could
 // otherwise send an unpinned authorize redirect. Without AUTH0_* no redirect
 // is ever built, so the legacy paste path stays available.
@@ -321,10 +330,15 @@ const discordClientId = process.env.DISCORD_CLIENT_ID;
 const discordClientSecret = process.env.DISCORD_CLIENT_SECRET;
 const normalizedDiscordClientId = discordClientId?.trim();
 const normalizedDiscordClientSecret = discordClientSecret?.trim();
+// shortcut: old callbacks cannot read hashes, remove after fleet-wide hashed minting for 30 minutes.
+const installHashedState = (process.env.DISCORD_INSTALL_HASHED_STATE || 'false').trim();
+
 let discordInstallNotConfiguredReason = null;
-// Core config first so a deploy missing AUTH0_* is told that before an
-// optional-pin rejection it would only discover after the next redeploy.
-if (!isQurlOAuthConfigured) {
+// Validate the rollout setting, then core config before optional pins.
+if (!['true', 'false'].includes(installHashedState)) {
+  console.warn('[config] DISCORD_INSTALL_HASHED_STATE must be true or false; customer install disabled, other bot operations remain available.');
+  discordInstallNotConfiguredReason = 'DISCORD_INSTALL_HASHED_STATE must be true or false';
+} else if (!isQurlOAuthConfigured) {
   discordInstallNotConfiguredReason = 'AUTH0_* unset';
 } else if (isAuth0EmailConnectionRejected) {
   discordInstallNotConfiguredReason = 'AUTH0_EMAIL_CONNECTION rejected';
@@ -428,6 +442,7 @@ module.exports = {
   DISCORD_CLIENT_SECRET: isInfraSeedSentinel(normalizedDiscordClientSecret)
     ? null
     : normalizedDiscordClientSecret,
+  DISCORD_INSTALL_HASHED_STATE: installHashedState === 'true',
   GUILD_ID: normalizedGuildId,
   PREVIOUS_COMMAND_SCOPE: previousCommandScope,
   isMultiTenant,
@@ -444,7 +459,7 @@ module.exports = {
   // in src/utils/oauth-state.js (createStateSigner);
   // boot-requirements.js's invalidStateSecretValues enforces the floor
   // (when set) and presence (when qURL OAuth is configured) at
-  // production boot.
+  // every non-test boot.
   OAUTH_STATE_SECRET: process.env.OAUTH_STATE_SECRET,
 
   // qURL webhook receiver HMAC. Written to SSM by the webhook-registrar
@@ -458,6 +473,8 @@ module.exports = {
   // subscription. Without this flag, a missing shared secret makes guild
   // webhook linking fail closed instead of silently taking the rotation path.
   QURL_WEBHOOK_PURE_BYOK: process.env.QURL_WEBHOOK_PURE_BYOK === 'true',
+  // Bound setup response latency without canceling background subscription work.
+  QURL_WEBHOOK_SETUP_WAIT_MS: intEnv('QURL_WEBHOOK_SETUP_WAIT_MS', 3000, { strictInteger: true, min: 1, max: 5000 }),
 
   // qURL OAuth (Auth0) — for /qurl-admin setup admin consent flow.
   // When unset, /qurl-admin setup falls back to the legacy modal-paste path so the
@@ -515,11 +532,13 @@ module.exports = {
     minPositive: true, strictInteger: true, max: 1000,
   }),
 
+  MINT_FAILURE_CANARY_ENABLED: process.env.MINT_FAILURE_CANARY_ENABLED === 'true',
+
   // qURL. In production we fall back to the real endpoints; in dev we fall
   // back to localhost so a missing .env file doesn't silently hit prod APIs.
   //
   // QURL_ENDPOINT can't be missing — the
-  // ternary below always yields a value. QURL_API_KEY is only the
+  // ternary below always yields a value. QURL_API_KEY supplies detect and the
   // global fallback for /qurl send + /qurl map; every deployment shape
   // configures a per-guild key through /qurl-admin setup, so it is
   // absent from prodRequired(). The separate production webhook gate requires
@@ -535,10 +554,10 @@ module.exports = {
   // for the bot's current IP — immediately before each /api/detect POST. No
   // pre-seeded access token: the bot mints per call with its own QURL_API_KEY.
   // A plain NON-secret env (e.g. `detect-sandbox` / `detect-prod`), read
-  // verbatim; no default. When unset, /qurl detect surfaces a clear
+  // trimmed; no default. When unset, /qurl detect surfaces a clear
   // configured-error (resolveDetectTarget throws) rather than silently failing.
   // Set at detect activation, the same gated step that flips DETECT_COMMAND_ENABLED.
-  DETECT_TUNNEL_SLUG: process.env.DETECT_TUNNEL_SLUG,
+  DETECT_TUNNEL_SLUG: process.env.DETECT_TUNNEL_SLUG?.trim(),
 
   // Env-extendable additions to connector.js's non-prod detect-tunnel
   // allowlist — see the parsing + fail-fast validation above. Empty
@@ -596,7 +615,7 @@ module.exports = {
   // to the desired bound in their env; the voice-everyone path will then
   // partial-resolve up to that bound rather than refusing.
   // Operational implications a max-size send carries:
-  //   - up to ceil(20000/TOKENS_PER_RESOURCE) = 2000 re-uploads to
+  //   - up to ceil(20000/MINT_BATCH_SIZE) = 2000 mint requests to
   //     qurl-service per send (`mintLinksInBatches`).
   //   - Large DM fan-outs can outlast the ephemeral status edit window.
   //     The sender's view monitor stays capped at 14 minutes (#465),
@@ -642,6 +661,8 @@ module.exports = {
   // emergency redeploy. See `apps/discord/docs/zero-downtime-design.md`
   // → "Rollback cliff: ENABLE_EVENT_SHIPPER".
   ENABLE_EVENT_SHIPPER: process.env.ENABLE_EVENT_SHIPPER === 'true',
+  // Enable only after the short-lived probe table and alarm exist (#1383).
+  ENABLE_DISPATCH_PROBE: process.env.ENABLE_DISPATCH_PROBE === 'true',
 
   // Gateway RESUME (zero-downtime design, Pillar 2). When true and
   // PROCESS_ROLE=gateway, the gateway tier replaces the discord.js

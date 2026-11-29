@@ -76,13 +76,15 @@ legacy static invite links do not complete installation after it is enabled.
 
 The Add to Discord flow prompts the installing admin to sign in to qURL and
 connects the server automatically. For a bot that is already installed, a
-server admin can run `/qurl-admin setup` to complete or replace that connection. The
+server admin can run `/qurl-admin setup` to complete or replace a connection for the same qURL owner. A different owner is refused. The
 key is stored **encrypted at rest** and scoped to the server. Run `/qurl-admin status`
 to confirm the connection.
 
 Every Add to Discord and `/qurl-admin setup` asks for a fresh qURL sign-in, even if
 the browser is already signed in, so a guild is never silently bound to
-whichever qURL account that browser session belongs to.
+whichever qURL account that browser session belongs to. See
+[setup ownership and recovery](docs/setup-ownership.md) for legacy keys and
+operator-assisted recovery.
 
 ### 3. Share
 
@@ -98,12 +100,17 @@ invalidate the links from any previous send.
 
 ## Child revocation rollout
 
-This release upgrades `@layervai/qurl` from 0.6.x to 2.x. Detect uses CRIDs
+This release uses `@layervai/qurl` 4.3.1. Native detect completes the NHP
+cookie proof instead of treating its first challenge as platform busy. It uses CRIDs
 and binds the signed link to the expected CRID. The image omits the optional
 native state store; the bot does not use producer state.
 
-Deploy and validate the connector revoke endpoint before deploying this
-consumer. Until that endpoint is enabled, ordinary children use the SDK
+For feature activation, deploy and validate the connector revoke endpoint
+before enabling consumer revocation. A preparation deployment may replace the
+legacy caller while the connector endpoint remains off. Keep existing grants
+and callbacks, drain every old replica, and reconcile historical sends before
+changing owners or enabling the endpoint. This preparation does not qualify
+production revocation. Until that endpoint is enabled, ordinary children use the SDK
 fallback. Watermarked children cannot be confirmed through that fallback;
 the send stays available for retry. Legacy send rows with no usable `qurl_id`
 also remain unconfirmed after endpoint activation; deleting their shared parent
@@ -126,12 +133,39 @@ enforce ownership and prevent new recipients across processes.
 While the connector route is off, each resource re-probes it on every retry.
 The SDK then tries up to ten child GETs to find a parent. Watermarked children
 all return 404 through this fallback, so a retry can repeat all ten GETs per
-resource, across five resources at once. An ordinary batch can also need up to
-ten sequential child DELETEs after its parent is found. Each SDK operation
-may retry once on a transient failure. Do not stop parent lookup after a few 404s: a later ordinary child can still identify the parent.
-The 13-minute message bounds the interaction wait, not total background work.
+resource, across two child batches at once. An ordinary batch can also need up to
+ten sequential child DELETEs after its parent is found. Each SDK operation uses one attempt; transient failures require an explicit retry. Do not stop parent lookup after a few 404s: a later ordinary child can still identify the parent.
+The 13-minute message bounds the interaction wait; the 12-minute work deadline
+stops further destructive work.
 Enable the connector route through its normal validation and rollout gates;
 measure large-send throughput separately (#1489).
+
+Guild setup verifies the key owner through `/v1/me` and saves `qurl_owner_id`
+with the encrypted key in the same update. The subscription registry also
+publishes the verified fallback owner in `__default_owner__`; it refuses to
+change that owner automatically. Default discovery is strict: malformed upstream
+rows or a marker conflict keep default delivery closed while BYOK stays
+available. Persistent discovery or marker failures emit
+`qurl_webhook_default_discovery_fail` once per outage at the third failed scan. Deploy this binding producer and reconcile
+existing configured guilds before enabling connector guild-owner enforcement.
+During a default-owner cutover, drain old replicas before updating the marker.
+Historical attribution without a verified owner stays retained but must not
+identify recipients. The coordinated rollout is tracked in infrastructure
+issue #1555 and the #1664 rollout ledger.
+
+When the connector keeps the previous owner's shared-tunnel children, preserve
+its existing Discord webhook before changing the bot default key. After the
+updated callers deploy and old callers drain, store one operator-managed
+`__connector_webhook__` row in `guild_configs`: `webhook_owner_id`, `webhook_id`,
+and `webhook_secret` encrypted with the existing application key. Do not store
+`qurl_api_key` or `qurl_owner_id` in this row. Verify the exact owner, webhook ID,
+canonical callback URL, and current secret first. This metadata keeps the
+receiver's connector-owner entry while the new default owner is discovered.
+Guild setup for an alias of the connector owner reuses this subscription with
+read-only discovery; it cannot rotate its secret. Missing or conflicting
+bindings fail closed. Drain old-owner send writers and reconcile active sends
+before the default-key cutover; preserve the connector key and shared parent.
+
 
 Before deployment, configure alarms for `Connector mint_link returned a link
 without a valid qurl_id`, `Connector mint_link over-minted`, `Connector mint_link
@@ -142,8 +176,26 @@ that use `Failed to revoke QURL`, `missing resource identity`, or the partial-mi
 token identity`, and `resource_ref`. The load-test warning now says
 `carried no usable resource identifier`.
 
+Saved queries for `Failed to prepare QURL links` must use
+`Failed to prepare qURL links` after this source is deployed. API names,
+environment variables, headers, and storage method names keep their exact spelling.
+
+Upload, mint, create, and revoke logs use `resource_ref` instead of raw
+`resource_id`; create logs also use `crid_ref` instead of raw `crid`.
+To find a known resource in logs, compute its reference from the repository root:
+
+```sh
+node -e 'console.log(require("./apps/discord/src/utils/resource-id").resourceIdLogRef(process.argv[1]))' RESOURCE_ID
+```
+
+The reference is `sha256:` plus the first 12 lowercase hex digits of the
+SHA-256 hash of the exact UTF-8 identifier. It is a log lookup hint; confirm
+the resource in the owner-scoped store before taking action. Update saved
+queries that used the old raw ID fields.
+
 Each mint request allows 65 seconds for the connector’s 55-second deadline
-and response transport. Only the connector’s `request_admission_rejected` 429
+and response transport. Only the connector’s `request_admission_rejected` or
+`tenant_admission_rejected` 429
 with `success: false` and an empty `links` array is retried, up to five times,
 with bounded backoff and a 100-second total mint budget. Other errors and
 partial results are never retried. A failing mint and its cleanup can take
@@ -177,6 +229,37 @@ registrations; the dispatch-time command filter remains in place.
 
 ## Configuration
 
+[deploy-manifest.json](deploy-manifest.json) is the deployment contract for
+runtime environment names, the container port and the health path. The image
+bundles it at `/app/deploy-manifest.json`. The managed preflight reads that
+file from the selected immutable image and checks the saved Terraform plan
+before runtime apply. Both Sandbox and production run production-mode images.
+
+The manifest lists unconditional and production requirements, optional app and
+SDK settings, forbidden production hooks, and dependencies of enabled features.
+Tests check declarations against actual runtime environment reads and the
+installed SDK. New settings must update this file with the code that reads them.
+Use direct `process.env.NAME` or literal-key reads and `intEnv`; a new access
+style also needs a scanner update. Undeclared Node or SDK settings such as
+`NODE_OPTIONS` and `AWS_MAX_ATTEMPTS` also fail the managed preflight; declare
+and test them deliberately before adding task bindings.
+Boot validators still check actual secret values, OAuth setup, default-webhook/
+BYOK rules and role/resume/shipper combinations. A matching name or secret
+reference does not prove valid credentials.
+The preflight requires an explicit `NODE_ENV=production` task binding even though
+the image also defaults to it. Enabled features must have their listed dependencies
+before deployment; this is stricter than a feature failing only when called.
+Dependency flags enable only on the literal string `true`, matching config.
+`DDB_TABLE_PREFIX` is required because DynamoDB is the only supported store.
+
+Enabled detect also fails boot if the bot API key is missing, blank or the seed
+sentinel, or if the target tunnel slug is missing/blank. The native detect flow
+uses that key and slug; it does not require the retired static access token.
+
+While the gateway is disconnected, a pending inbound handoff connect uses the
+watchdog's existing 20-second recovery budget. On expiry, it releases the owned lock, bounds peer-row cleanup
+and takes the fatal shutdown path. It never starts a second overlapping connect.
+
 The bot is a Node.js service (**Node ≥ 22**) backed by DynamoDB. Copy
 `.env.example` to `.env` and fill it in — every variable is documented inline.
 The variables below are the ones most deployments need; see `.env.example` for
@@ -191,15 +274,17 @@ setup) means required to use that feature.
 | `DISCORD_TOKEN` | Yes | Discord bot token |
 | `DISCORD_CLIENT_ID` | Customer install | Numeric Discord application ID for the one-click Add to Discord flow; `PLACEHOLDER` or a malformed value disables that flow |
 | `DISCORD_CLIENT_SECRET` | Customer install | Discord OAuth2 client secret for the one-click Add to Discord flow |
+| `DISCORD_INSTALL_HASHED_STATE` | Rollout | `false` by default. Enable after every callback replica supports hashed state. Invalid values disable customer install. See the install-state rollout below. |
 | `QURL_API_KEY` | `/qurl detect`; Production when `QURL_WEBHOOK_SECRET` is set | Requires `qurl:read` and `qurl:write` for detect; also the fallback for send operations without a server key from `/qurl-admin setup`. |
 | `QURL_ENDPOINT` | No | qURL API base URL (defaults to production; localhost in dev) |
 | `QURL_WEBHOOK_SECRET` | Default webhook | Shared HMAC secret written by the registrar Lambda; required in every process that links guild webhooks when a default subscription exists. |
 | `QURL_WEBHOOK_PURE_BYOK` | No | Set to `true` only when the deployment intentionally has no default webhook subscription. |
+| `QURL_WEBHOOK_SETUP_WAIT_MS` | No | Primary subscription-confirmation wait in milliseconds, 1–5000 (default 3000). A timeout shows a view-counting notice and leaves accepted work running. |
 | `CONNECTOR_URL` | No | qURL connector URL for file upload + serving |
 | `BASE_URL` | OAuth setup | Public `https://` origin of the bot; required to complete OAuth setup (defaults to `http://localhost:3000`). Local customer-install testing must use `localhost` or HTTPS because its `__Host-` session cookie is always `Secure`. |
 | `AUTH0_EMAIL_CONNECTION` | No | Auth0 connection pinned on setup/install authorize redirects (e.g. `email`). Unset or `PLACEHOLDER` sends no pin; a malformed value blocks every `/qurl-admin setup` entry path until corrected. |
 | `RATE_LIMIT_INSTALL_MAX_REQUESTS` | No | Per-IP ceiling for the public `/oauth/discord/install` page per rate-limit window (default 120). Completed installs are still bounded by `RATE_LIMIT_MAX_REQUESTS` (two callback slots per install). Both limits are per bot task, not global. |
-| `KEY_ENCRYPTION_KEY` | Production | 32 random bytes, base64 — encrypts stored keys at rest |
+| `KEY_ENCRYPTION_KEY` | Setup, sends, webhooks and flows | 32 random bytes, base64 — encrypts stored keys at rest |
 | `METRICS_TOKEN` | Production | Bearer token guarding the `/metrics` endpoint |
 | `MAP_COMMAND_ENABLED` | No | Set to `true` to enable `/qurl map` (default off) |
 | `DETECT_COMMAND_ENABLED` | No | Set to `true` to enable `/qurl detect` (default off) |
@@ -291,8 +376,10 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 ```
 
 In production the process refuses to boot without `KEY_ENCRYPTION_KEY` and
-`METRICS_TOKEN`. In local development, leaving `KEY_ENCRYPTION_KEY` unset stores
-keys in plaintext with a loud warning.
+`METRICS_TOKEN`. Set `KEY_ENCRYPTION_KEY` for local setup, sends, webhooks and flows too. Without
+it, a non-OAuth development process may boot, but strict writes fail; live
+credentials are never stored as plaintext.
+Without it, the bot refuses to store a guild API key.
 
 The bot's Discord application must have the **Server Members Intent** privileged
 gateway intent enabled (Developer Portal → Bot → Privileged Gateway Intents).
@@ -315,8 +402,7 @@ permission. `/qurl` keeps send, revoke, help and enabled optional user actions.
 Old cached `/qurl setup` and `/qurl status` submissions still reach the same
 runtime permission checks; they are absent from the new public command list.
 
-`npm test` mocks the AWS SDK and needs no external services. Running the bot
-locally (`npm run dev`) needs a DynamoDB endpoint — `docker-compose.yml` spins
+Running the bot locally (`npm run dev`) needs a DynamoDB endpoint — `docker-compose.yml` spins
 up a local DynamoDB and `scripts/provision-ddb-local.js` creates the tables.
 See `.env.example` for the local-development environment setup.
 
@@ -326,6 +412,21 @@ table names, keys and types, GSIs and projections, and TTL. Schema changes need
 a paired infrastructure check. Existing local tables are not migrated; recreate
 only your disposable local tables when needed. The provisioner fails with a
 repair instruction if an existing table lacks a required GSI. It never drops data.
+
+The default `npm test` run mocks the AWS SDK and needs no external services.
+The real SDK flow contract is opt-in. With DynamoDB Local running:
+
+```bash
+NODE_OPTIONS=--experimental-vm-modules DDB_TEST_ENDPOINT=http://127.0.0.1:8000 \
+  npm test -- --runInBand --coverage=false flow-state-ddb-local.test.js
+```
+
+The contract test needs Node VM modules as well as the loopback endpoint.
+A normal test run with only the development endpoint exported skips it.
+
+
+This uses synthetic credentials and a unique temporary table, then deletes it.
+The contract test rejects non-loopback endpoints. The VM flag lets Jest load the real SDK modules.
 
 ## Architecture
 
@@ -368,13 +469,12 @@ fraction, not elapsed time at capacity: capped polls back off. Chart deltas of
 synchronous throws and untracked work are not included. These source fields do
 not establish a deployed dashboard or observed capacity.
 
-Gateway session persistence admits at most 100 in-flight background writes.
-The live in-memory session keeps advancing during backpressure. Look for
-`gateway-session-store: write backpressure`, limited to one warning per minute
-with count-only fields. Skipped checkpoints can require a fresh IDENTIFY after
-restart. A skipped null-clear can leave a rejected session row for Discord to
-validate on the next boot; final flush drains writes but does not retry a
-null-mirror delete. A non-null mirror is persisted after the drain.
+Gateway session persistence runs one background write at a time, with one
+replaceable latest-state slot. Old puts and clears cannot finish after newer
+writes from this process. Count-only backpressure warnings are limited to one
+per minute. Final flush drains accepted work and retries the last local state.
+A standby that only hydrated a peer's checkpoint cannot write or delete it.
+An abrupt process or backend failure can still require a fresh IDENTIFY.
 
 ## Troubleshooting
 
@@ -389,14 +489,60 @@ up to an hour to propagate (single-server installs appear right away). If they
 still don't show, confirm the bot was invited with the **Use Application
 Commands** permission.
 
+**Add Recipients failed after a storage timeout** — a final guarded transaction
+can commit while its response is lost. The bot sends no DMs and tries to revoke
+the qURLs just minted for the new recipients. Successful cleanup can leave
+`qurl_sends` rows pointing at revoked children; treat these as failed-delivery
+residue during status/revoke triage. If cleanup fails or exceeds its wait
+budget, revocation is unconfirmed. Check the grants before manual row cleanup.
+
 ## License
 
 [MIT](../../LICENSE) — Copyright (c) 2025-present LayerV, Inc.
 
 Setup and install cookies use `__Host-` names with `Secure`, `HttpOnly`,
 `SameSite=Lax`, and `Path=/`. Use HTTPS (or browser-supported localhost) for
-local setup tests. Deploying this change invalidates older setup cookies;
-admins with an in-flight setup must start again.
+local setup tests. Cookies from deployments that used older cookie names do
+not qualify; those admins must start again. The hashed-state rollout below
+preserves the current cookie format and active install callbacks.
+
+### Install-state rollout
+
+The callback accepts a SHA-256 hash of the browser's private session cookie as
+OAuth state, with cookie syntax, expiry, and constant-time comparison enforced.
+This follows [RFC 6749 section 10.12](https://www.rfc-editor.org/rfc/rfc6749#section-10.12).
+
+1. Deploy hash-capable callbacks to every replica with
+   `DISCORD_INSTALL_HASHED_STATE=false`. Older callback replicas can finish their
+   work while newly issued install URLs still use the legacy format.
+2. Confirm every callback replica runs the new code. Set
+   `DISCORD_INSTALL_HASHED_STATE=true` through normal deployment. New install URLs
+   carry only the hash. Existing legacy callbacks remain valid until their
+   original 30-minute expiry, so active installs can still finish.
+3. Test the browser flow across replicas and reject a copied URL without its
+   original cookie. Never log the cookie. During rollback, retain hash-capable
+   callbacks until 30 minutes after the last hashed install was minted. Setting
+   the switch back to false is safe on the current code. Older binaries cannot
+   verify hashed states, so do not deploy them until that window drains.
+
+The source change alone does not complete this rollout. Keep the related item
+in #1456 open until fleet adoption and the real browser install pass.
+
+### Sandbox mint-failure audit canary
+
+`MINT_FAILURE_CANARY_ENABLED=true` enables a synthetic audit sample at process
+startup and once an hour, only when `QURL_ENDPOINT` has the sandbox host
+`api.layerv.xyz`. The flag defaults off. The canary uses the same failure audit
+function as `/qurl send`, with `synthetic=true` and
+`send_id=TEST-mint-failure-canary`. It sends no Discord message and creates no
+qURL, resource, token or other authority. Shutdown stops its timer.
+
+Deploy the capable bot image and the infra filters that exclude synthetic
+samples from customer metrics before enabling the Sandbox flag. Companion
+infra PR #1813 adds separate per-role CloudWatch metrics and labeled
+missing-sample alarms. Keep the flag off until those filters are live. The alarms
+check three consecutive hourly windows. This checks the audit path, not whether
+a customer can send a file. Production must keep the flag off.
 
 ### Recover an id-less legacy send
 
@@ -442,3 +588,267 @@ the finalization committed. Re-run the dry run against the same target. Do not
 remove the barrier blindly; use normal revoke/repair when the rows changed.
 A `local_record_already_closed` result describes local bookkeeping, not
 upstream proof.
+
+### Send-confirm audit counts
+
+`send_confirm_opened` records a successfully delivered `/qurl file` or `/qurl map`
+card. It carries resource type, recipient count, picker state, expiry, and flags
+for self-destruct and a personal message. It does not carry message text or
+recipient lists. `send_confirm_picked` counts committed valid picker changes.
+`send_confirm_cancelled` counts only a successful version-fenced cancellation;
+its dwell uses the original `created_at`, because picker activity renews expiry.
+Unknown creation time omits dwell. Failed claims and failed delivery do not count
+as opened cards; failed or losing cancels do not count as cancellations.
+
+For the observed card-to-delivery funnel, use this Logs Insights query on the
+relevant bot log groups:
+
+```text
+fields audit.event, audit.send_nonce
+| filter ispresent(audit.send_nonce)
+| filter audit.event in ["send_confirm_opened", "dispatch_sent"]
+| stats count_distinct(audit.send_nonce) as cards by audit.event
+```
+
+Compare the two distinct-card counts, not raw dispatch rows: one card can send
+to many recipients. The bounded random `send_nonce` links the initial pipeline
+to its opened card. Add Recipients and legacy callers without that reference
+are excluded. High-cardinality distinct counts can be approximate. A time-window
+boundary can include only one side of a card's journey. Missing successful
+delivery also includes failures and in-progress cards, so this is an observed
+completion funnel, not proof of abandonment. Confirm the query against approved
+Sandbox traffic after rollout before using it in a production dashboard.
+
+TTL deletion does not emit `send_confirm_expired`: DynamoDB reaping is delayed
+and no stream hook is added here. Exact expiry-event counts are unavailable.
+Do not infer an exact expiry count from open-minus-delivered cards.
+
+### Setup and shutdown budgets
+
+Setup confirmation ends when the primary subscription is persisted and usable;
+slow best-effort sibling propagation does not delay a successful setup reply.
+Accepted work remains tracked through propagation and rollback DELETEs.
+Normal shutdown drains it for up to 10 seconds before session sealing and storage
+close. Its total hard ceiling is 25 seconds, preserving the prior 10-second
+teardown allowance plus five seconds for final cleanup. Configure a container stop grace of at least 30 seconds.
+Managed Fargate tasks use that window. Active gateway push handoff keeps its
+existing 12-second ceiling. Fatal shutdown keeps its existing 10-second graceful
+budget inside its 15-second backstop. Both paths stop new link admissions but
+skip the accepted-link drain to preserve session shutdown deadlines. Accepted
+work can be interrupted on those paths; this change does not establish complete
+shutdown safety for every gateway topology.
+
+## Sandbox application metadata
+
+Use the LayerV-owned sandbox Discord application, not the previous personal
+developer-portal app:
+
+- Application ID: `1511450217789128885`
+- Public Key: `f951fb4d407da2ac37ebb862f074e311d530b6e95940984695a320a1ac9f00ea`
+
+1. https://discord.com/developers/applications → `qURL (sandbox)`
+2. General Information → set the application name to **qURL (sandbox)**, upload
+   `assets/discord-app-icon.png`, add the description from
+   `discord-metadata.json`, and set the privacy/terms URLs listed there.
+3. Bot → set the bot username to `qURL` (`bot.username` in
+   `discord-metadata.json`); the application/profile branding remains
+   **qURL**. Upload `assets/discord-avatar.png`, and enable **Server Members
+   Intent** under Privileged Gateway Intents.
+4. Installation → default install settings should request `bot` and
+   `applications.commands` with permissions `2147503104` (View Channels, Send
+   Messages, Embed Links, Use Slash Commands).
+5. Copy the bot token.
+
+This script targets the sandbox app only. A production apply needs a separate
+reviewed metadata change.
+
+The repeatable metadata source of truth is `discord-metadata.json`. With a
+target bot token in `DISCORD_TOKEN`, operators can apply the bot/app fields
+that Discord exposes through API (`description`, `icon`, `cover_image`, tags,
+install params, bot username, avatar, and banner). The script refuses to run if
+the token belongs to any Discord application other than LayerV sandbox app
+`1511450217789128885`.
+
+The bot-user API receives `bot.username` exactly. An exact name match is complete
+regardless of the discriminator; case differences are applied as name changes.
+Discord keeps bots on their existing username system; this script does not wait
+for human-account username migration. See the [Discord developer guidance](https://support-dev.discord.com/hc/en-us/articles/13667755828631-Updating-Apps-to-Support-Unique-Usernames).
+
+```bash
+npm run apply-discord-metadata
+```
+
+Preview the API payload without making changes:
+
+```bash
+npm run apply-discord-metadata -- --dry-run
+```
+
+Unless `--skip-images` is set, dry-run verifies that every asset referenced by `discord-metadata.json`
+exists, can be read, stays under the local byte cap for its Discord surface,
+and matches the local dimension rules.
+
+For a repeat apply with unchanged images, use
+`npm run apply-discord-metadata -- --skip-images` (also works with `--dry-run`).
+This preserves all four stored images and does not read or upload local image
+files. Omit the flag for the first branding apply or after changing an asset.
+Discord CDN hashes are not source-file hashes, so the script does not guess
+whether local images match. Application text/install metadata is still applied
+on every run to restore the configured state; its log says "Applied" rather
+than claiming those fields changed.
+
+Run the live apply as an operator step after seeding the LayerV-owned token; do
+not wire it as an unconditional CI job until image/app PATCH idempotency lands
+in https://github.com/layervai/qurl-integrations/issues/588. Username and
+image updates are separate Discord `/users/@me` PATCHes, so respect
+`retry_after` and rerun instead of looping if either edit is rate-limited.
+
+After the live metadata apply, restart the bot with the same token/app pair
+so automatic command registration updates Discord's slash-command picker.
+Keep `DISCORD_CLIENT_ID` aligned with the metadata application
+ID; the script verifies the token's app, while command registration and invite
+links read the client ID from environment/SSM/infra wiring.
+
+Exit codes:
+- `0` — API fields applied, including the configured bot username `qURL`;
+  application/profile branding remains **qURL**.
+- `1` — invalid arguments, local configuration/assets, or a partial API apply.
+  Argument and local-validation failures occur before writes. After writes
+  start, warnings identify skipped fields; other fields can already be applied.
+  The script prints `retry_after` for rate-limited edits and does not retry them
+  automatically. Wait for that delay before rerunning.
+- `2` — API writes completed, but the application name still differs from
+  `discord-metadata.json`; update the name in Developer Portal.
+- `3` — fatal application metadata PATCH failure. The application fields did
+  not finish applying; earlier bot fields may already be applied. Inspect the
+  Discord response, wait for `retry_after` if
+  present, and rerun after fixing the API error.
+- `4` — pre-flight verification failed before writes. This includes identity
+  mismatches, network errors, timeouts and temporary API refusals. Check the
+  error first: fix a token/app mismatch, or wait for `retry_after` when the
+  failure is temporary. No fields were written by that run.
+
+Application name and legal URLs are Developer Portal-only. Discord's
+Edit Current Application API does not list legal URLs as writable fields, so
+verify the privacy and terms links directly in Developer Portal after editing
+them.
+
+The live apply uses Discord v10's documented current-user fields
+(`username`, `avatar`, `banner`) and current-application fields (`description`,
+`icon`, `cover_image`, `tags`, `install_params`); an application PATCH failure
+is fatal, while bot image failures are reported as partial applies.
+
+### Mint batches and account limits
+
+File and location sends upload once per preparation, then mint against the returned resource in requests of at most ten links. Ten is a request size, not a share limit. The current service reports `max_tokens_per_qurl: -1` as a deprecated compatibility field: there is no per-resource qURL cap. Re-uploading identical content can return the same resource and does not reset account usage. Other account limits, access rules and resource status still apply. Structured `quota_exceeded` failures direct users to their account usage; they do not promise that another upload will fix the limit.
+
+Add Recipients still resolves the retained file or location through the connector once before minting. It does not re-upload between batches. If a later mint or persistence step fails, known child links are still revoked before delivery. The standalone load test follows the same single-upload pattern and retains old re-upload counters only to read historical report inputs.
+
+### Guild scope in the revoke menu
+
+In multi-tenant mode, `/qurl revoke` lists only sends recorded for the invoking guild. Legacy rows without `guild_id` stay hidden; the bot does not infer their guild from the sender. Both send-recording methods write the provided guild on each recipient row. Before live adoption, verify that retained rows have the scope needed for the menu or complete their approved retirement path. The sender-index search remains bounded to ten pages of 100 rows; heavy history in other guilds can exhaust that window. This change does not claim complete cross-guild history coverage or backfill legacy records.
+
+### Recipient-cap policy
+
+Keep one `QURL_SEND_MAX_RECIPIENTS` setting for explicit users, role expansion, voice/stage expansion, `@everyone`, and recipient pickers. Its source default remains 20,000, including the previously selected voice/stage size. A workspace that uses that default also gets the same ceiling for non-voice selections; `@everyone` still requires its existing permission. Operators who need a smaller blast radius must lower the shared setting, which also lowers the voice ceiling. No separate voice-only setting is introduced.
+
+The ceiling is a selection bound, not a delivery-rate or large-send capacity guarantee. Other permissions and operation limits still apply. The large-send warning is visibility, not permission or proof that a send can finish within its interaction window. Keep the existing main-adoption, quota, load and rollout gates; this policy decision does not authorize a live blast or remove those gates.
+
+### Member-cache prewarm
+
+HTTP-only workers reuse a completed member walk for 60 seconds. The cache object
+and its size must still match. Failed, capped or stalled walks do not establish
+freshness. An exact gateway member count keeps its existing completeness check.
+New joiners can be missed during this short window; the existing HTTP-only
+cache can also retain departed members. Each send still uses its normal
+recipient and grant checks. The worker does not retain a separate guild-ID map
+for completion timestamps.
+
+With `LOG_LEVEL=debug`, use this CloudWatch Logs Insights query on the Discord
+worker log group to compare completed walks with both hot-cache paths. It returns
+aggregate counts and cache sizes, without guild or user IDs:
+
+```text
+fields @timestamp, @message
+| filter @message like /members pre-warm (short-circuited|complete|failed|hit safety cap)/
+| parse @message /members pre-warm (?<event>short-circuited \([^)]*\)|complete|failed|hit safety cap)/
+| parse @message /"cache_size":(?<cache_size>[0-9]+)/
+| stats count(*) as events, max(cache_size) as largest_cache by event, bin(5m)
+```
+
+The event groups distinguish recent walks, exact-count hot caches and failures.
+No matching rows with debug logging off means unavailable telemetry.
+The retired `/unlinked` command no longer uses an approximate-count threshold.
+Long slash-command walks offer progress every ten full pages, with at most one
+outstanding edit per interaction. A slow edit cannot stall the walk or other
+senders; each sender waits for its own outstanding edit before its final reply.
+A failed progress edit does not abort a successfully completed walk or prevent
+that completed walk from being marked fresh.
+
+
+### Corrupt confirm-option warnings
+
+Invalid saved expiry and timer options keep their existing safe menu defaults.
+Each warning kind is claimed once on the existing flow row, regardless of value. The claim checks the
+current nonce, encrypted payload and expiry; it does not change version, payload
+or TTL. Normal flow transitions preserve the markers. New flow creation clears
+them with the rest of the old row.
+
+A 64-entry LRU avoids repeated reads. The conditional row claim preserves dedup
+across eviction and worker restart. Diagnostic work runs outside the UI path,
+with at most four active claims and a three-second SDK request budget. It has no
+queued backlog. Failed claims can retry on later renders. Legacy rows without a
+nonce consult their durable marker instead of caching completion across lifecycles.
+A process crash after a successful claim can omit its warning; this is an
+at-most-once diagnostic, not a guaranteed log-delivery system.
+
+`DDB_TEST_ENDPOINT=http://127.0.0.1:<port> node scripts/smoke-flow-warning.js`
+runs the native conditional-write proof. It only accepts a loopback endpoint,
+uses fake credentials and deletes its own unique fixture table. Discord Docker
+CI runs the same proof against its existing local DynamoDB service.
+
+### Sender counter reconciliation
+
+The sender monitor reads a full source snapshot first. For sends above 100
+recipients, a confirmed display floor and a recent complete snapshot let healthy
+ticks read the sharded aggregate instead of all recipient IDs. Smaller sends
+keep one source BatchGet per unchanged tick. The confirmed initial send edit
+seeds floor zero, and large sends initialize a zero shard without resetting an
+existing count. Missing or partial aggregate reads, counts below
+the known floor, legacy/no-floor rows, recipient additions and clock rollback
+force a source read. A known invalid count disables further aggregate reads for
+that monitor. Incomplete source reads fail; they never establish freshness.
+
+The aggregate remains an optimization. The source fact and shard increment are
+not atomic. During dense polling, source reads repeat every 30 seconds to repair
+a crash between those writes. At steady intervals above 30 seconds, each tick
+still reads source. This keeps the normal five-second poll cadence and existing
+webhook fast path, but a new source-only crash gap can take 30 seconds plus the
+next tick/read time to repair instead of the old next-tick recovery. Known floors
+never move backward, and a failed final edit does not stop the monitor or advance
+the stored floor. Reconciliation repairs undercounts only: it cannot lower an
+already confirmed floor, including an old overcount created by pre-upgrade
+workers. Rolling-worker and old-row behavior still needs the held Sandbox proof.
+Source facts are checked with a strong read before aggregate
+completion can settle the monitor. Each candidate final count gets one complete
+strong audit; a contradicted floor then uses normal source reads rather than
+repeating strong full-fanout reads. An already confirmed external floor does not
+trigger a duplicate edit. Recipient additions during an edit keep polling the
+new total; a late edit receipt after stop cannot write a floor.
+
+Each shard increment uses a one-item DynamoDB transaction with one random
+request token per call and a three-second request bound. Transaction conflicts
+retry at most six times with jitter and the same command/token. SDK retries with that
+token cannot double-count a committed write after a lost response. Transactions
+use two write phases, so this costs more writes than the old non-idempotent ADD.
+The shard layout stays the same for rolling workers; this is no capacity claim.
+
+The local `scripts/smoke-view-counter.js` proof measures 200 source BatchGet calls
+for 20,000 IDs versus one 64-key aggregate call. It also creates a real source-only
+crash gap and replays the exact increment transaction to prove it counts once.
+The gap remains visible to source reads; monitor tests prove recovery. These
+are local request counts, not production latency or capacity
+measurements. Main rollout and real cross-replica Sandbox proof remain held.
+
+Setup redirects opened before this nonce change can fail verification. Start setup
+again with `/qurl-admin setup` or Add to Discord; no saved guild key is changed.
