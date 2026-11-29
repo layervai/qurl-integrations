@@ -38,4 +38,3 @@ describe('planMintBatches — boundaries', () => {
     expect(planMintBatches(count)).toEqual([]);
   });
 });
-
