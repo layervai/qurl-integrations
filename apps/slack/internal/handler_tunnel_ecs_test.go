@@ -15,6 +15,12 @@ func TestRenderECSFargateTunnelInstructions(t *testing.T) {
 
 	for _, want := range []string{
 		ecsFargateChecklistText,
+		"desiredCount: 1",
+		"dedicated EFS file system",
+		"Do not replace a shared file system policy",
+		"default file system policy permits anonymous",
+		"Explicitly deny the task role mounts outside",
+		"separate provisioning role",
 		"non-essential qURL sidecar container",
 		"Fargate's awsvpc network mode",
 		ecsFargateRegionPlaceholderNote,
@@ -29,7 +35,7 @@ func TestRenderECSFargateTunnelInstructions(t *testing.T) {
 		"single-task application service and replacement downtime",
 		"message intentionally does not contain the token",
 		testTunnelImageRef,
-		"Put share.yaml at the qurl-config access-point root",
+		"Put share.yaml at the root of the qurl-config access point",
 		testTunnelLocalPort9090Line,
 		"crid: '" + testTunnelCRID + "'",
 		"resource_id: '" + testTunnelResourceID + "'",
@@ -102,116 +108,72 @@ func TestRenderECSFargateTunnelInstructions(t *testing.T) {
 	}
 }
 
-func TestRenderedECSVolumeArtifactsMatchBothInstallers(t *testing.T) {
+func TestECSFargateVolumesMatchSidecarMounts(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"tunnel", "s3-website"} {
-		t.Run(kind, func(t *testing.T) {
-			t.Parallel()
-			var instructions, slug string
-			var err error
-			if kind == "tunnel" {
-				args := testTunnelInstallArgs()
-				slug = args.Slug
-				instructions, err = renderECSFargateTunnelInstructions(args, testTunnelImageRef)
-			} else {
-				args := testS3WebsiteArgs(tunnelEnvECSFargate)
-				slug = args.Slug
-				instructions, err = renderECSS3WebsiteInstructions(args, testTunnelImageRef, testTunnelImageRef)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			blocks := strings.Split(instructions, "```")
-			if len(blocks) != 7 {
-				t.Fatalf("want three complete copyable artifacts, got %d fences", len(blocks)-1)
-			}
-			var task struct {
-				Volumes []struct {
-					Name string `json:"name"`
-					EFS  struct {
-						FileSystemID      string `json:"fileSystemId"`
-						RootDirectory     string `json:"rootDirectory"`
-						TransitEncryption string `json:"transitEncryption"`
-						Authorization     struct {
-							AccessPointID string `json:"accessPointId"`
-							IAM           string `json:"iam"`
-						} `json:"authorizationConfig"`
-					} `json:"efsVolumeConfiguration"`
-				} `json:"volumes"`
-			}
-			if err := json.Unmarshal([]byte(blocks[1]), &task); err != nil {
-				t.Fatalf("task volumes JSON: %v", err)
-			}
-			if len(task.Volumes) != 3 {
-				t.Fatalf("want three volumes, got %d", len(task.Volumes))
-			}
-			volumes, accessPoints := map[string]bool{}, map[string]bool{}
-			for _, volume := range task.Volumes {
-				if volumes[volume.Name] || accessPoints[volume.EFS.Authorization.AccessPointID] {
-					t.Fatal("duplicate volume or shared access-point placeholder")
-				}
-				volumes[volume.Name] = true
-				accessPoints[volume.EFS.Authorization.AccessPointID] = true
-				if volume.EFS.FileSystemID != "<efs-file-system-id>" || volume.EFS.RootDirectory != "/" || volume.EFS.TransitEncryption != "ENABLED" || volume.EFS.Authorization.IAM != "ENABLED" || volume.EFS.Authorization.AccessPointID != "<"+volume.Name+"-access-point-id>" {
-					t.Fatalf("unsafe or incomplete EFS volume: %+v", volume)
-				}
-			}
-			var containers []ecsContainerDefinition
-			if kind == "tunnel" {
-				var container ecsContainerDefinition
-				if err := json.Unmarshal([]byte(blocks[5]), &container); err != nil {
-					t.Fatal(err)
-				}
-				containers = []ecsContainerDefinition{container}
-			} else if err := json.Unmarshal([]byte(blocks[5]), &containers); err != nil {
-				t.Fatal(err)
-			}
-			mounts := 0
-			for _, container := range containers {
-				for _, mount := range container.MountPoints {
-					mounts++
-					if !volumes[mount.SourceVolume] {
-						t.Fatalf("mount references absent task volume %q", mount.SourceVolume)
-					}
-					if mount.ReadOnly != (mount.SourceVolume != "qurl-agent-state") {
-						t.Fatalf("unsafe mount %+v", mount)
-					}
-				}
-			}
-			if mounts != 3 {
-				t.Fatalf("want three corresponding mounts, got %d", mounts)
-			}
-			for _, want := range []string{"/qurl/" + slug + "/agent-state", "/qurl/" + slug + "/config", "/qurl/" + slug + "/bootstrap", "rootDirectory stays `/`", "POSIX user and root CreationInfo owner", "0700", "different slug and access points", "one active task", "maximumPercent 100 and minimumHealthyPercent 0", "file-system ARN", "elasticfilesystem:AccessPointArn", "/etc/qurl/share.yaml", "/run/secrets/qurl/enrollment-token", "separate provisioning principal", "Attach an explicit file-system policy", "absent/default policy grants full access", "task-role-only Deny", "do not deny the provisioning principal", "qurl-bootstrap entry in task volumes", "both identity and file-system policies"} {
-				if !strings.Contains(instructions, want) {
-					t.Fatalf("missing EFS setup rule %q", want)
-				}
-			}
-		})
+	args := testTunnelInstallArgs()
+	instructions := mustRenderECSFargateTunnelInstructions(t, args, testTunnelImageRef)
+	storeAt := strings.Index(instructions, "Store the enrollment token")
+	accessPointsAt := strings.Index(instructions, "Create three EFS access points")
+	policyAt := strings.Index(instructions, "Attach a file system policy")
+	if storeAt < 0 || accessPointsAt < 0 || policyAt < 0 || accessPointsAt > storeAt || policyAt > storeAt {
+		t.Fatal("file creation precedes EFS access-point/policy provisioning")
 	}
-}
-
-func TestECSEFSVolumeInstructionsRejectUnsafeSlug(t *testing.T) {
-	t.Parallel()
-	for _, slug := range []string{"", "other/../../shared", "bad`slug", "bad\nslug"} {
-		if _, err := renderECSEFSVolumeInstructions(slug); err == nil {
-			t.Fatalf("accepted unsafe slug %q", slug)
+	// Parse the artifact actually delivered to Slack, not a separately built fixture.
+	blocks := strings.Split(instructions, "```")
+	var task struct {
+		Volumes []struct {
+			Name string `json:"name"`
+			EFS  struct {
+				FileSystemID      string `json:"fileSystemId"`
+				RootDirectory     string `json:"rootDirectory"`
+				TransitEncryption string `json:"transitEncryption"`
+				Authorization     struct {
+					AccessPointID string `json:"accessPointId"`
+					IAM           string `json:"iam"`
+				} `json:"authorizationConfig"`
+			} `json:"efsVolumeConfiguration"`
+		} `json:"volumes"`
+	}
+	if len(blocks) != 7 {
+		t.Fatalf("artifact blocks = %d, want 7", len(blocks))
+	}
+	if err := json.Unmarshal([]byte(blocks[1]), &task); err != nil {
+		t.Fatalf("task volumes JSON: %v", err)
+	}
+	var container ecsContainerDefinition
+	if err := json.Unmarshal([]byte(blocks[5]), &container); err != nil {
+		t.Fatalf("container JSON: %v", err)
+	}
+	if len(task.Volumes) != len(container.MountPoints) {
+		t.Fatalf("volumes = %d, mounts = %d", len(task.Volumes), len(container.MountPoints))
+	}
+	seenNames, seenAccessPoints := map[string]bool{}, map[string]bool{}
+	for _, volume := range task.Volumes {
+		if seenNames[volume.Name] || seenAccessPoints[volume.EFS.Authorization.AccessPointID] {
+			t.Fatalf("duplicate volume or shared access point: %+v", volume)
+		}
+		seenNames[volume.Name] = true
+		seenAccessPoints[volume.EFS.Authorization.AccessPointID] = true
+		if volume.EFS.FileSystemID != "<fs-id>" || volume.EFS.RootDirectory != "/" ||
+			volume.EFS.TransitEncryption != "ENABLED" || volume.EFS.Authorization.IAM != "ENABLED" ||
+			volume.EFS.Authorization.AccessPointID == "" {
+			t.Fatalf("unsafe EFS volume contract: %+v", volume)
 		}
 	}
-}
-
-func TestS3ECSSlugValidationMatchesSharedVolumePaths(t *testing.T) {
-	t.Parallel()
-	for _, slug := range []string{"abc", "a-b", strings.Repeat("a", 64)} {
-		values := map[string]map[string]interactionStateValue{s3WebsiteInstallBlockSlug: {s3WebsiteInstallActionSlug: {Value: slug}}}
-		fieldErrors := map[string]string{}
-		got, _ := parseConnectorSlugAndShortcut(values, s3WebsiteInstallBlockSlug, s3WebsiteInstallActionSlug, s3WebsiteInstallBlockShortcut, s3WebsiteInstallActionShortcut, fieldErrors)
-		if len(fieldErrors) != 0 {
-			t.Fatalf("S3 slug %q rejected: %v", slug, fieldErrors)
+	for _, mount := range container.MountPoints {
+		if !seenNames[mount.SourceVolume] {
+			t.Fatalf("mount has no task volume: %+v", mount)
 		}
-		args := testS3WebsiteArgs(tunnelEnvECSFargate)
-		args.Slug = got
-		if _, err := renderECSS3WebsiteInstructions(args, testTunnelImageRef, testTunnelImageRef); err != nil {
-			t.Fatalf("S3 slug %q cannot render: %v", slug, err)
+		if mount.SourceVolume == "qurl-agent-state" && mount.ReadOnly {
+			t.Fatalf("state mount is read-only: %+v", mount)
+		}
+		if mount.SourceVolume != "qurl-agent-state" && !mount.ReadOnly {
+			t.Fatalf("config/bootstrap mount is writable: %+v", mount)
+		}
+	}
+	for _, path := range []string{"/state", "/config", "/bootstrap"} {
+		if !strings.Contains(instructions, "/qurl/"+args.Slug+path) {
+			t.Fatalf("missing isolated access-point root %s", path)
 		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/layervai/qurl-integrations/apps/slack/internal"
 	"github.com/layervai/qurl-integrations/apps/slack/internal/httpbody"
+	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
 	"github.com/layervai/qurl-integrations/shared/auth"
 	"github.com/layervai/qurl-integrations/shared/observability"
 )
@@ -39,8 +40,6 @@ const slackViewsOpenTimeout = 2 * time.Second
 const slackViewsOpenResponseBodyLimit = 64 * 1024
 const slackAPIMaxErrorSnippetBytes = 200
 const slackAPITruncationSuffix = "..."
-const slackOwnerLogIDMaxBytes = 64
-const slackOwnerLogIDInvalidFormat = "invalid-slack-owner-id-len-%d"
 
 func newSlackOpenViewFunc(token, userAgent, viewsOpenURL string) func(context.Context, string, string, []byte) error {
 	return newSlackOpenViewFuncWithClient(token, userAgent, viewsOpenURL, nil)
@@ -204,26 +203,6 @@ func slackAPIErrorCode(code string) string {
 	return printableLogSnippet(strings.ToValidUTF8(strings.TrimSpace(code), "?"))
 }
 
-func slackOwnerLogID(id string) string {
-	if id == "" {
-		return ""
-	}
-	// Pre-verification owner-ID log sites use this stricter Slack ID allowlist;
-	// printableLogSnippet remains for free-form Slack API strings.
-	// TODO(upstream-contract): if Slack broadens the owner-ID alphabet, update this
-	// allowlist and the sanitizer tests in lockstep.
-	if len(id) > slackOwnerLogIDMaxBytes {
-		return fmt.Sprintf(slackOwnerLogIDInvalidFormat, len(id))
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
-			return fmt.Sprintf(slackOwnerLogIDInvalidFormat, len(id))
-		}
-	}
-	return id
-}
-
 const (
 	slackAPIInvalidArguments    = "invalid_arguments"
 	slackAPIInvalidBlockType    = "invalid_block_type"
@@ -355,8 +334,8 @@ func newSlackWebAPIPoster(lookup slackBotTokenLookup, userAgent, url, op string,
 // Scoped loggers own root correlation; nest lookup IDs to avoid duplicate keys.
 // Process calls keep their existing flat IDs. Diagnostics stay at the root.
 func slackOwnerLogAttrs(ctx context.Context, teamID, enterpriseID string) []slog.Attr {
-	team := slog.String("team_id", slackOwnerLogID(teamID))
-	enterprise := slog.String("enterprise_id", slackOwnerLogID(enterpriseID))
+	team := slog.String("team_id", slacklog.ID(teamID))
+	enterprise := slog.String("enterprise_id", slacklog.ID(enterpriseID))
 	if _, scoped := observability.LoggerFromContext(ctx); scoped {
 		return []slog.Attr{slog.Group("slack_api", team, enterprise)}
 	}
@@ -1234,12 +1213,12 @@ func logRejectedSlackUserLookup(ownerID, requestedUserID string, info slackUserI
 		reason = "bot"
 	}
 	attrs := []any{
-		"token_owner_id", slackOwnerLogID(ownerID),
-		"target_user_id", slackOwnerLogID(requestedUserID),
+		"token_owner_id", slacklog.ID(ownerID),
+		"target_user_id", slacklog.ID(requestedUserID),
 		"reason", reason,
 	}
 	if reason == "mismatched_id" {
-		attrs = append(attrs, "returned_user_id", slackOwnerLogID(info.ID))
+		attrs = append(attrs, "returned_user_id", slacklog.ID(info.ID))
 	}
 	slog.Warn("users.info rejected ownership transfer target", attrs...)
 }

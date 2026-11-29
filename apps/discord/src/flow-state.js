@@ -17,9 +17,8 @@
 //      A worker advancing a flow MUST pass the version it loaded;
 //      a concurrent worker that already advanced the row will lose
 //      the conditional check and the caller can decide to retry,
-//      drop, or escalate. SQS at-least-once + the OCC gate gives
-//      the system exactly-once-application semantics without a
-//      FIFO queue.
+//      drop, or escalate. The condition protects that row version;
+//      external effects still need their own idempotency and recovery.
 //
 //   2. TTL-driven cleanup. Every row has an `expires_at` Number
 //      (epoch-seconds — DDB TTL is asynchronous and only reaps
@@ -28,10 +27,10 @@
 //      delay can be up to ~48h, so the reader contract treats
 //      `now > expires_at` as absent — see `loadFlow` below.
 //
-//   3. Mandatory app-layer payload encryption via `encryptStrict`.
+//   3. Mandatory app-layer payload encryption via `encrypt`.
 //      The payload map transitively carries `attachment_url` and
 //      recipient lists; both are unacceptable in plaintext-at-rest.
-//      `encryptStrict` fails closed if `KEY_ENCRYPTION_KEY` is
+//      `encrypt` fails closed if `KEY_ENCRYPTION_KEY` is
 //      unset, so a misconfigured deploy can't silently persist
 //      plaintext.
 //
@@ -54,6 +53,8 @@ const {
   PutCommand,
   DeleteCommand,
   UpdateCommand,
+  BatchGetCommand,
+  BatchWriteCommand,
 } = require('@aws-sdk/lib-dynamodb');
 
 // `ConditionalCheckFailedException.name` is the stable identifier the
@@ -66,10 +67,14 @@ function isConditionalCheckFailed(err) {
   return err?.name === 'ConditionalCheckFailedException';
 }
 
-const { encryptStrict, decrypt } = require('./utils/crypto');
+const { encrypt, decrypt } = require('./utils/crypto');
 const logger = require('./logger');
+const { nowEpochSeconds } = require('./utils/time');
 const { AUDIT_EVENTS } = require('./constants');
 const { parseFlowId } = require('./flow-id');
+const { randomUUID } = require('node:crypto');
+const { gzipSync, gunzipSync } = require('node:zlib');
+const { RECIPIENT_SET_FIELD, readFlowRecipients } = require('./flow-recipient-payload');
 
 // Module-load validations. Same fail-fast pattern as ddb-store.js
 // (DDB_TABLE_PREFIX + AWS_REGION). flow-state intentionally
@@ -140,7 +145,7 @@ function assertExpiresAt(expiresAt) {
   // message that contradicts the failed comparison.
   const now = nowEpochSeconds();
   // Note on `==` boundary: this writer rejects `expires_at == now`
-  // (strict `<=`), while loadFlow and the transitionFlow recheck
+  // (strict `<=`), while loadFlow and the transitionFlow failure check
   // treat `expires_at == now` as alive (their `now > exp` checks
   // are strict, and the Update condition is `#e >= :now`). The
   // writer is intentionally STRICTER — a row whose TTL is exactly
@@ -153,10 +158,6 @@ function assertExpiresAt(expiresAt) {
   }
 }
 
-function nowEpochSeconds() {
-  return Math.floor(Date.now() / 1000);
-}
-
 // Encrypt the payload object as a JSON string. Decrypt is the
 // inverse. We encrypt the whole JSON blob rather than per-field
 // because the payload shape is intentionally freeform — different
@@ -165,17 +166,132 @@ function nowEpochSeconds() {
 // useful. Whole-blob encryption keeps the DDB attribute shape
 // predictable (always a single `payload` string column) regardless
 // of flow type.
-function encryptPayload(payload) {
-  // Load-bearing null guard: without it, payload=null would
-  // encryptStrict(JSON.stringify(null)) = ciphertext-of-"null"
-  // (the 4-byte string), storing a non-null DDB attribute that
-  // decrypts to the string "null", which JSON.parse correctly
-  // reverses but at the cost of a wasted encrypt call AND an
-  // inconsistent DDB attribute shape (string sometimes, null
-  // sometimes). Pass null through unchanged so the column is
-  // either a real ciphertext or a DDB null — never both.
+const RECIPIENT_CHUNK_SIZE = 256;
+const RECIPIENT_MAX_CHUNKS = 100; // Bounded storage budget; covers the default 20,000 recipients.
+const RECIPIENT_READ_KEYS = 4;
+const RECIPIENT_READ_CONCURRENCY = 4;
+const FLOW_INLINE_PAYLOAD_BYTES = 384 * 1024;
+const RECIPIENT_CHUNK_PLAIN_BYTES = 128 * 1024;
+
+function recipientChunkKey(id, part) {
+  return `__flow_recipients__${id}#${part}`;
+}
+
+async function writeRecipientChunks(items, signal) {
+  for (let offset = 0; offset < items.length; offset += 25) {
+    let pending = items.slice(offset, offset + 25).map(Item => ({ PutRequest: { Item } }));
+    for (let attempt = 0; pending.length; attempt++) {
+      signal.throwIfAborted();
+      const result = await ddb.send(new BatchWriteCommand({ RequestItems: { [TABLE_NAME]: pending } }), { abortSignal: signal });
+      pending = result.UnprocessedItems?.[TABLE_NAME] || [];
+      if (!pending.length) break;
+      if (attempt >= 3) throw new Error('Flow recipient chunk write incomplete');
+      await new Promise(resolve => setTimeout(resolve, 25 * 2 ** attempt));
+    }
+  }
+}
+
+async function encryptPayload(payload, expiresAt) {
   if (payload == null) return null;
-  return encryptStrict(JSON.stringify(payload));
+  if (Object.hasOwn(payload, RECIPIENT_SET_FIELD)) throw new TypeError('Flow recipients must be hydrated before writing');
+  if (Object.hasOwn(payload, 'recipients')) {
+    readFlowRecipients(payload);
+    payload = { ...payload };
+    delete payload.recipientIds;
+    delete payload.recipientAliases;
+  }
+  const ciphertext = encrypt(JSON.stringify(payload));
+  if (!Array.isArray(payload.recipients) || Buffer.byteLength(ciphertext) <= FLOW_INLINE_PAYLOAD_BYTES) return ciphertext;
+  if (!Number.isSafeInteger(expiresAt)) throw new Error('Flow recipient chunks require the parent expiry');
+  const id = randomUUID();
+  const items = [];
+  const slices = [];
+  for (let offset = 0; offset < payload.recipients.length; offset += RECIPIENT_CHUNK_SIZE) {
+    slices.push(payload.recipients.slice(offset, offset + RECIPIENT_CHUNK_SIZE));
+  }
+  for (let index = 0; index < slices.length; index++) {
+    const recipients = slices[index];
+    const plain = Buffer.from(JSON.stringify(recipients));
+    const encrypted = plain.length <= RECIPIENT_CHUNK_PLAIN_BYTES
+      ? encrypt(gzipSync(plain).toString('base64')) : null;
+    if (!encrypted || Buffer.byteLength(encrypted) > FLOW_INLINE_PAYLOAD_BYTES) {
+      if (recipients.length <= 1) throw new Error('Flow recipient exceeds chunk size limit');
+      const half = Math.ceil(recipients.length / 2);
+      slices.splice(index, 1, recipients.slice(0, half), recipients.slice(half));
+      index--;
+      continue;
+    }
+    if (items.length >= RECIPIENT_MAX_CHUNKS) throw new Error('Flow recipient set exceeds bounded chunk budget');
+    const part = items.length;
+    items.push({ flow_id: recipientChunkKey(id, part), recipient_set: id, recipient_part: part,
+      payload: encrypted, expires_at: expiresAt });
+  }
+  const inline = { ...payload };
+  delete inline.recipients;
+  inline[RECIPIENT_SET_FIELD] = { version: 1, id, parts: items.length, count: payload.recipients.length };
+  const encoded = encrypt(JSON.stringify(inline));
+  if (Buffer.byteLength(encoded) > FLOW_INLINE_PAYLOAD_BYTES) throw new Error('Flow metadata exceeds inline size limit');
+  // Immutable unpublished/superseded sets share the parent's TTL; no history scan or repair queue.
+  await writeRecipientChunks(items, AbortSignal.timeout(3000));
+  return encoded;
+}
+
+async function readRecipientChunkBatch(keys, signal) {
+  let pending = { Keys: keys, ConsistentRead: true };
+  const rows = [];
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    const result = await ddb.send(new BatchGetCommand({ RequestItems: { [TABLE_NAME]: pending } }), { abortSignal: signal });
+    rows.push(...result.Responses?.[TABLE_NAME] || []);
+    const remaining = result.UnprocessedKeys?.[TABLE_NAME];
+    if (!remaining?.Keys?.length) return rows;
+    if (attempt >= 3) throw new Error('Flow recipient chunk read incomplete');
+    pending = { ...remaining, ConsistentRead: true };
+    await new Promise(resolve => setTimeout(resolve, 25 * 2 ** attempt));
+  }
+}
+
+async function expandRecipientPayload(payload) {
+  if (!payload || !Object.hasOwn(payload, RECIPIENT_SET_FIELD)) return payload;
+  const ref = payload[RECIPIENT_SET_FIELD];
+  if (!ref || ref.version !== 1 || typeof ref.id !== 'string' || !/^[0-9a-f-]{36}$/.test(ref.id)
+      || !Number.isSafeInteger(ref.parts) || ref.parts < 1 || ref.parts > RECIPIENT_MAX_CHUNKS
+      || !Number.isSafeInteger(ref.count) || ref.count < 1 || ref.count > ref.parts * RECIPIENT_CHUNK_SIZE) {
+    throw new Error('Flow recipient set reference is invalid');
+  }
+  const keys = Array.from({ length: ref.parts }, (_, part) => ({ flow_id: recipientChunkKey(ref.id, part) }));
+  const rows = new Map();
+  const signal = AbortSignal.timeout(3000);
+  // Small batches leave room for the provider's 1MiB-per-partition limit and retries.
+  const window = RECIPIENT_READ_KEYS * RECIPIENT_READ_CONCURRENCY;
+  for (let offset = 0; offset < keys.length; offset += window) {
+    const groups = [];
+    for (let index = offset; index < Math.min(offset + window, keys.length); index += RECIPIENT_READ_KEYS) {
+      groups.push(keys.slice(index, index + RECIPIENT_READ_KEYS));
+    }
+    const results = await Promise.allSettled(groups.map(group => readRecipientChunkBatch(group, signal)));
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+      for (const row of result.value) rows.set(row.flow_id, row);
+    }
+  }
+  const recipients = [];
+  for (let part = 0; part < ref.parts; part++) {
+    const row = rows.get(recipientChunkKey(ref.id, part));
+    if (!row || row.recipient_set !== ref.id || row.recipient_part !== part) throw new Error('Flow recipient chunk missing or mismatched');
+    const encoded = decrypt(row.payload);
+    if (typeof encoded !== 'string') throw new Error('Flow recipient chunk encoding is invalid');
+    const compressed = Buffer.from(encoded, 'base64');
+    if (compressed.toString('base64') !== encoded) throw new Error('Flow recipient chunk encoding is invalid');
+    const values = JSON.parse(gunzipSync(compressed, { maxOutputLength: RECIPIENT_CHUNK_PLAIN_BYTES }).toString('utf8'));
+    if (!Array.isArray(values) || values.length > RECIPIENT_CHUNK_SIZE) throw new Error('Flow recipient chunk is invalid');
+    recipients.push(...values);
+  }
+  if (recipients.length !== ref.count) throw new Error('Flow recipient count mismatch');
+  const expanded = { ...payload, recipients };
+  delete expanded[RECIPIENT_SET_FIELD];
+  readFlowRecipients(expanded);
+  return expanded;
 }
 
 function decryptPayload(ciphertext) {
@@ -223,7 +339,7 @@ function decryptPayload(ciphertext) {
 //
 // Why caller-supplied `expires_at` rather than computing it here:
 // different flow types have different lifecycle bounds (a
-// `/qurl setup` modal has a 15-minute window; a `/qurl send` or
+// `/qurl-admin setup` modal has a 15-minute window; a `/qurl send` or
 // `/qurl map` confirm card has a 3-minute window). The caller knows;
 // this module just persists.
 //
@@ -260,7 +376,7 @@ async function createFlow({ flow_id, stage, payload, expires_at }) {
     flow_id,
     stage,
     version: 1,
-    payload: encryptPayload(payload),
+    payload: await encryptPayload(payload, expires_at),
     expires_at,
     created_at: now,
     updated_at: now,
@@ -329,7 +445,7 @@ async function createFlow({ flow_id, stage, payload, expires_at }) {
 // (DDB physical reap is async, minutes-to-hours, and meanwhile the
 // row's stored stage is the only key that can unlock the matching
 // `deleteFlow`). The default stays `false` so existing callers
-// (the dispatcher, OCC pre-reads) keep the "logically expired ==
+// (the dispatcher and other readers) keep the "logically expired ==
 // absent" contract — flipping the default would silently surface
 // stale rows to every reader.
 //
@@ -341,7 +457,7 @@ async function createFlow({ flow_id, stage, payload, expires_at }) {
 // no orthogonal-read callers (admin tooling, audit forensics)
 // to justify a parameter. Add `consistent_read: false` here if
 // such a caller arrives.
-async function loadFlow(flow_id, { grace_seconds = 0, include_expired = false } = {}) {
+async function loadFlow(flow_id, { grace_seconds = 0, include_expired = false, defer_recipients = false } = {}) {
   if (typeof flow_id !== 'string' || flow_id.length === 0) {
     throw new TypeError('flow-state.loadFlow: flow_id must be a non-empty string');
   }
@@ -354,6 +470,7 @@ async function loadFlow(flow_id, { grace_seconds = 0, include_expired = false } 
   if (typeof grace_seconds !== 'number' || !Number.isFinite(grace_seconds) || grace_seconds < 0) {
     throw new TypeError(`flow-state.loadFlow: grace_seconds must be a non-negative finite number (got ${typeof grace_seconds}: ${JSON.stringify(grace_seconds)})`);
   }
+  if (typeof defer_recipients !== 'boolean') throw new TypeError('flow-state.loadFlow: defer_recipients must be boolean');
   if (typeof include_expired !== 'boolean') {
     throw new TypeError(`flow-state.loadFlow: include_expired must be a boolean (got ${typeof include_expired})`);
   }
@@ -365,6 +482,7 @@ async function loadFlow(flow_id, { grace_seconds = 0, include_expired = false } 
   const item = res?.Item;
   if (!item) return null;
   const expires = item.expires_at;
+  const now = nowEpochSeconds();
   // Reader strictness must MATCH the writer's assertExpiresAt() —
   // a row whose expires_at is a non-integer float would otherwise
   // round-trip undetected (writer rejects, but a regression or
@@ -373,7 +491,7 @@ async function loadFlow(flow_id, { grace_seconds = 0, include_expired = false } 
   // branch below (even under include_expired — a corrupted row's
   // stage isn't a safe key to act on).
   if (typeof expires === 'number' && Number.isFinite(expires) && Math.floor(expires) === expires) {
-    if (!include_expired && nowEpochSeconds() > expires + grace_seconds) {
+    if (!include_expired && now > expires + grace_seconds) {
       // Logically expired but not yet reaped. Treat as absent.
       return null;
     }
@@ -391,15 +509,33 @@ async function loadFlow(flow_id, { grace_seconds = 0, include_expired = false } 
     });
     return null;
   }
-  return {
+  const rawPayload = decryptPayload(item.payload);
+  const deferred = rawPayload && Object.hasOwn(rawPayload, RECIPIENT_SET_FIELD)
+    && (defer_recipients || (include_expired && now > expires));
+  const payload = deferred ? rawPayload : await expandRecipientPayload(rawPayload);
+  if (!include_expired && nowEpochSeconds() > expires + grace_seconds) return null;
+  const row = {
     flow_id: item.flow_id,
     stage: item.stage,
     version: item.version,
-    payload: decryptPayload(item.payload),
+    payload,
     expires_at: item.expires_at,
     created_at: item.created_at,
     updated_at: item.updated_at,
+    ...(deferred && { recipient_payload_deferred: true }),
   };
+  // Bind mutations across delete/recreate without adding snapshot data to payload JSON.
+  return Object.defineProperty(row, 'payloadSnapshot', { value: item.payload });
+}
+
+// The dispatcher acknowledges the interaction before the bounded chunk fan-out.
+async function hydrateFlowRecipients(row) {
+  if (!row?.recipient_payload_deferred) return row;
+  if (nowEpochSeconds() > row.expires_at) return null;
+  const { recipient_payload_deferred: _deferred, ...hydrated } = row;
+  hydrated.payload = await expandRecipientPayload(row.payload);
+  if (nowEpochSeconds() > row.expires_at) return null;
+  return Object.defineProperty(hydrated, 'payloadSnapshot', { value: row.payloadSnapshot });
 }
 
 // Advance a flow's stage under OCC. The caller passes the version
@@ -473,7 +609,8 @@ async function loadFlow(flow_id, { grace_seconds = 0, include_expired = false } 
 // observed value; on `result: 'conflict'`, the caller's intent
 // is still the relevant correlator because the observed value
 // is what beat them.)
-async function transitionFlow(flow_id, expectedVersion, { stage_to, payload, terminal, set_expires_at }) {
+// Chunk storage failures throw; conflict/not_found describe conditional parent outcomes.
+async function transitionFlow(flow_id, expectedVersion, { stage_to, payload, terminal, set_expires_at, expectedPayload }) {
   if (typeof flow_id !== 'string' || flow_id.length === 0) {
     throw new TypeError('flow-state.transitionFlow: flow_id must be a non-empty string');
   }
@@ -489,85 +626,34 @@ async function transitionFlow(flow_id, expectedVersion, { stage_to, payload, ter
   // "Strictly in the future" is enforced at call time, NOT at the
   // DDB-write time. A caller passing `set_expires_at: now + 1` can
   // validate clean, then have the row's expires_at land in the past
-  // by the time DDB sees the UpdateCommand (the pre-read network
-  // round-trip is between the two). Non-fatal — the row is just
+  // by the time DDB sees the UpdateCommand. Non-fatal — the row is just
   // born expired, same shape as the createFlow foot-gun — but with
   // sane TTLs (minutes-to-hours) the window is irrelevant.
   if (set_expires_at !== undefined) assertExpiresAt(set_expires_at);
 
-  // Read stage_from for the audit emission. The Update below is
-  // the authoritative write — a concurrent transition between this
-  // Get and the Update is detected by OCC and reported as conflict;
-  // the stale stage_from in the audit emission is acceptable
-  // (forensic field, not used for SLI math).
-  //
-  // TODO(#253): collapse this pre-read into the UpdateCommand via
-  // `ReturnValues: 'ALL_OLD'` (and `ReturnValuesOnConditionCheckFailure:
-  // 'ALL_OLD'` on the CCFE branch) to drop from 2 DDB calls → 1 on
-  // the happy path and 3 → 1 on the conflict path. Deliberately
-  // deferred from the harness's first ship — performance-only refactor,
-  // the simpler 2-call shape is correct and the optimization is the
-  // right scope for a focused follow-up.
-  //
-  // ConsistentRead doubles the RCU cost vs eventually-consistent,
-  // accepted here because a worker that just transitioned and is
-  // re-checking needs strong consistency. Same rationale as
-  // loadFlow's ConsistentRead choice.
+  // The conditional write returns the exact prior stage/expiry for audit.
   let stage_from = null;
-  // `extended` is computed against the row's PRIOR `expires_at`, not
-  // just "did the caller pass `set_expires_at`". The name reads as
-  // "the deadline was extended", and a forensic `count_by(extended=
-  // true)` should answer that question honestly — a caller passing
-  // a value EARLIER than the current expires_at (shortening the
-  // row's lifetime) must NOT count as extended. The pre-read
-  // projects `stage, expires_at` to give us the prior value.
   let extended = false;
-  try {
+  let priorItem = null;
+  // Chunk TTL renewal and canonical writes need the parent snapshot; ordinary transitions do not.
+  if ((payload === undefined && set_expires_at !== undefined)
+      || (payload && Object.hasOwn(payload, 'recipients'))) {
     const got = await ddb.send(new GetCommand({
-      TableName: TABLE_NAME,
-      Key: { flow_id },
-      ProjectionExpression: 'stage, expires_at',
-      ConsistentRead: true,
+      TableName: TABLE_NAME, Key: { flow_id },
+      ProjectionExpression: 'stage, expires_at, payload', ConsistentRead: true,
     }));
-    if (!got?.Item) {
-      logger.audit(AUDIT_EVENTS.FLOW_TRANSITION, {
-        flow_id,
-        stage_from: null,
-        stage_to,
-        result: 'not_found',
-        terminal: false,
-        // `extended` is meaningless when there's no row to extend.
-        // Stay false (the boolean default) rather than emitting a
-        // mixed-type `null` for a dimensionable-style field.
-        extended: false,
-        version: expectedVersion,
-      });
-      return { result: 'not_found', version: null };
-    }
-    stage_from = got.Item.stage ?? null;
-    if (set_expires_at !== undefined) {
-      const priorExpires = got.Item.expires_at;
-      // Strict comparison `>`: set_expires_at == priorExpires is a
-      // no-op rewrite, not an extension. Corrupted/missing prior
-      // expires_at can't be compared meaningfully — emit
-      // extended=false (a row with a missing expires_at can't be
-      // "extended" in any honest sense; downstream forensic queries
-      // would surface the corruption via the recheck warn anyway).
-      extended = typeof priorExpires === 'number' && Number.isFinite(priorExpires) && set_expires_at > priorExpires;
-    }
-  } catch (err) {
-    logger.error('flow-state.transitionFlow: pre-read failed', { flow_id, reason: err && err.message });
-    logger.audit(AUDIT_EVENTS.FLOW_TRANSITION, {
-      flow_id,
-      stage_from: null,
-      stage_to,
-      result: 'error',
-      terminal: false,
-      extended,
-      version: expectedVersion,
-    });
-    throw err;
+    priorItem = got?.Item;
   }
+
+  let nextPayload = payload;
+  if (nextPayload === undefined && set_expires_at !== undefined && priorItem?.payload) {
+    const priorPayload = decryptPayload(priorItem.payload);
+    if (priorPayload && Object.hasOwn(priorPayload, RECIPIENT_SET_FIELD)) {
+      nextPayload = await expandRecipientPayload(priorPayload);
+    }
+  }
+  const encodedPayload = nextPayload === undefined ? undefined
+    : await encryptPayload(nextPayload, set_expires_at ?? priorItem?.expires_at);
 
   // Cache `now` once: the same value gates the condition AND lands
   // in `:updated_at`. Reading `nowEpochSeconds()` separately for
@@ -591,16 +677,22 @@ async function transitionFlow(flow_id, expectedVersion, { stage_to, payload, ter
     ':expected': expectedVersion,
     ':now': updateNow,
   };
-  if (payload !== undefined) {
+  if (nextPayload !== undefined) {
     updateExprParts.push('#p = :payload');
     exprNames['#p'] = 'payload';
-    exprValues[':payload'] = encryptPayload(payload);
+    exprValues[':payload'] = encodedPayload;
   }
   if (set_expires_at !== undefined) {
     updateExprParts.push('#e = :expires_at');
     exprValues[':expires_at'] = set_expires_at;
   }
 
+  const snapshot = expectedPayload !== undefined ? expectedPayload
+    : (nextPayload && Object.hasOwn(nextPayload, 'recipients') ? priorItem?.payload : undefined);
+  if (snapshot !== undefined) {
+    exprNames['#p'] = 'payload';
+    exprValues[':expected_payload'] = snapshot;
+  }
   try {
     const res = await ddb.send(new UpdateCommand({
       TableName: TABLE_NAME,
@@ -612,17 +704,25 @@ async function transitionFlow(flow_id, expectedVersion, { stage_to, payload, ter
       // stage rewritten — even though loadFlow would then return
       // null for it. The next FLOW_DELETED would never fire and
       // `silently_dropped = created - deleted` would inflate. The
-      // condition fires CCFE on expired rows, and the post-CCFE
-      // recheck below maps that to result='not_found' (symmetric
+      // condition fires CCFE on expired rows, and the returned old
+      // item maps that to result='not_found' (symmetric
       // with loadFlow's own expiry filter). A missing or non-
       // numeric `expires_at` (corrupted row) also fails the
       // comparison — fail-safe, matching loadFlow's treatment.
-      ConditionExpression: 'attribute_exists(flow_id) AND #v = :expected AND #e >= :now',
+      ConditionExpression: 'attribute_exists(flow_id) AND #v = :expected AND #e >= :now'
+        + (snapshot !== undefined ? ' AND #p = :expected_payload' : ''),
       ExpressionAttributeNames: exprNames,
       ExpressionAttributeValues: exprValues,
-      ReturnValues: 'UPDATED_NEW',
+      ReturnValues: 'UPDATED_OLD',
+      ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
     }));
-    const newVersion = res?.Attributes?.version ?? expectedVersion + 1;
+    // UPDATED_OLD includes stage even when unchanged because SET names it.
+    // It can also include old ciphertext when payload is replaced; never log it.
+    const prior = res?.Attributes;
+    stage_from = prior?.stage ?? null;
+    extended = set_expires_at !== undefined && typeof prior?.expires_at === 'number'
+      && Number.isFinite(prior.expires_at) && Number.isInteger(prior.expires_at) && set_expires_at > prior.expires_at;
+    const newVersion = expectedVersion + 1;
     logger.audit(AUDIT_EVENTS.FLOW_TRANSITION, {
       flow_id,
       stage_from,
@@ -635,58 +735,21 @@ async function transitionFlow(flow_id, expectedVersion, { stage_to, payload, ter
     return { result: 'success', version: newVersion };
   } catch (err) {
     if (isConditionalCheckFailed(err)) {
-      // The OCC gate. Could be (a) row disappeared between pre-read
-      // and Update (TTL reap or concurrent delete) → not_found, or
-      // (b) row is logically expired but DDB hasn't reaped yet →
-      // not_found (same retry semantics as physical absence — a
-      // caller retrying conflict on an expired row is wasted work),
-      // or (c) version mismatch (concurrent transition) → conflict.
-      // Distinguish with a second Get so the caller can pick the
-      // right retry strategy.
-      let result = 'conflict';
-      try {
-        const recheck = await ddb.send(new GetCommand({
-          TableName: TABLE_NAME,
-          Key: { flow_id },
-          // We only need expires_at — `flow_id` is the lookup key
-          // and we never read it back from the recheck result.
-          // (Note: with ProjectionExpression set, the v3 SDK does
-          // NOT auto-include the partition key, contrary to a
-          // common assumption.)
-          ProjectionExpression: 'expires_at',
-          ConsistentRead: true,
-        }));
-        if (!recheck?.Item) {
-          result = 'not_found';
-        } else {
-          // Apply the same logical-expiry filter as loadFlow — a row
-          // present in DDB but already past expires_at should report
-          // not_found, not conflict. Symmetric with the reader.
-          // Also treats missing/non-numeric `expires_at` as expired
-          // (the corrupted-row fail-safe — same posture as loadFlow).
-          const exp = recheck.Item.expires_at;
-          const isValidExpires = typeof exp === 'number' && Number.isFinite(exp) && Math.floor(exp) === exp;
-          if (!isValidExpires) {
-            // Symmetric with loadFlow's warn — a corrupted row should
-            // be grepable from both the read and the transition path.
-            logger.warn('flow-state.transitionFlow: row has missing or non-numeric expires_at on recheck; treating as expired', {
-              flow_id,
-              expires_at_type: typeof exp,
-            });
-            result = 'not_found';
-          } else if (exp < nowEpochSeconds()) {
-            result = 'not_found';
-          }
-        }
-      } catch (recheckErr) {
-        // Recheck failure — stay conservative and report conflict
-        // (the original Update failed due to a conditional check,
-        // not an availability issue). Warn so a DDB availability
-        // blip masked by the conservative fallback still surfaces
-        // in CloudWatch — silent fallback would hide a real signal.
-        logger.warn('flow-state.transitionFlow: post-CCFE recheck failed; defaulting to result=conflict', {
+      // TODO(upstream-contract): AWS DocumentClient currently returns raw failure
+      // Item fields (#253); accept native fields too across SDK upgrades.
+      // Read only audit fields; never decrypt or log the returned payload.
+      const prior = err.Item;
+      stage_from = typeof prior?.stage === 'string' ? prior.stage : prior?.stage?.S ?? null;
+      const rawExpires = prior?.expires_at?.N;
+      const expires = typeof prior?.expires_at === 'number' ? prior.expires_at
+        : typeof rawExpires === 'string' ? Number(rawExpires) : NaN;
+      const validExpires = Number.isFinite(expires) && Number.isInteger(expires);
+      extended = false;
+      const result = prior && validExpires && expires >= updateNow ? 'conflict' : 'not_found';
+      if (prior && !validExpires) {
+        logger.warn('flow-state.transitionFlow: row has missing or non-numeric expires_at; treating as expired', {
           flow_id,
-          reason: recheckErr && recheckErr.message,
+          expires_at_type: typeof rawExpires === 'string' ? 'number' : typeof (prior.expires_at?.S ?? prior.expires_at),
         });
       }
       logger.audit(AUDIT_EVENTS.FLOW_TRANSITION, {
@@ -714,18 +777,16 @@ async function transitionFlow(flow_id, expectedVersion, { stage_to, payload, ter
   }
 }
 
-// Explicit delete. Emits FLOW_DELETED (the SLI numerator) — TTL
-// reap deliberately does NOT emit this event so the
-// silently-dropped count surfaces in the difference. If a future
-// PR adds a TTL-driven sweeper it MUST emit a distinct event
-// (e.g. FLOW_REAPED) so the SLI math stays intact.
+// Explicit deletion emits FLOW_DELETED (the SLI numerator). Expired-only
+// recovery emits FLOW_REAPED instead, so an abandoned row remains in the
+// FLOW_CREATED minus FLOW_DELETED count. Native DDB TTL reap emits neither.
 //
 // `stage` is both the audit value AND the conditional-delete gate:
 // the row is only removed when its `stage` attribute equals the
 // caller-supplied value. This prevents cross-flow contamination
 // across commands that share a `flow_id` shape: when /qurl revoke
 // supersedes its own `awaiting_revoke_select` row, it must not be
-// able to admin_cleanup an in-flight /qurl setup row keyed at the
+// able to admin_cleanup an in-flight /qurl-admin setup row keyed at the
 // same (user, channel). The stage gate enforces "delete the flow
 // I expect, not whatever flow happens to live at this key."
 //
@@ -744,7 +805,7 @@ async function transitionFlow(flow_id, expectedVersion, { stage_to, payload, ter
 // behavior is exactly the pre-existing stage-gate-only delete
 // (the only path used by terminal-flow callers, where there
 // is no concurrent advancement to race against).
-async function deleteFlow(flow_id, { stage, reason, expectedVersion } = {}) {
+async function deleteFlow(flow_id, { stage, reason, expectedVersion, expectedPayload, expiredOnly = false } = {}) {
   if (typeof flow_id !== 'string' || flow_id.length === 0) {
     throw new TypeError('flow-state.deleteFlow: flow_id must be a non-empty string');
   }
@@ -753,6 +814,9 @@ async function deleteFlow(flow_id, { stage, reason, expectedVersion } = {}) {
   }
   if (reason !== 'terminal' && reason !== 'abort' && reason !== 'admin_cleanup') {
     throw new TypeError(`flow-state.deleteFlow: reason must be one of 'terminal'|'abort'|'admin_cleanup' (got ${JSON.stringify(reason)})`);
+  }
+  if (typeof expiredOnly !== 'boolean') {
+    throw new TypeError('flow-state.deleteFlow: expiredOnly must be a boolean');
   }
   if (expectedVersion !== undefined) {
     if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion) || expectedVersion < 1) {
@@ -783,6 +847,17 @@ async function deleteFlow(flow_id, { stage, reason, expectedVersion } = {}) {
     exprValues[':expected'] = expectedVersion;
   }
 
+  if (expiredOnly) {
+    conditionParts.push('#e < :expired_now');
+    exprNames['#e'] = 'expires_at';
+    exprValues[':expired_now'] = nowEpochSeconds();
+  }
+
+  if (expectedPayload !== undefined) {
+    conditionParts.push('#p = :expected_payload');
+    exprNames['#p'] = 'payload';
+    exprValues[':expected_payload'] = expectedPayload;
+  }
   try {
     await ddb.send(new DeleteCommand({
       TableName: TABLE_NAME,
@@ -795,8 +870,7 @@ async function deleteFlow(flow_id, { stage, reason, expectedVersion } = {}) {
     if (isConditionalCheckFailed(err)) {
       // Row absent OR stage mismatch OR (when expectedVersion is
       // gated) version mismatch. Discriminate via post-recheck for
-      // the forensic log line — same pattern as transitionFlow's
-      // recheck. Best-effort: any throw here is swallowed because
+      // the forensic log line. Best-effort: any throw here is swallowed because
       // the recheck is purely informational.
       let actual_stage = null;
       let actual_version = null;
@@ -831,7 +905,7 @@ async function deleteFlow(flow_id, { stage, reason, expectedVersion } = {}) {
     throw err;
   }
 
-  logger.audit(AUDIT_EVENTS.FLOW_DELETED, {
+  logger.audit(expiredOnly ? AUDIT_EVENTS.FLOW_REAPED : AUDIT_EVENTS.FLOW_DELETED, {
     flow_id,
     stage,
     reason,
@@ -841,7 +915,7 @@ async function deleteFlow(flow_id, { stage, reason, expectedVersion } = {}) {
 
 // Open a fresh flow row, superseding a same-flow_id predecessor at
 // the SAME stage if one exists. The supersede-and-retry pattern was
-// duplicated across /qurl revoke and /qurl setup (and recurs in
+// duplicated across /qurl revoke and /qurl-admin setup (and recurs in
 // /qurl send + /qurl map); extracting it here closes #272 (OCC on
 // deleteFlow against the prior version), #273 (include_expired so
 // a stuck-orphan past its logical TTL is still observable), and
@@ -906,7 +980,7 @@ async function supersedeOrCreate({ flow_id, stage, payload, ttl_seconds }) {
   // physical reap hasn't fired (#273). Without the opt-in, an
   // orphan at the supersede-mismatch stage would be invisible
   // here and the next deleteFlow would fail by stage gate.
-  let surviving = await loadFlow(flow_id, { include_expired: true });
+  let surviving = await loadFlow(flow_id, { include_expired: true, defer_recipients: true });
   if (!surviving) {
     // Row vanished between createFlow conflict and the peek (TTL
     // reap on a stuck-orphan, or a concurrent supersede won the
@@ -923,11 +997,10 @@ async function supersedeOrCreate({ flow_id, stage, payload, ttl_seconds }) {
     return { created: false, surviving: null };
   }
 
-  // Same-stage predecessor: we can attempt to claim it via stage +
-  // version gate. A sibling flow (different stage) is unreachable
-  // by deleteFlow's stage check — return it unchanged so the caller
-  // can surface the sibling-flow message.
-  if (surviving.stage !== stage) {
+  // Live sibling flows retain their slot. An expired sibling can be recovered,
+  // but the delete must check expiry atomically in case a new live row replaced it.
+  const expired = surviving.expires_at < nowEpochSeconds();
+  if (surviving.stage !== stage && !expired) {
     return { created: false, surviving };
   }
 
@@ -940,12 +1013,14 @@ async function supersedeOrCreate({ flow_id, stage, payload, ttl_seconds }) {
     stage: surviving.stage,
     reason: 'admin_cleanup',
     expectedVersion: surviving.version,
+    ...(surviving.payloadSnapshot !== undefined && { expectedPayload: surviving.payloadSnapshot }),
+    expiredOnly: expired,
   });
   if (!claimed.deleted) {
     // Lost the OCC race or the row evaporated. Re-peek so the
     // caller sees the current state (could be a sibling flow's
     // fresh row, or another supersede's fresh same-stage row).
-    surviving = await loadFlow(flow_id, { include_expired: true });
+    surviving = await loadFlow(flow_id, { include_expired: true, defer_recipients: true });
     return { created: false, surviving };
   }
 
@@ -959,19 +1034,56 @@ async function supersedeOrCreate({ flow_id, stage, payload, ttl_seconds }) {
   // Lost the create race to a third caller that slipped in
   // between our delete and our retry. Same return shape — the
   // surviving peek tells the caller what to do.
-  surviving = await loadFlow(flow_id, { include_expired: true });
+  surviving = await loadFlow(flow_id, { include_expired: true, defer_recipients: true });
   return { created: false, surviving };
 }
 
+// Claim a renderer warning without changing the flow version, payload or TTL.
+// Only an existing marker is seen; missing or changed rows remain retryable.
+// The ciphertext condition fences replacements after the strong read.
+async function claimFlowWarning(flow_id, sendNonce, kind, value) {
+  const fields = { expiry: 'expiresIn', self_destruct: 'selfDestructSeconds' };
+  if (typeof flow_id !== 'string' || !flow_id || typeof kind !== 'string' || !Object.hasOwn(fields, kind)) {
+    throw new TypeError('flow-state.claimFlowWarning: invalid flow or warning kind');
+  }
+  const marker = `corruption_warned_${kind}`;
+  const options = { abortSignal: AbortSignal.timeout(3000) };
+  const result = await ddb.send(new GetCommand({
+    TableName: TABLE_NAME, Key: { flow_id }, ConsistentRead: true,
+  }), options);
+  const item = result?.Item;
+  const now = nowEpochSeconds();
+  if (!item || !Number.isInteger(item.expires_at) || item.expires_at < now) return 'retry';
+  const payload = decryptPayload(item.payload);
+  if (!payload || payload.sendNonce !== sendNonce
+      || JSON.stringify(payload[fields[kind]]) !== JSON.stringify(value)) return 'retry';
+  if (Object.hasOwn(item, marker)) return 'seen';
+  try {
+    await ddb.send(new UpdateCommand({
+      TableName: TABLE_NAME, Key: { flow_id },
+      UpdateExpression: 'SET #warning = :yes',
+      ConditionExpression: '#payload = :payload AND #expiry >= :now AND attribute_not_exists(#warning)',
+      ExpressionAttributeNames: { '#warning': marker, '#payload': 'payload', '#expiry': 'expires_at' },
+      ExpressionAttributeValues: { ':yes': true, ':payload': item.payload, ':now': now },
+    }), options);
+    return 'claimed';
+  } catch (err) {
+    if (isConditionalCheckFailed(err)) return 'retry';
+    throw err;
+  }
+}
+
 module.exports = {
+  claimFlowWarning,
   createFlow,
   loadFlow,
+  hydrateFlowRecipients,
   transitionFlow,
   deleteFlow,
   supersedeOrCreate,
   // Test-only escape hatch (the `__` prefix signals: not part of
   // the public API). Production code paths must go through the
-  // five named functions above. A future admin CLI or third
+  // lifecycle methods and warning claim above. A future admin CLI or third
   // consumer should get its own real export when it arrives — the
   // shape of "what does the API surface to non-test callers look
   // like" is easier to design once that caller actually exists.

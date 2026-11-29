@@ -325,8 +325,30 @@ describe('logger', () => {
       const fallback = auditLines.find(l => l.audit && l.audit.event === 'audit_serialization_failed');
       expect(fallback).toBeDefined();
       expect(fallback.audit.agent).toBe('discord');
-      expect(fallback.audit.original_event).toBe('upload_success');
-      expect(typeof fallback.audit.reason).toBe('string');
+      expect(fallback.audit).toEqual({
+        event: 'audit_serialization_failed',
+        agent: 'discord',
+        reason: 'metadata_serialization_failed',
+      });
+    });
+
+    it.each([false, true])('omits caller data from audit fallback (serializer failure: %s)', (serializerFailure) => {
+      logger = require('../src/logger');
+      const event = { toString: jest.fn(() => { throw new Error('event-secret'); }) };
+      if (serializerFailure) {
+        jest.spyOn(JSON, 'stringify').mockImplementation(() => { throw new Error('serializer-secret'); });
+      }
+
+      expect(() => logger.audit(event, { unsupported: 1n })).not.toThrow();
+
+      expect(event.toString).not.toHaveBeenCalled();
+      const lines = Object.values(consoleSpy).flatMap(spy => spy.mock.calls.map(call => call[0]));
+      expect(lines.join('\n')).toContain('serialization');
+      expect(lines.join('\n')).not.toMatch(/event-secret|serializer-secret|original_event/);
+      if (serializerFailure) {
+        expect(consoleSpy.error).toHaveBeenCalledTimes(1);
+        expect(consoleSpy.error.mock.calls[0][0]).toContain('audit serialization failed');
+      }
     });
 
     it('redacts secret-shaped key VALUES while keeping siblings intact + warns', () => {
@@ -341,6 +363,35 @@ describe('logger', () => {
       const parsed = JSON.parse(consoleSpy.log.mock.calls[0][0]);
       expect(parsed.audit.auth_token).toBe('[REDACTED]');
       expect(parsed.audit.send_id).toBe('s1');
+    });
+
+    it('does not run serialization hooks on an invalid audit event', () => {
+      logger = require('../src/logger');
+      const event = {
+        toJSON: jest.fn(() => 'event-secret'),
+        toString: jest.fn(() => { throw new Error('event-conversion'); }),
+      };
+
+      expect(() => logger.audit(event, { count: 3 })).not.toThrow();
+
+      expect(event.toJSON).not.toHaveBeenCalled();
+      expect(event.toString).not.toHaveBeenCalled();
+      const payload = JSON.parse(consoleSpy.log.mock.calls[0][0]).audit;
+      expect(payload.event).toBe('invalid_audit_event');
+      expect(payload.count).toBe(3);
+      expect(consoleSpy.log.mock.calls[0][0]).not.toContain('event-secret');
+    });
+
+    it('keeps the caller event out of sensitive-key diagnostics', () => {
+      logger = require('../src/logger');
+      logger.audit('untrusted-event-value', { auth_token: 'private-value' });
+
+      const warnings = consoleSpy.error.mock.calls.map(call => call[0]).join('\n');
+      expect(warnings).toContain('auth_token');
+      expect(warnings).not.toMatch(/untrusted-event-value|private-value/);
+      const payload = JSON.parse(consoleSpy.log.mock.calls[0][0]).audit;
+      expect(payload.event).toBe('untrusted-event-value');
+      expect(payload.auth_token).toBe('[REDACTED]');
     });
 
     it.each(['qurlLink', 'qurl_link', 'qurlLinkUrl', 'qurl_link_url', 'qurlLinks', 'qurl_links'])(
