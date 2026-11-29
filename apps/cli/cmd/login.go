@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -324,6 +325,10 @@ func runAnonymousExternalLogin(ctx context.Context, opts *globalOpts) error {
 func runExternalRecovery(ctx context.Context, opts *globalOpts, tokenPath string) error {
 	if opts.resolvedSupervision != connectorstate.RuntimeSupervisionExternal {
 		return exitcode.UsageError(errors.New("--recovery-token-file requires --supervision external"))
+	}
+	// Windows enrollment supports token files; this recovery handoff is Unix-only.
+	if runtime.GOOS == "windows" {
+		return exitcode.UsageError(errors.New("--recovery-token-file is unsupported on this platform"))
 	}
 	if err := auth.ValidateExternalEnrollmentTokenPath(tokenPath); err != nil {
 		return exitcode.UsageError(fmt.Errorf("--recovery-token-file: %w", err))
