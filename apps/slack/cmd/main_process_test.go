@@ -43,6 +43,9 @@ func TestSlackProcessSIGTERM(t *testing.T) {
 	// No inherited credentials or config; all optional external clients stay dark.
 	cmd.Env = []string{
 		"QURL_SLACK_SHUTDOWN_TEST=1", fmt.Sprintf("PORT=%d", port),
+		"SLACK_LIFECYCLE_QUEUE_URL=http://127.0.0.1:9/fixture.fifo",
+		"QURL_WORKSPACE_MAPPINGS_TABLE=synthetic-mappings", "QURL_CHANNEL_POLICIES_TABLE=synthetic-policies",
+		"QURL_AGENT_STATE_TABLE=synthetic-agent-state",
 		"QURL_ENDPOINT=https://127.0.0.1:9", "SLACK_SIGNING_SECRET=synthetic-test-secret",
 		"QURL_IMAGE_FALLBACK=dev-sandbox", "WORKSPACE_STATE_TABLE=synthetic-workspace-state",
 		"WORKSPACE_STATE_KMS_KEY_ARN=arn:aws:kms:us-east-2:123456789012:key/00000000-0000-0000-0000-000000000000",
