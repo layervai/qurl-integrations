@@ -311,10 +311,11 @@ whose visibility in a group DM has not been proved. Use a channel, private
 channel or 1:1 DM instead. A typed `get ... dm:true` can send the link directly
 to the requester when direct-message delivery is configured.
 
-Private-channel and group-DM IDs both use the `G` prefix. The app checks
-`conversations.info` for these IDs, with a bounded timeout. If metadata is
-unavailable or `mpim:read` is missing, the existing ephemeral fallback stays
-in place; the app does not post the link into shared conversation history.
-That fallback does not prove group-DM visibility. Ordinary channel and 1:1
-DM IDs do not need an extra metadata request. No live Slack rendering or
-notification-prefetch behavior is claimed by the local tests.
+Group DMs can have `C` or `G` IDs, so an ID prefix cannot distinguish them
+from channels. The app checks `conversations.info` for non-DM delivery when
+no authoritative Events API channel type is available, with a bounded timeout.
+If metadata is unavailable or `mpim:read` is missing, the existing ephemeral
+fallback stays in place; the app does not post the link into shared history.
+That fallback does not prove group-DM visibility. A `D`-prefixed 1:1 DM needs
+no extra metadata request. Local tests do not establish live Slack rendering
+or notification-prefetch behavior.

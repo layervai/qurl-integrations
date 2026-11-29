@@ -817,14 +817,6 @@ func isDirectMessageChannel(channelID string) bool {
 	return strings.HasPrefix(channelID, "D")
 }
 
-// isGPrefixedConversation reports whether a snapshot-less block_actions channel id is
-// Slack's shared G-prefix family. Current cards snapshot Slack's authoritative
-// channel_type at proposal time, so this prefix check is only a legacy/fallback
-// prefilter before paying for conversations.info.
-func isGPrefixedConversation(channelID string) bool {
-	return strings.HasPrefix(channelID, "G")
-}
-
 // isKnownNonMPIMChannelType reports Events API surfaces where a get can skip a
 // conversations.info mpim check. See deliverConfirmPrivate for the per-surface
 // delivery semantics that keep each returned type single-user safe.
@@ -845,7 +837,7 @@ func isKnownNonMPIMChannelType(channelType string) bool {
 // Current agent cards snapshot the Events API channel_type, so a proposal from an mpim
 // refuses without a Slack API lookup and a proposal from any other known surface
 // proceeds normally. Snapshot-less pending actions fall back to conversations.info for
-// G-prefixed ids (private channel vs mpim); missing metadata preserves the existing
+// snapshot-less conversation IDs (channel vs mpim); missing metadata preserves the existing
 // ephemeral path rather than breaking private-channel approvals in installs without
 // mpim:read.
 func (h *Handler) getDeliverySurfaceUnsupported(ctx context.Context, log *slog.Logger, pa *pendingAction, payload *interactionPayload) bool {

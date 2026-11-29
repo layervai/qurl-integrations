@@ -1086,13 +1086,12 @@ func humanizeRetry(d time.Duration) string {
 // getConversationUnsupported shares the confirmed-mpim boundary across get entry points.
 // Missing scope or metadata keeps the existing private-channel ephemeral fallback.
 func (h *Handler) getConversationUnsupported(ctx context.Context, log *slog.Logger, teamID, enterpriseID, channelID string) bool {
-	if !isGPrefixedConversation(channelID) {
-		// Slack's current private-channel/mpim ambiguity lives in the G-prefix
-		// family; ordinary channel and 1:1 DM ids need no lookup.
+	if isDirectMessageChannel(channelID) {
+		// Group DMs can have C or G IDs; only a D-prefixed 1:1 DM is unambiguous.
 		return false
 	}
 	if h.cfg.ResolveConversationInfo == nil {
-		log.Warn("get: cannot classify G-prefixed get surface; proceeding with ephemeral delivery")
+		log.Warn("get: cannot classify get surface; proceeding with ephemeral delivery")
 		return false
 	}
 	// Classify each mint independently; a cached name lookup is not delivery proof.
@@ -1100,7 +1099,7 @@ func (h *Handler) getConversationUnsupported(ctx context.Context, log *slog.Logg
 	defer cancel()
 	info, err := h.cfg.ResolveConversationInfo(rctx, teamID, enterpriseID, channelID)
 	if err != nil {
-		log.Warn("get: conversations.info failed for G-prefixed get surface; mpim boundary degraded; proceeding with ephemeral delivery")
+		log.Warn("get: conversations.info failed for get surface; mpim boundary degraded; proceeding with ephemeral delivery")
 		return false
 	}
 	if info.IsMPIM {
