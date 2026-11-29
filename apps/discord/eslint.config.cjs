@@ -58,7 +58,7 @@ module.exports = [
         "error",
         {
           "selector": "ObjectPattern > Property[key.name=/^(deleteLink|revokeResource)$/], MemberExpression[property.name=/^(deleteLink|revokeResource)$/], MemberExpression[property.value=/^(deleteLink|revokeResource)$/]",
-          "message": "Bot code must revoke children (connector.revokeMintedLinks); whole-resource deleteLink misses watermarked children and breaks sends sharing a deduplicated parent. It is kept for scripts/loadtest-standalone.js only."
+          "message": "Bot code must revoke children (connector.revokeMintedLinks); whole-resource deleteLink/revokeResource misses watermarked children and breaks sends sharing a deduplicated parent. It is kept for scripts/loadtest-standalone.js only."
         }
       ]
     },
