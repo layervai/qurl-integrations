@@ -98,7 +98,7 @@ function ddbSendConfigGuardFitsTransaction(sends = []) {
 const MAX_FILE_SIZE = 25 * 1024 * 1024;
 
 // TODO(upstream-contract): Connector handler.MaxMintBatchCount is 10
-// (qurl-integrations-infra 26957e61). This bounds requests, not resources.
+// (infra commit 26957e61). This bounds requests, not resources.
 // Shared here because the standalone load test cannot import commands/store.
 const MINT_BATCH_SIZE = 10;
 // TODO(upstream-contract): Connector POST /api/revoke_links accepts 10 ids.
