@@ -830,12 +830,14 @@ jobs:
     environment: sandbox-queue
     steps:
       - name: Verify queue approval receipt
+        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
-            jq -e 'any(.[]; .state == "approved" and any(.environments[]; .name == "sandbox-queue"))' > /dev/null
+          marker="Sandbox queue admission: $GITHUB_REPOSITORY:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT;"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -es --arg marker "$marker" 'add | any(.[]; .state == "approved" and ((.comment // "") | startswith($marker)) and any(.environments[]; .name == "sandbox-queue"))' > /dev/null
 
   journey:
     # Keep the check context stable. GitHub appends the matrix values to each
@@ -860,6 +862,7 @@ jobs:
       group: ${{ matrix.lane == 'macos' && 'cli-macos-egress' || format('cli-journey-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.lane_id) }}
       cancel-in-progress: false
     permissions:
+      actions: read
       contents: read
     env:
       QURL_ENDPOINT: ${{ secrets.QURL_JOURNEY_ENDPOINT }}
@@ -878,6 +881,16 @@ jobs:
       QURL_SHARING_RUNTIME: host
       SOURCE_SHA: ${{ needs.changes.outputs.source_sha }}
     steps:
+      - name: Verify current queue turn before credentials
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          marker="Sandbox queue admission: $GITHUB_REPOSITORY:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT;"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -es --arg marker "$marker" 'add | any(.[]; .state == "approved" and ((.comment // "") | startswith($marker)) and any(.environments[]; .name == "sandbox-queue"))' > /dev/null
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.changes.outputs.source_sha }}
