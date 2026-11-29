@@ -39,7 +39,7 @@ const {
   TransactWriteCommand,
 } = require('@aws-sdk/lib-dynamodb');
 
-const { encrypt, encryptStrict, decrypt } = require('../utils/crypto');
+const { encryptOrPlaintext, encrypt, decrypt } = require('../utils/crypto');
 const logger = require('../logger');
 const {
   DM_STATUS,
@@ -1071,7 +1071,7 @@ async function saveSendConfig({
   expiresIn, personalMessage, locationName, attachmentName,
   attachmentContentType, attachmentUrl, selfDestructSeconds,
 }) {
-  const encryptedUrl = attachmentUrl ? encrypt(attachmentUrl) : null;
+  const encryptedUrl = attachmentUrl ? encryptOrPlaintext(attachmentUrl) : null;
   await ddb.send(new PutCommand({
     TableName: TABLES.qurl_send_configs,
     Item: {
@@ -1685,7 +1685,7 @@ async function setGuildApiKey(guildId, apiKey, configuredBy, via, binding) {
     ConditionExpression: condition,
     ExpressionAttributeValues: {
       ...ownerValues,
-      ':k': encryptStrict(apiKey),
+      ':k': encrypt(apiKey),
       ':b': configuredBy,
       ':u': now,
     },

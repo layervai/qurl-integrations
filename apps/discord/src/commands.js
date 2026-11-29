@@ -2582,8 +2582,7 @@ module.exports = {
       clearCooldown,
       revokingSendLocks,
       batchSettled,
-      nowEpochSeconds,
-  expiryToISO,
+      expiryToISO,
       sendCooldowns,
       // Renderer exposed so tests can pin the bottom-row button
       // composition directly (e.g., the DM-context @everyone-gate

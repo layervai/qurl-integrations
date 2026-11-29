@@ -27,10 +27,10 @@
 //      delay can be up to ~48h, so the reader contract treats
 //      `now > expires_at` as absent — see `loadFlow` below.
 //
-//   3. Mandatory app-layer payload encryption via `encryptStrict`.
+//   3. Mandatory app-layer payload encryption via `encrypt`.
 //      The payload map transitively carries `attachment_url` and
 //      recipient lists; both are unacceptable in plaintext-at-rest.
-//      `encryptStrict` fails closed if `KEY_ENCRYPTION_KEY` is
+//      `encrypt` fails closed if `KEY_ENCRYPTION_KEY` is
 //      unset, so a misconfigured deploy can't silently persist
 //      plaintext.
 //
@@ -67,7 +67,7 @@ function isConditionalCheckFailed(err) {
   return err?.name === 'ConditionalCheckFailedException';
 }
 
-const { encryptStrict, decrypt } = require('./utils/crypto');
+const { encrypt, decrypt } = require('./utils/crypto');
 const logger = require('./logger');
 const { nowEpochSeconds } = require('./utils/time');
 const { AUDIT_EVENTS } = require('./constants');
@@ -200,7 +200,7 @@ async function encryptPayload(payload, expiresAt) {
     delete payload.recipientIds;
     delete payload.recipientAliases;
   }
-  const ciphertext = encryptStrict(JSON.stringify(payload));
+  const ciphertext = encrypt(JSON.stringify(payload));
   if (!Array.isArray(payload.recipients) || Buffer.byteLength(ciphertext) <= FLOW_INLINE_PAYLOAD_BYTES) return ciphertext;
   if (!Number.isSafeInteger(expiresAt)) throw new Error('Flow recipient chunks require the parent expiry');
   const id = randomUUID();
@@ -213,7 +213,7 @@ async function encryptPayload(payload, expiresAt) {
     const recipients = slices[index];
     const plain = Buffer.from(JSON.stringify(recipients));
     const encrypted = plain.length <= RECIPIENT_CHUNK_PLAIN_BYTES
-      ? encryptStrict(gzipSync(plain).toString('base64')) : null;
+      ? encrypt(gzipSync(plain).toString('base64')) : null;
     if (!encrypted || Buffer.byteLength(encrypted) > FLOW_INLINE_PAYLOAD_BYTES) {
       if (recipients.length <= 1) throw new Error('Flow recipient exceeds chunk size limit');
       const half = Math.ceil(recipients.length / 2);
@@ -229,7 +229,7 @@ async function encryptPayload(payload, expiresAt) {
   const inline = { ...payload };
   delete inline.recipients;
   inline[RECIPIENT_SET_FIELD] = { version: 1, id, parts: items.length, count: payload.recipients.length };
-  const encoded = encryptStrict(JSON.stringify(inline));
+  const encoded = encrypt(JSON.stringify(inline));
   if (Buffer.byteLength(encoded) > FLOW_INLINE_PAYLOAD_BYTES) throw new Error('Flow metadata exceeds inline size limit');
   // Immutable unpublished/superseded sets share the parent's TTL; no history scan or repair queue.
   await writeRecipientChunks(items, AbortSignal.timeout(3000));

@@ -2128,6 +2128,7 @@ async function executeSendPipeline(interaction, {
     // bot's child revoke (revokeMintedLinks) needs to reconcile each orphan.
     // Scrub err.message even for AWS service exceptions: validation messages
     // can echo offending request values, but contain useful failure details.
+    logger.audit(AUDIT_EVENTS.PERSIST_FAILED, { send_id: sendId, link_count: qurlLinks.length });
     logger.error('recordQURLSendBatch failed; aborting send to keep state consistent', {
       sendId,
       errorName: err?.name,
@@ -3290,6 +3291,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
         failed: 0,
       };
     }
+    logger.audit(AUDIT_EVENTS.PERSIST_FAILED, { send_id: sendId, link_count: batchSends.length });
     logger.error('recordQURLSendBatch failed in addRecipients; aborting before DMs', {
       sendId, error: err.message, linkCount: batchSends.length,
     });
@@ -7332,7 +7334,7 @@ async function revokeAllLinks(sendId, senderDiscordId, apiKey, senderAlias = DIS
     signal.throwIfAborted();
     await revokeMintedLinks(resourceId, children.map(child => child.qurlId), apiKey, { signal });
     return resourceId;
-  }, 5);
+  }, 2); // Leave connector capacity for other owners.
 
   // User-centric: strict-success = recipient whose every link was
   // revoked (in success but not in failure). Mixed-outcome users
