@@ -152,7 +152,7 @@ func TestCLICustomerJourneyIsConsolidatedAndTrusted(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &cliConcurrency); err != nil {
 		t.Fatalf("decode CLI concurrency: %v", err)
 	}
-	wantConcurrency := "${{ github.workflow }}-${{ github.ref }}-${{ inputs.release_source_sha != '' && format('release-{0}', inputs.release_source_sha) || contains(fromJson('[\"schedule\",\"workflow_dispatch\"]'), github.event_name) && 'soak' || 'ci' }}"
+	wantConcurrency := "${{ github.workflow }}-${{ github.ref }}-${{ inputs.release_source_sha != '' && format('release-{0}', inputs.release_source_sha) || contains(fromJson('[\"schedule\",\"workflow_dispatch\"]'), github.event_name) && format('soak-{0}', github.sha) || 'ci' }}"
 	if cliConcurrency.Concurrency.Group != wantConcurrency {
 		t.Errorf("CLI concurrency group = %q, want separate main-CI and soak groups %q",
 			cliConcurrency.Concurrency.Group, wantConcurrency)
@@ -502,6 +502,10 @@ func TestCLICustomerJourneyIsConsolidatedAndTrusted(t *testing.T) {
 	}
 	if fmt.Sprint(cleanup.Env["QURL_JOURNEY_OWNER_ID"]) != "${{ secrets.QURL_JOURNEY_OWNER_ID }}" {
 		t.Errorf("terminal cleanup exposes its owner ID through a non-secret source: %#v", cleanup.Env)
+	}
+	if len(cleanup.Steps) == 0 || !strings.HasPrefix(cleanup.Steps[0].Uses, checkoutActionPrefix) ||
+		cleanup.Steps[0].With["ref"] != "${{ github.sha }}" || cleanup.Steps[0].With["persist-credentials"] != false {
+		t.Error("terminal cleanup must use the trusted workflow source with no persisted credentials")
 	}
 	var cleanupRun *step
 	for index := range cleanup.Steps {
@@ -1663,6 +1667,7 @@ var requiredWorkflowSpecs = []requiredWorkflowSpec{
 // struct to spend, and none to reclaim by reordering: every field is
 // pointer-aligned and pointer-sized, so neither carries any padding.
 type githubWorkflow struct {
+	Env         map[string]any        `yaml:"env"`
 	On          any                   `yaml:"on"`
 	Permissions any                   `yaml:"permissions"`
 	Jobs        map[string]*githubJob `yaml:"jobs"`
@@ -1773,8 +1778,8 @@ func TestWorkflowContractReportsOnEveryPullRequest(t *testing.T) {
 	t.Fatalf("contract job is missing %s step", workflowContractTestName)
 }
 
-// TestWorkflowContractLintsWithoutTheSharedCache keeps this required check's
-// lint independent of what other workflows last wrote. golangci-lint-action
+// TestWorkflowLintsWithoutTheSharedCache keeps each lint lane independent
+// of what other workflows last wrote. golangci-lint-action
 // keys its cache on the OS, a weekly interval and go.mod's hash only, so this
 // one-package run restores the entry the repo-wide lints save on main. On
 // 2026-10-14 that entry made staticcheck report SA5011 at nil checks ending in
@@ -1783,26 +1788,26 @@ func TestWorkflowContractReportsOnEveryPullRequest(t *testing.T) {
 //
 // TODO(upstream-contract): if golangci-lint-action ever keys its cache on the
 // workflow or the arguments too, this skip can be reconsidered.
-func TestWorkflowContractLintsWithoutTheSharedCache(t *testing.T) {
+func TestWorkflowLintsWithoutTheSharedCache(t *testing.T) {
 	t.Parallel()
 
-	contract, ok := readWorkflow(t, workflowContractWorkflow).Jobs["contract"]
-	if !ok {
-		t.Fatal("workflow-contract.yml is missing contract job")
-	}
-	found := false
-	for i := range contract.Steps {
-		current := &contract.Steps[i]
-		if !strings.HasPrefix(current.Uses, "golangci/golangci-lint-action@") {
-			continue
+	for _, filename := range []string{workflowContractWorkflow, "shared-test.yml", "slack.yml", "cli.yml"} {
+		workflow := readWorkflow(t, filename)
+		found := false
+		for _, job := range workflow.Jobs {
+			for _, current := range job.Steps {
+				if !strings.HasPrefix(current.Uses, "golangci/golangci-lint-action@") {
+					continue
+				}
+				found = true
+				if skip, ok := current.With["skip-cache"].(bool); !ok || !skip {
+					t.Errorf("%s %s must set skip-cache: true, got %#v", filename, current.Name, current.With["skip-cache"])
+				}
+			}
 		}
-		found = true
-		if skip, ok := current.With["skip-cache"].(bool); !ok || !skip {
-			t.Errorf("%s must set skip-cache: true, got %#v", current.Name, current.With["skip-cache"])
+		if !found {
+			t.Fatalf("%s is missing its golangci-lint step", filename)
 		}
-	}
-	if !found {
-		t.Fatal("contract job is missing its golangci-lint step")
 	}
 }
 
@@ -2118,7 +2123,7 @@ func TestCLIReleaseUsesAnExactEventDrivenGate(t *testing.T) {
 	if needs := parseWorkflowNeeds(t, "release-cli", releaseCLI.Needs); !slices.Equal(needs, []string{"cli-release-gate"}) {
 		t.Errorf("release-cli.needs = %v, want only cli-release-gate", needs)
 	}
-	wantReleaseIf := "!cancelled() && needs.cli-release-gate.result == 'success' && needs.cli-release-gate.outputs.required == 'true'" //nolint:misspell // GitHub expression function spelling.
+	wantReleaseIf := "!cancelled() && !inputs.production_proof_only && needs.cli-release-gate.result == 'success' && needs.cli-release-gate.outputs.required == 'true'" //nolint:misspell // GitHub expression function spelling.
 	if got := strings.Join(strings.Fields(releaseCLI.If), " "); got != wantReleaseIf {
 		t.Errorf("release-cli.if = %q, want %q", got, wantReleaseIf)
 	}
@@ -2798,7 +2803,7 @@ func TestCLIReleaseValidatesPackagesBeforePublication(t *testing.T) {
 	}
 	download := archiveSteps["Download the staged Windows release archive"]
 	windows := archiveSteps["Validate the exact Windows archive command roster"]
-	if download == nil || download.Uses != "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c" ||
+	if download == nil || download.Uses != "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" ||
 		download.With["digest-mismatch"] != "error" || windows == nil {
 		t.Fatal("Windows release archive validation is not exact and fail closed")
 	}
@@ -3068,6 +3073,11 @@ type pullRequestTriggerSpec struct {
 // exactly the ones that guard cannot see.
 var otherPullRequestWorkflows = []pullRequestTriggerSpec{
 	{
+		path:  "edge-templates.yml",
+		paths: []string{"templates/**", ".github/workflows/edge-templates.yml"},
+		why:   "Tests only the standalone edge examples; no required context or application deployment.",
+	},
+	{
 		path:     "codeql.yml",
 		branches: []string{"main"},
 		why: "Deliberately narrow. CodeQL produces no required context, so a stacked PR " +
@@ -3110,23 +3120,27 @@ var otherPullRequestWorkflows = []pullRequestTriggerSpec{
 	},
 	{
 		path:                    "dependency-age-check-actions.yml",
+		types:                   []string{"opened", "synchronize", "reopened", "labeled", "unlabeled"},
 		producesRequiredContext: true,
-		why:                     "Already unfiltered, and produces a required context.",
+		why:                     "Runs for every PR base; label events refresh the bypass decision instead of reusing a stale payload.",
 	},
 	{
 		path:                    "dependency-age-check-docker.yml",
+		types:                   []string{"opened", "synchronize", "reopened", "labeled", "unlabeled"},
 		producesRequiredContext: true,
-		why:                     "Already unfiltered, and produces a required context.",
+		why:                     "Runs for every PR base; label events refresh the bypass decision instead of reusing a stale payload.",
 	},
 	{
 		path:                    "dependency-age-check-go.yml",
+		types:                   []string{"opened", "synchronize", "reopened", "labeled", "unlabeled"},
 		producesRequiredContext: true,
-		why:                     "Already unfiltered, and produces a required context.",
+		why:                     "Runs for every PR base; label events refresh the bypass decision instead of reusing a stale payload.",
 	},
 	{
 		path:                    "dependency-age-check-pip.yml",
+		types:                   []string{"opened", "synchronize", "reopened", "labeled", "unlabeled"},
 		producesRequiredContext: true,
-		why:                     "Already unfiltered, and produces a required context.",
+		why:                     "Runs for every PR base; label events refresh the bypass decision instead of reusing a stale payload.",
 	},
 	{
 		path:  "pr-title.yml",

@@ -1,5 +1,218 @@
 # Changelog
 
+## [4.8.0](https://github.com/layervai/qurl-integrations/compare/v4.7.1...v4.8.0) (2026-11-28)
+
+
+### Features
+
+* **cli:** let publishers require passkeys for email access ([#2117](https://github.com/layervai/qurl-integrations/issues/2117)) ([afce8c1](https://github.com/layervai/qurl-integrations/commit/afce8c10cc37715d9e51ad5f9506f85ef1e94c53))
+
+
+### Bug Fixes
+
+* **cli:** avoid identity preflights for supervised requests ([#2112](https://github.com/layervai/qurl-integrations/issues/2112)) ([b5ff82e](https://github.com/layervai/qurl-integrations/commit/b5ff82ebbe849aaadda6c4f8f410fbb410ead926))
+* **cli:** show linked account email in whoami ([#2115](https://github.com/layervai/qurl-integrations/issues/2115)) ([cd4140c](https://github.com/layervai/qurl-integrations/commit/cd4140c2af4625d9d7017d23363b43f572cb8a11))
+
+## [4.7.1](https://github.com/layervai/qurl-integrations/compare/v4.7.0...v4.7.1) (2026-11-26)
+
+
+### Bug Fixes
+
+* **cli:** confirm linked accounts and support headless setup ([#2113](https://github.com/layervai/qurl-integrations/issues/2113)) ([a1cd90f](https://github.com/layervai/qurl-integrations/commit/a1cd90f4cf1868e42373fceeb9c9440c1b4b5d2a))
+
+## [4.7.0](https://github.com/layervai/qurl-integrations/compare/v4.6.0...v4.7.0) (2026-11-23)
+
+
+### Features
+
+* **cli:** accept protected Windows enrollment files ([#2064](https://github.com/layervai/qurl-integrations/issues/2064)) ([a8ba6f1](https://github.com/layervai/qurl-integrations/commit/a8ba6f1ad3f094586e550f36301c236d51789361))
+
+## [4.6.0](https://github.com/layervai/qurl-integrations/compare/v4.5.0...v4.6.0) (2026-11-23)
+
+
+### Features
+
+* **cli:** report host product in agent registration version ([#2029](https://github.com/layervai/qurl-integrations/issues/2029)) ([f1f0a1b](https://github.com/layervai/qurl-integrations/commit/f1f0a1b364f903b88c1d0a034344be4c2593833f))
+
+
+### Bug Fixes
+
+* **ci:** match CLI production proof to visitor restart behavior ([#2085](https://github.com/layervai/qurl-integrations/issues/2085)) ([9d386fc](https://github.com/layervai/qurl-integrations/commit/9d386fcffbe14d8379bd0fbb99599fc4f2fcfe6e))
+* **cli:** forget limits for confirmed resource tombstones ([#1954](https://github.com/layervai/qurl-integrations/issues/1954)) ([322a47e](https://github.com/layervai/qurl-integrations/commit/322a47e7cb424e41e488092861682f9bbbe46593))
+* **cli:** report server lifetime for limited links ([#1953](https://github.com/layervai/qurl-integrations/issues/1953)) ([4fd8ae6](https://github.com/layervai/qurl-integrations/commit/4fd8ae639ea22843b02d3fef1afd821413c63c3c))
+
+## [4.5.0](https://github.com/layervai/qurl-integrations/compare/v4.4.4...v4.5.0) (2026-11-23)
+
+
+### Features
+
+* **cli:** manage signed app identity per resource ([#2080](https://github.com/layervai/qurl-integrations/issues/2080)) ([b0c852a](https://github.com/layervai/qurl-integrations/commit/b0c852a541a0d5e8468961d147f0f0fac756ccc5))
+
+
+### Bug Fixes
+
+* **cli:** explain hourly invitation email limits ([#2016](https://github.com/layervai/qurl-integrations/issues/2016)) ([0cfdee1](https://github.com/layervai/qurl-integrations/commit/0cfdee16280174ad8b454e0ab8045104e2b0edd4))
+
+## [4.4.4](https://github.com/layervai/qurl-integrations/compare/v4.4.3...v4.4.4) (2026-11-18)
+
+
+### Bug Fixes
+
+* **cli:** return confirmed identity when local publish setup fails ([#2070](https://github.com/layervai/qurl-integrations/issues/2070)) ([bce911c](https://github.com/layervai/qurl-integrations/commit/bce911c97492e7da1b167f42f5beb4522d2f568b))
+
+## [4.4.3](https://github.com/layervai/qurl-integrations/compare/v4.4.2...v4.4.3) (2026-11-16)
+
+
+### Bug Fixes
+
+* **cli:** document Go dependency verification for release builds ([#2060](https://github.com/layervai/qurl-integrations/issues/2060)) ([acbe159](https://github.com/layervai/qurl-integrations/commit/acbe15942be409337a674d1064e961f170c31e01))
+
+## [4.4.2](https://github.com/layervai/qurl-integrations/compare/v4.4.1...v4.4.2) (2026-11-16)
+
+
+### Bug Fixes
+
+* **cli:** release direct UDP compatibility ([#2047](https://github.com/layervai/qurl-integrations/issues/2047)) ([080d407](https://github.com/layervai/qurl-integrations/commit/080d407c3349f6f89aa43939f5f4c63699f8ec85))
+
+## [4.4.1](https://github.com/layervai/qurl-integrations/compare/v4.4.0...v4.4.1) (2026-11-15)
+
+
+### Bug Fixes
+
+* **cli:** use Connector v0.14.6 ([#2042](https://github.com/layervai/qurl-integrations/issues/2042)) ([115b6a0](https://github.com/layervai/qurl-integrations/commit/115b6a013d662eaf90e112ffe4e61d64f10e46fc))
+
+## [4.4.0](https://github.com/layervai/qurl-integrations/compare/v4.3.1...v4.4.0) (2026-11-15)
+
+
+### Features
+
+* **cli:** set CRID credit prices ([#2040](https://github.com/layervai/qurl-integrations/issues/2040)) ([afb7422](https://github.com/layervai/qurl-integrations/commit/afb7422e3f287f660e1aa477b34a13c11de989fb))
+
+## [4.3.1](https://github.com/layervai/qurl-integrations/compare/v4.3.0...v4.3.1) (2026-11-15)
+
+
+### Bug Fixes
+
+* **cli:** accept the stopped Connector conflict in release checks ([#2036](https://github.com/layervai/qurl-integrations/issues/2036)) ([deb373f](https://github.com/layervai/qurl-integrations/commit/deb373f00c4c6ea40710d7f8ca28e2513e70ad88))
+
+## [4.3.0](https://github.com/layervai/qurl-integrations/compare/v4.2.0...v4.3.0) (2026-11-15)
+
+
+### Features
+
+* **cli:** support scheduled invitations ([#2033](https://github.com/layervai/qurl-integrations/issues/2033)) ([b2313bc](https://github.com/layervai/qurl-integrations/commit/b2313bc05c0abb57a35d4b77ddd3ae55a9e3a670))
+
+## [4.2.0](https://github.com/layervai/qurl-integrations/compare/v4.1.0...v4.2.0) (2026-11-13)
+
+
+### Features
+
+* **cli:** add local and account-synced access rules ([#1656](https://github.com/layervai/qurl-integrations/issues/1656)) ([1f8afdb](https://github.com/layervai/qurl-integrations/commit/1f8afdbe105863a51d866be8b02846b1668082bd))
+* **cli:** name Sandbox URL apps from their homepage ([#2020](https://github.com/layervai/qurl-integrations/issues/2020)) ([06c0cf3](https://github.com/layervai/qurl-integrations/commit/06c0cf350e4e7f87ca98e56c4356e909c0d5a694))
+* **cli:** show Stripe account status and add qurl payments disconnect ([#1995](https://github.com/layervai/qurl-integrations/issues/1995)) ([54fc086](https://github.com/layervai/qurl-integrations/commit/54fc08661943b9db62df0b4e378c27a2eeca9843))
+
+
+### Bug Fixes
+
+* **cli:** hide revoked resources from the default list ([#2017](https://github.com/layervai/qurl-integrations/issues/2017)) ([aa85e77](https://github.com/layervai/qurl-integrations/commit/aa85e7799c24475f2e9b5f92eb5d323ef6786981))
+* **cli:** recover unsaved public link limits on republish ([#1951](https://github.com/layervai/qurl-integrations/issues/1951)) ([211d96a](https://github.com/layervai/qurl-integrations/commit/211d96ac3c7299f3697516925e9f4eef72ae174c))
+* **cli:** report partial publication and confirm link settings ([#1952](https://github.com/layervai/qurl-integrations/issues/1952)) ([1d25ad3](https://github.com/layervai/qurl-integrations/commit/1d25ad3b421ff634101b85cab89db7300e668793))
+
+## [4.1.0](https://github.com/layervai/qurl-integrations/compare/v4.0.1...v4.1.0) (2026-11-10)
+
+
+### Features
+
+* **cli:** set a price and connect Stripe from the publisher device ([#1999](https://github.com/layervai/qurl-integrations/issues/1999)) ([0213c22](https://github.com/layervai/qurl-integrations/commit/0213c225316cf856ef666c2f87856c35a708f5c8))
+* **cli:** set a secret origin header on a remote URL resource ([#2012](https://github.com/layervai/qurl-integrations/issues/2012)) ([204c9eb](https://github.com/layervai/qurl-integrations/commit/204c9eb355fdbc1edc40e62bf7edb34e60787678))
+
+## [4.0.1](https://github.com/layervai/qurl-integrations/compare/v4.0.0...v4.0.1) (2026-11-10)
+
+
+### Bug Fixes
+
+* **ci:** keep the CLI Linux lifecycle gate on Ubuntu 24.04 ([#2003](https://github.com/layervai/qurl-integrations/issues/2003)) ([656111e](https://github.com/layervai/qurl-integrations/commit/656111ee35a48223afba5faf0cc7d605ae438c2f))
+* **cli:** require the granted origin for a peer refusal ([#2009](https://github.com/layervai/qurl-integrations/issues/2009)) ([a206c42](https://github.com/layervai/qurl-integrations/commit/a206c42e3f82599ab24ffd104997e098b03c2695))
+
+## [4.0.0](https://github.com/layervai/qurl-integrations/compare/v3.7.1...v4.0.0) (2026-11-07)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** require a public name when publishing ([#1992](https://github.com/layervai/qurl-integrations/issues/1992))
+
+### Features
+
+* **cli:** require a public name when publishing ([#1992](https://github.com/layervai/qurl-integrations/issues/1992)) ([ba6d4a7](https://github.com/layervai/qurl-integrations/commit/ba6d4a72449fd77a60d35c264a25baa4f385e70f))
+
+
+### Bug Fixes
+
+* **cli:** preserve publisher streams through session renewal ([#1984](https://github.com/layervai/qurl-integrations/issues/1984)) ([a0e0ba4](https://github.com/layervai/qurl-integrations/commit/a0e0ba4d07d7b03f4ab47243d146ae22d63d074d))
+
+## [3.7.1](https://github.com/layervai/qurl-integrations/compare/v3.7.0...v3.7.1) (2026-11-03)
+
+
+### Bug Fixes
+
+* **cli:** retain real user service paths in daemon journeys ([#1976](https://github.com/layervai/qurl-integrations/issues/1976)) ([f5079ce](https://github.com/layervai/qurl-integrations/commit/f5079ce6eadfb4cf97c95f82acc4f6069b862ddc))
+
+## [3.7.0](https://github.com/layervai/qurl-integrations/compare/v3.6.1...v3.7.0) (2026-11-03)
+
+
+### Features
+
+* add CRID Stripe payment commands and policy flags ([#1879](https://github.com/layervai/qurl-integrations/issues/1879)) ([3883553](https://github.com/layervai/qurl-integrations/commit/3883553341faa3af51b8f4a13c7980fc0008e08f))
+* **cli:** configure exact email-domain access policies ([#1970](https://github.com/layervai/qurl-integrations/issues/1970)) ([5310365](https://github.com/layervai/qurl-integrations/commit/531036524a1625753b3b6facb1352992abe4b693))
+* **cli:** let host apps name themselves in the User-Agent ([#1657](https://github.com/layervai/qurl-integrations/issues/1657)) ([80ca51a](https://github.com/layervai/qurl-integrations/commit/80ca51a1e5c69d84f6765a6b21c48e0cb637b955))
+* **cli:** show the first-use Terms notice without prompting ([#1730](https://github.com/layervai/qurl-integrations/issues/1730)) ([e05286a](https://github.com/layervai/qurl-integrations/commit/e05286aa7f5252f11b01688f19a84e6f74e2647d))
+
+
+### Bug Fixes
+
+* **cli:** bind daemon control to its state namespace ([#1747](https://github.com/layervai/qurl-integrations/issues/1747)) ([87a9dfe](https://github.com/layervai/qurl-integrations/commit/87a9dfecf60a0cd6fec90589ab2d935f86a633e7))
+* **cli:** confirm committed revocation after stopping local sharing ([#1708](https://github.com/layervai/qurl-integrations/issues/1708)) ([081f004](https://github.com/layervai/qurl-integrations/commit/081f004dcf7ff774ce3467f8057e1270e176c2c7))
+* **cli:** keep daemon diagnostic timestamps unambiguous ([#1852](https://github.com/layervai/qurl-integrations/issues/1852)) ([6989c7d](https://github.com/layervai/qurl-integrations/commit/6989c7ddfa86f929dd54b35b44d5e18d61641d99))
+* **cli:** preserve host product in native daemon jobs ([#1728](https://github.com/layervai/qurl-integrations/issues/1728)) ([7053bb9](https://github.com/layervai/qurl-integrations/commit/7053bb91277502226aa0ee1df2a85f6b867f3b7e)), closes [#1658](https://github.com/layervai/qurl-integrations/issues/1658)
+
+
+### Performance Improvements
+
+* **cli:** cross-compile images with a native compiler ([#1699](https://github.com/layervai/qurl-integrations/issues/1699)) ([4d172bc](https://github.com/layervai/qurl-integrations/commit/4d172bc69e376e0da27cbe5bd2f8a62bb900fd5d))
+
+## [3.6.1](https://github.com/layervai/qurl-integrations/compare/v3.6.0...v3.6.1) (2026-10-24)
+
+
+### Bug Fixes
+
+* **cli:** offer email code, Google and password for account setup ([#1643](https://github.com/layervai/qurl-integrations/issues/1643)) ([ddd5d56](https://github.com/layervai/qurl-integrations/commit/ddd5d56f00cc473c8ae885d9970d4add89c5f7a7))
+
+## [3.6.0](https://github.com/layervai/qurl-integrations/compare/v3.5.0...v3.6.0) (2026-10-22)
+
+
+### Features
+
+* **cli:** add commands for per-CRID preview metadata ([#1587](https://github.com/layervai/qurl-integrations/issues/1587)) ([0c07054](https://github.com/layervai/qurl-integrations/commit/0c07054af9653f5f992490c72941f1c05534bf04))
+* **cli:** publish and manage private consumer access ([#1586](https://github.com/layervai/qurl-integrations/issues/1586)) ([d7373c3](https://github.com/layervai/qurl-integrations/commit/d7373c3ffcba91d610bf64f2a435dcec50cf2020))
+* **cli:** say when a saved copy of the qURL agent skill is too old ([#1582](https://github.com/layervai/qurl-integrations/issues/1582)) ([3e79d0e](https://github.com/layervai/qurl-integrations/commit/3e79d0edece0b215dc403ff04ca52aae5edcc874))
+* **cli:** set a public name for each CRID ([#1598](https://github.com/layervai/qurl-integrations/issues/1598)) ([ffeb4a3](https://github.com/layervai/qurl-integrations/commit/ffeb4a380fa433370cec2e3284dafd27d92b6e65))
+* **cli:** support private Windows file origins ([#1532](https://github.com/layervai/qurl-integrations/issues/1532)) ([eb5c529](https://github.com/layervai/qurl-integrations/commit/eb5c529d26cb1b768bc6d21698ac3cca7af4680a))
+
+
+### Bug Fixes
+
+* **ci:** pin anonymous CRID journey settings ([#1614](https://github.com/layervai/qurl-integrations/issues/1614)) ([2280e94](https://github.com/layervai/qurl-integrations/commit/2280e94073769a19e2de7533a6c0b4542deaaa57))
+* **ci:** prove exact CLI candidates against production before release ([#1607](https://github.com/layervai/qurl-integrations/issues/1607)) ([edd3e76](https://github.com/layervai/qurl-integrations/commit/edd3e760e3ce13b520539dfc1c9dc4c77b6b8feb))
+* **cli:** clean up local routes after confirmed committed revocation ([#1517](https://github.com/layervai/qurl-integrations/issues/1517)) ([c53ae04](https://github.com/layervai/qurl-integrations/commit/c53ae04dd520a274b5e7c5f2f52a1353599846ba))
+* **cli:** explain service-reported publisher verification ([#1608](https://github.com/layervai/qurl-integrations/issues/1608)) ([4cce8b7](https://github.com/layervai/qurl-integrations/commit/4cce8b704e716f4a336429d068a21cc134d250e6))
+* **cli:** explain verified publisher status in help ([#1593](https://github.com/layervai/qurl-integrations/issues/1593)) ([6d1c367](https://github.com/layervai/qurl-integrations/commit/6d1c367effb82bc6506c36c567b4f990acec139f))
+* **cli:** get reads the device key only when the link request sends it ([#1583](https://github.com/layervai/qurl-integrations/issues/1583)) ([af0b4db](https://github.com/layervai/qurl-integrations/commit/af0b4db14cdd91ec85237b84cb457cf4fe87c85f))
+* **cli:** keep the share daemon running after a package upgrade ([#1591](https://github.com/layervai/qurl-integrations/issues/1591)) ([31e5159](https://github.com/layervai/qurl-integrations/commit/31e5159d36635b11e33aff37ade089193a1fef21))
+* **cli:** log a Windows daemon job that cannot be parsed ([#1592](https://github.com/layervai/qurl-integrations/issues/1592)) ([57e8f53](https://github.com/layervai/qurl-integrations/commit/57e8f53b12f1ff6c0ad6fd31b0359d438b29018c))
+* **cli:** qurl access exits with the code its failure means ([#1603](https://github.com/layervai/qurl-integrations/issues/1603)) ([7ab4382](https://github.com/layervai/qurl-integrations/commit/7ab43825ee4714ce563f2fb6a077d2fce94bf1fe))
+* **cli:** use the released production CRID configuration ([#1615](https://github.com/layervai/qurl-integrations/issues/1615)) ([cf627d9](https://github.com/layervai/qurl-integrations/commit/cf627d906916cd78e025ea333dbcc29447bfaaf4))
+* patch Go security and align sandbox fixtures ([#1611](https://github.com/layervai/qurl-integrations/issues/1611)) ([05ea8df](https://github.com/layervai/qurl-integrations/commit/05ea8df07d58362bdecf5260ca5981f4936e4622))
+
 ## [3.5.0](https://github.com/layervai/qurl-integrations/compare/v3.4.1...v3.5.0) (2026-10-09)
 
 

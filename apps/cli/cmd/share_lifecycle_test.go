@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -205,6 +206,8 @@ func (d *journeyDaemon) Ensure(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// JobController.Ensure reloads an existing daemon after durable intent changes.
+	d.manager.Trigger()
 	return nil
 }
 
@@ -532,7 +535,7 @@ func TestWaitForSharingIncludesRedactedDaemonRootCause(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	server := &connectordaemon.IPCServer{
-		SocketPath: stateSocketPath(t, stateDir), Manager: manager, JobVersion: "1/test",
+		StateDir: stateDir, SocketPath: stateSocketPath(t, stateDir), Manager: manager, JobVersion: "1/test",
 	}
 	go func() { done <- server.Run(ctx) }()
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), time.Second)
@@ -591,7 +594,7 @@ func TestWaitForSharingSettlesStartingDiagnosticIntoRetryCause(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	server := &connectordaemon.IPCServer{
-		SocketPath: stateSocketPath(t, stateDir), Manager: manager, JobVersion: "1/test",
+		StateDir: stateDir, SocketPath: stateSocketPath(t, stateDir), Manager: manager, JobVersion: "1/test",
 	}
 	go func() { done <- server.Run(ctx) }()
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), time.Second)
@@ -623,7 +626,7 @@ func TestWaitForSharingReportsMissingDaemonResourceDiagnostic(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	server := &connectordaemon.IPCServer{
-		SocketPath: stateSocketPath(t, stateDir), Manager: manager, JobVersion: "1/test",
+		StateDir: stateDir, SocketPath: stateSocketPath(t, stateDir), Manager: manager, JobVersion: "1/test",
 	}
 	go func() { done <- server.Run(ctx) }()
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), time.Second)
@@ -1275,7 +1278,7 @@ func TestShareInspectKeepsAuthoritativeStoppedStateOverStaleDaemonDiagnostic(t *
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	server := &connectordaemon.IPCServer{
-		SocketPath: stateSocketPath(t, stateDir), Manager: manager, JobVersion: "1/test",
+		StateDir: stateDir, SocketPath: stateSocketPath(t, stateDir), Manager: manager, JobVersion: "1/test",
 	}
 	go func() { done <- server.Run(ctx) }()
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), time.Second)
@@ -2526,17 +2529,22 @@ func TestPublishTargetChangeReconcilesAmbiguousRestart(t *testing.T) {
 	}
 }
 
-// sharingRequests returns what one local publish sent after its first
-// request. The first is always the create request that states the resource's
-// privacy, and the test fails if it is anything else; the rest are the sharing
-// lifecycle requests these tests count.
+// sharingRequests verifies the initial resource create and returns the
+// subsequent requests, excluding the FRP close callback.
 func sharingRequests(t *testing.T, srv *apitest.Server) []apitest.RecordedRequest {
 	t.Helper()
 	requests := srv.Requests()
 	if len(requests) == 0 || requests[0].Method != http.MethodPost || requests[0].Path != "/v1/resources" {
 		t.Fatalf("local publish did not begin with the create request that states privacy: %#v", requests)
 	}
-	return requests[1:]
+	return slices.DeleteFunc(requests[1:], func(request apitest.RecordedRequest) bool {
+		// TODO(upstream-contract): FRP teardown sends this plugin callback to the shared mock.
+		if request.Method != http.MethodPost || request.Path != "/" {
+			return false
+		}
+		query, err := url.ParseQuery(request.Query)
+		return err == nil && query.Get("op") == "CloseProxy"
+	})
 }
 
 func sharingResponse(t *testing.T, srv *apitest.Server, desired string, epoch uint64, connection string) http.HandlerFunc {
@@ -3216,6 +3224,13 @@ func TestForegroundPublishServingTimeoutIsNotMaskedByDaemonCancellation(t *testi
 }
 
 func TestForegroundPublishCancellationDrainsAndStopsOwnedSharing(t *testing.T) {
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) { runForegroundPublishCancellation(t, format) })
+	}
+}
+
+func runForegroundPublishCancellation(t *testing.T, format string) {
+	t.Helper()
 	srv := apitest.NewServer(t)
 	stateDir := foregroundLifecycleStateDir(t, "qurl-fg-")
 	registry, err := openOwnedTestShareRegistry(stateDir)
@@ -3230,15 +3245,17 @@ func TestForegroundPublishCancellationDrainsAndStopsOwnedSharing(t *testing.T) {
 	)
 	srv.Script(http.MethodGet, path, sharingResponse(t, srv, "on", 1, "serving"))
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	started := make(chan struct{})
 	stopped := make(chan struct{})
 	done := make(chan *runResult, 1)
 	go func() {
 		done <- runCLI(t, &runOpts{
-			ctx:           ctx,
-			args:          []string{"--endpoint", srv.URL, "publish", "http://127.0.0.1:3000", "--foreground"},
-			env:           map[string]string{"QURL_API_KEY": testAPIKey},
-			shareRegistry: registry, shareStateDir: stateDir,
+			ctx:              ctx,
+			firstTermsNotice: true,
+			args:             []string{"--endpoint", srv.URL, "-o", format, "publish", "http://127.0.0.1:3000", "--foreground"},
+			env:              map[string]string{"QURL_API_KEY": testAPIKey},
+			shareRegistry:    registry, shareStateDir: stateDir,
 			preflightTarget:  func(context.Context, string, int) error { return nil },
 			localResource:    resolvedLocalResource(srv, false),
 			foregroundDaemon: foregroundIPCTestDaemon(started, stopped),
@@ -3260,6 +3277,22 @@ func TestForegroundPublishCancellationDrainsAndStopsOwnedSharing(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	// The foreground command is still running: JSON must already be delivered
+	// and recorded, not delayed until this command exits on cancellation.
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		shown, err := connectorstate.TermsNoticeShown(stateDir, termsVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shown {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("foreground notice was not recorded while serving")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	cancel()
 	var res *runResult
 	select {
@@ -3274,6 +3307,17 @@ func TestForegroundPublishCancellationDrainsAndStopsOwnedSharing(t *testing.T) {
 	case <-stopped:
 	default:
 		t.Fatal("foreground daemon was not joined before command returned")
+	}
+	if format == "json" {
+		var document map[string]any
+		if err := json.Unmarshal(res.stdout.Bytes(), &document); err != nil {
+			t.Fatal(err)
+		}
+		if document["terms_notice"] != termsNotice {
+			t.Fatal("foreground JSON lost notice")
+		}
+	} else if !strings.Contains(res.stderr.String(), termsNotice) {
+		t.Fatal("foreground text lost notice")
 	}
 	requests := sharingRequests(t, srv)
 	if len(requests) != 4 || requests[3].Method != http.MethodPut {
@@ -3319,7 +3363,7 @@ func foregroundIPCTestDaemon(started, stopped chan struct{}) func(context.Contex
 		done := make(chan error, 1)
 		go func() {
 			done <- (&connectordaemon.IPCServer{
-				SocketPath: path, Manager: manager, JobVersion: jobVersion,
+				StateDir: stateDir, SocketPath: path, Manager: manager, JobVersion: jobVersion,
 			}).Run(runCtx)
 		}()
 		readyCtx, cancelReady := context.WithTimeout(ctx, 2*time.Second)
@@ -3438,11 +3482,11 @@ func startExternalJourneyDaemon(t *testing.T, daemon *journeyDaemon, stateDir, e
 	admissionsBefore := daemon.admitter.admissions()
 	ctx, cancel := context.WithCancel(context.Background())
 	daemon.manager, daemon.cancel, daemon.done = manager, cancel, make(chan error, 1)
-	version, err := connectordaemon.JobVersion(daemon.version, connectordaemon.GroupModeSingle)
+	version, err := connectordaemon.JobVersion(daemon.version, connectordaemon.GroupModeSingle, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &connectordaemon.IPCServer{SocketPath: stateSocketPath(t, stateDir), Manager: manager, JobVersion: version}
+	server := &connectordaemon.IPCServer{StateDir: stateDir, SocketPath: stateSocketPath(t, stateDir), Manager: manager, JobVersion: version}
 	go func() { daemon.done <- server.Run(ctx) }()
 	controller, err := connectordaemon.NewJobController(stateDir, t.TempDir(), daemon.version, endpoint, connectordaemon.GroupModeSingle, connectorstate.RuntimeSupervisionExternal, func() (qurl.HubBootstrap, error) {
 		t.Error("external lifecycle resolved native job deployment")
@@ -4071,5 +4115,95 @@ func TestLocalPublishRejectsDivergentConnectorResource(t *testing.T) {
 	})
 	if res.code == 0 || res.stdout.Len() != 0 || !strings.Contains(res.stderr.String(), "does not match the Connector resource") {
 		t.Fatalf("divergent Connector resource accepted: %s", res.stderr.String())
+	}
+}
+
+// A committed revoke may fail its protection proof. Withdraw a confirmed
+// revoked route without hiding the error that tells the caller to retry.
+func TestDeleteFailureWithdrawsOnlyConfirmedRevokedShare(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		deleteStatus   int
+		resourceStatus string
+		reloadErr      error
+		wantExit       int
+		wantWithdraw   bool
+	}{
+		{name: "revoked", deleteStatus: 503, resourceStatus: "revoked", wantExit: exitcode.Unavailable, wantWithdraw: true},
+		{name: "cleanup failure preserves retry", deleteStatus: 503, resourceStatus: "revoked", reloadErr: connectordaemon.ErrAlreadyRunning, wantExit: exitcode.Unavailable, wantWithdraw: true},
+		{name: "active", deleteStatus: 503, resourceStatus: "active", wantExit: exitcode.Unavailable},
+		{name: "read unavailable", deleteStatus: 503, resourceStatus: "unavailable", wantExit: exitcode.Unavailable},
+		{name: "server failure", deleteStatus: 500, resourceStatus: "revoked", wantExit: exitcode.ServerError, wantWithdraw: true},
+		{name: "forbidden", deleteStatus: 403, resourceStatus: "revoked", wantExit: exitcode.Forbidden},
+		{name: "rate limited", deleteStatus: 429, resourceStatus: "revoked", wantExit: exitcode.RateLimited},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			srv := apitest.NewServer(t)
+			const deleteDetail = "Delete did not confirm protection; retry to confirm."
+			srv.Script(http.MethodDelete, "/v1/resources/"+srv.Key.CRID, func(w http.ResponseWriter, _ *http.Request) {
+				apitest.WriteProblem(t, w, test.deleteStatus, "delete_failed", "Delete Failed", deleteDetail)
+			})
+			srv.Script(http.MethodGet, "/v1/resources/"+srv.Key.CRID, func(w http.ResponseWriter, _ *http.Request) {
+				if test.resourceStatus == "unavailable" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				apitest.WriteEnvelope(t, w, http.StatusOK, map[string]any{"resource": map[string]any{
+					"resource_id": srv.Key.ResourceID, "crid": srv.Key.CRID, "type": "tunnel", "status": test.resourceStatus,
+					"desired_state": "off", "serving_epoch": 1,
+				}}, nil)
+			})
+			stateDir := connectorStateTestDir(t)
+			t.Setenv("QURL_CONNECTOR_STATE_DIR", stateDir)
+			registry, err := openOwnedTestShareRegistry(stateDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			local := localShareFixture(srv)
+			seedLocalConnectorResourceBinding(t, stateDir, &local)
+			if err := registry.Put(context.Background(), &local); err != nil {
+				t.Fatal(err)
+			}
+			daemon := &recordingShareDaemon{reloadErr: test.reloadErr}
+			res := runCLI(t, &runOpts{
+				args:          []string{"--endpoint", srv.URL, "delete", srv.Key.CRID, "--yes"},
+				env:           map[string]string{"QURL_API_KEY": testAPIKey, "QURL_CONNECTOR_STATE_DIR": stateDir},
+				shareRegistry: registry, shareStateDir: stateDir, shareDaemon: daemon,
+			})
+			if res.code != test.wantExit || !strings.Contains(res.stderr.String(), deleteDetail) {
+				t.Fatalf("exit=%d stderr=%q; want exit %d and original delete error", res.code, res.stderr.String(), test.wantExit)
+			}
+			mustEmptyStdout(t, res)
+			if test.reloadErr != nil && !strings.Contains(res.stderr.String(), "local sharing cleanup did not finish") {
+				t.Fatalf("cleanup failure was hidden: %s", res.stderr.String())
+			}
+			_, err = registry.Get(context.Background(), srv.Key.CRID)
+			if test.wantWithdraw {
+				if !errors.Is(err, os.ErrNotExist) || daemon.reloads != 1 || daemon.ensures != 0 {
+					t.Fatalf("revoked route not withdrawn: err=%v daemon=%+v", err, daemon)
+				}
+				assertLocalConnectorResourceRetired(t, stateDir, local.ConnectorID)
+			} else {
+				if err != nil || daemon.reloads != 0 || daemon.ensures != 0 {
+					t.Fatalf("unconfirmed share changed: err=%v daemon=%+v", err, daemon)
+				}
+				store, err := connectorstate.Open(stateDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = store.Close() }()
+				_, retired, found, err := store.ConnectorResourceBinding(context.Background(), local.ConnectorID)
+				if err != nil || !found || retired {
+					t.Fatalf("unconfirmed binding changed: found=%t retired=%t err=%v", found, retired, err)
+				}
+			}
+			if test.deleteStatus < 500 {
+				for _, request := range srv.Requests() {
+					if request.Method == http.MethodGet && request.Path == "/v1/resources/"+srv.Key.CRID {
+						t.Fatal("unambiguous client failure triggered a resource readback")
+					}
+				}
+			}
+		})
 	}
 }

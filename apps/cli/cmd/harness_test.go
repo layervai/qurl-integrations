@@ -103,13 +103,19 @@ type runOpts struct {
 	stdin io.Reader
 	inTTY bool
 	tty   bool // stdout+stderr TTY-ness
+	// hiddenInput is what is typed at a hidden prompt, without its line
+	// ending; nil fails a test that reads one.
+	hiddenInput *string
 
 	configDir string
+	// Existing fixtures represent an install that already saw the current Terms.
+	firstTermsNotice bool
 	// home is the home directory the invocation looks under for a saved copy
 	// of the qURL agent skill. Empty means it does not look, so no test
 	// reads the home directory of the person who runs the suite.
-	home   string
-	sleeps *[]time.Duration
+	home       string
+	sleeps     *[]time.Duration
+	retrySleep func(time.Duration) // optional assertion at a command/transport retry boundary
 	// realSleep leaves the production sleep path in place instead of
 	// injecting a test double, so the API transport waits out its bounded
 	// 429 retries (Retry-After included) on its own context-aware timer.
@@ -166,10 +172,8 @@ type runOpts struct {
 	// with a link request that gives no answer until its context ends, so
 	// the limit runs out without a real wait.
 	linkTimeoutBeforeShare time.Duration
-	// linkSite is the origin this install knows as its link site. Empty
-	// leaves the production wiring in place, which reads the injected
-	// environment only and so knows no site unless a test names a settings
-	// file there.
+	// linkSite is the injected link origin. Empty explicitly tests an install
+	// whose custom deployment names no link site.
 	linkSite string
 
 	// ctx, when non-nil, replaces context.Background() so a test can cancel a
@@ -279,6 +283,7 @@ func runCLI(t *testing.T, o *runOpts) *runResult {
 	browser.stdout = &res.stdout
 
 	root, opts := newRoot("test", streams, func(g *globalOpts) {
+		g.termsNoticeHandled = !o.firstTermsNotice
 		// Exercise the injected background-job/daemon boundary on every host. The
 		// separate platform-contract test keeps unsupported hosts fail-closed.
 		g.backgroundShareGOOS = o.platformGOOS
@@ -320,6 +325,13 @@ func runCLI(t *testing.T, o *runOpts) *runResult {
 			g.resolveHubBootstrap = func() (qurl.HubBootstrap, error) { return qurl.HubBootstrap{}, nil }
 		}
 		g.openBrowser = browser.open
+		g.readHidden = func() ([]byte, error) {
+			if o.hiddenInput == nil {
+				t.Error("the command read hidden terminal input, and the test gave none")
+				return nil, io.EOF
+			}
+			return []byte(*o.hiddenInput), nil
+		}
 		switch {
 		case o.egress != nil:
 			g.httpClient = o.egress.client()
@@ -378,10 +390,10 @@ func runCLI(t *testing.T, o *runOpts) *runResult {
 			g.readDeviceKey = o.readDeviceKey
 		}
 		g.linkTimeoutBeforeShare = o.linkTimeoutBeforeShare
-		if o.linkSite != "" {
-			g.linkSite = func() string { return o.linkSite }
-		}
+		g.linkSite = func() string { return o.linkSite }
 		switch {
+		case o.retrySleep != nil:
+			g.sleep = o.retrySleep
 		case o.sleeps != nil:
 			g.sleep = func(d time.Duration) { *o.sleeps = append(*o.sleeps, d) }
 		case o.realSleep:
