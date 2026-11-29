@@ -230,7 +230,7 @@ func (h *Handler) processLifecyclePurgeJob(ctx context.Context, job *LifecyclePu
 			return errors.New("durable lifecycle purge requires a workspace-state deleter")
 		}
 	}
-	// shortcut: oversized partitions restart on retry; add persisted cursors if measured jobs cannot drain before redrive.
+	// shortcut: oversized jobs, including many Grid partitions, restart on retry; add persisted cursors if measured jobs cannot drain before redrive.
 	var failures []error
 	log := slog.With("surface", "lifecycle")
 	for _, id := range job.WorkspaceIDs {
