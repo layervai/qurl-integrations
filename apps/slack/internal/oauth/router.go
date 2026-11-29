@@ -207,7 +207,7 @@ type WorkspaceMapping struct {
 // first admin. Optional — when nil (admin storage disabled) the callback
 // skips the bind with a slog.Warn so the API-key surface stays functional.
 type AdminStore interface {
-	BindWorkspace(ctx context.Context, m *WorkspaceMapping, seedAdmin string) error
+	BindWorkspace(ctx context.Context, m *WorkspaceMapping) error
 }
 
 // BindConflictCode names the slackdata.Error.Code values BindWorkspace
@@ -383,6 +383,7 @@ type WorkspaceStore interface {
 	APIKeyID(ctx context.Context, workspaceID string) (keyID string, err error)
 	APIKeyIdentity(ctx context.Context, workspaceID string) (keyID, qurlAccountID string, err error)
 	SetAPIKeyWithMetadata(ctx context.Context, workspaceID, apiKey, keyID, keyPrefix, qurlAccountID, configuredBy string) error
+	SetInitialAPIKeyWithMetadata(ctx context.Context, workspaceID, apiKey, keyID, keyPrefix, qurlAccountID, configuredBy string) error
 	DeleteAPIKey(ctx context.Context, workspaceID string) error
 }
 
