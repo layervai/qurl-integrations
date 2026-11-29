@@ -26,6 +26,7 @@ jest.mock('../src/webhook-subscriptions', () => ({
   ensureDefaultOwnerCacheEntry: mockEnsureDefaultOwnerCacheEntry,
   removeGuild: mockRemoveGuild,
   resolveDefaultOwnerForApiKey: mockResolveDefaultOwnerForApiKey,
+  resolveConnectorOwnerForApiKey: jest.fn().mockResolvedValue(null),
   isPrimed: () => true,
   getSecretForOwner: () => null,
   start: jest.fn(),
@@ -557,6 +558,7 @@ describe('setup wait and shutdown drain', () => {
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     const exit = jest.fn(code => order.push(`exit:${code}`));
     const globals = {
+      identifyFatalRequested: fatal, mintFailureCanaryTimer: null, clearInterval,
       isShuttingDown: false, httpServer: {}, logger: { info: mockInfo, warn: mockWarn, error: mockError },
       tryClose: async () => { order.push('http'); await sleep(fatal ? 5000 : 6000); },
       stopServerIntervals: () => order.push('intervals'),

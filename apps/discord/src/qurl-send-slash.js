@@ -1,3 +1,4 @@
+const { classifyMintFailure, emitMintFailureAudit } = require('./mint-failure-audit');
 const {
   MessageFlags,
   EmbedBuilder,
@@ -28,6 +29,7 @@ const {
   MAX_FILE_SIZE,
   MINT_BATCH_SIZE,
   REVOKE_BATCH_MAX_IDS,
+  REVOKE_CHILD_BATCH_SIZE,
   MAX_OVERFLOW_REVOKE_IDS,
   MAX_CONCURRENT_MONITORS,
   DISCORD_MEMBERS_PAGE_SIZE,
@@ -149,54 +151,7 @@ function largeSendThreshold() {
 // categories or earn a new top-level category with a clear
 // dimensional purpose (e.g. a future "rate_limit" if we add upstream
 // 429 handling).
-function classifyMintFailure(error) {
-  if (!error) return 'unknown';
-  // AbortError is ambiguous: undici/fetch raises it on deadline-fired
-  // aborts AND on user-cancellations. error.cause is the only reliable
-  // disambiguator — bucket as `timeout` only when cause corroborates a
-  // timeout signal; otherwise fall through to `unknown` so a future
-  // cancel-button adoption doesn't silently mis-bucket cancellations
-  // as timeouts.
-  if (error.name === 'AbortError') {
-    const causeStr = String((error.cause && (error.cause.message || error.cause)) || '');
-    // Word-anchored to drop strange concatenations like "rtimeout" or
-    // "timeouted" — but it does NOT defend against "not due to timeout"
-    // because "timeout" is still a complete word in that string. The
-    // false-positive class for negation-containing causes is acceptable
-    // because real timeout-driven aborts in undici raise TimeoutError
-    // (handled by the name/code branch below) rather than AbortError; this
-    // branch defends against libraries that use controller.abort('timeout')
-    // as their deadline signal, where the cause is the deliberate marker.
-    // This returns BEFORE the status check below — an abort's error.status
-    // (if it somehow carried one) is not meaningful, so abort disambiguation
-    // deliberately takes priority over status classification.
-    if (/\btimed?\s*out\b/i.test(causeStr)) return 'timeout';
-    return 'unknown';
-  }
-  // libuv socket codes + undici/fetch TimeoutError DOMException — all
-  // unambiguous deadline-shaped failures. The message-regex branch was
-  // removed: `/timeout/i.test(error.message)` over-matched
-  // any string containing the substring "timeout" (e.g. "not a timeout
-  // related error") and a future upstream message like "completed
-  // after timeout retry" would mis-bucket. The name/code paths above
-  // cover every real shape we've seen.
-  if (error.code === 'ETIMEDOUT' || error.code === 'ECONNABORTED' ||
-      error.name === 'TimeoutError') {
-    return 'timeout';
-  }
-  // The connector answered 200 but its own upstream qURL create failed; name
-  // that hop instead of bucketing on the upstream status. Gated on the local
-  // redaction marker only assertUploadResult sets, never on apiCode alone:
-  // other paths parse apiCode out of response bodies, so a 5xx body claiming
-  // `qurl_creation_failed` must still bucket as upstream_5xx.
-  if (error.apiDetailRedacted === true && error.apiCode === 'qurl_creation_failed') {
-    return 'upstream_create_failed';
-  }
-  const status = error.status ?? 0;
-  if (status >= 500 && status < 600) return 'upstream_5xx';
-  if (status >= 400 && status < 500) return 'upstream_4xx';
-  return 'unknown';
-}
+
 
 // Only an apiDetail that connector.js bounded and redacted itself
 // (assertUploadResult → redactUploadApiDetail, which sets apiDetailRedacted)
@@ -215,20 +170,7 @@ function logSafeApiDetail(error) {
 // drift on the skip rule or field shape. Adding a fourth call site
 // goes through here too — owns both the contract and the cardinality
 // discipline in one place. See #276.
-function emitMintFailureAudit(error, { sendId, kind }) {
-  if (error && error.apiCode === 'quota_exceeded') return;
-  logger.audit(AUDIT_EVENTS.QURL_SEND_CREATE_LINK_FAILURE, {
-    send_id: sendId,
-    reason: classifyMintFailure(error),
-    // `?? null` (not `|| null`) preserves an empty-string `apiCode` —
-    // `|| null` would collapse it to null and lose a forensic dimension.
-    // (Status 0 doesn't apply: native fetch throws on transport errors
-    // rather than returning a 0-status response.)
-    api_code: error?.apiCode ?? null,
-    status_code: error?.status ?? null,
-    kind,
-  });
-}
+
 
 // Shared helper: many Discord API calls (edits, updates, follow-ups) are
 // best-effort — if the interaction token expired or Discord is briefly
@@ -7322,6 +7264,16 @@ function renderSendConfirm({
 // always pass resolveSenderAlias(interaction), which has its own
 // DISPLAY_NAME_FALLBACK, so a forgotten 4th arg still renders
 // gracefully on the recipient side.
+function revokeWorkUnits(byResource) {
+  return [...byResource].flatMap(([resourceId, children]) => {
+    const units = [];
+    for (let i = 0; i < children.length; i += REVOKE_CHILD_BATCH_SIZE) {
+      units.push([resourceId, children.slice(i, i + REVOKE_CHILD_BATCH_SIZE)]);
+    }
+    return units;
+  });
+}
+
 async function revokeAllLinks(sendId, senderDiscordId, apiKey, senderAlias = DISPLAY_NAME_FALLBACK) {
   // Stop destructive work before the 13-minute interaction result deadline.
   const workDeadline = Date.now() + REVOKE_WORK_DEADLINE_MS;
@@ -7368,7 +7320,7 @@ async function revokeAllLinks(sendId, senderDiscordId, apiKey, senderAlias = DIS
     list.push({ recipientId: item.recipient_discord_id, qurlId });
     byResource.set(item.resource_id, list);
   }
-  const resourceEntries = [...byResource.entries()];
+  const resourceEntries = revokeWorkUnits(byResource);
   const totalUsers = new Set(items.map(it => it.recipient_discord_id)).size;
 
   const successUserIds = [];
@@ -7426,7 +7378,8 @@ async function revokeAllLinks(sendId, senderDiscordId, apiKey, senderAlias = DIS
   // affected recipients in a separate field while keeping finalization
   // fail-closed.
   const auditTotal = byResource.size;
-  const auditSuccess = results.filter(r => r.status === 'fulfilled').length;
+  const failedResources = new Set(resourceEntries.filter((_, i) => results[i].status === 'rejected').map(([id]) => id));
+  const auditSuccess = auditTotal - failedResources.size;
   const unresolvableRecipients = invalidResourceRecipientIds.size;
   const fullyConfirmed = auditSuccess === auditTotal && unresolvableRecipients === 0;
 

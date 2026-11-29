@@ -1,5 +1,6 @@
 const config = require('./config');
 const logger = require('./logger');
+const { startMintFailureCanary } = require('./mint-failure-canary');
 const { isPositiveFinite } = require('./utils/time');
 const { client, GATEWAY_INTENTS_BITFIELD, refreshCache, shutdown: discordShutdown } = require('./discord');
 const { registerCommands, handleCommand } = require('./commands');
@@ -637,7 +638,9 @@ process.on('uncaughtException', error => {
 let httpServer = null;
 let gatewayHeartbeatTimer = null;
 let activeGuildCountTimer = null;
+let mintFailureCanaryTimer = null;
 let isShuttingDown = false;
+let identifyFatalRequested = false;
 
 async function gracefulShutdownTeardown({
   awaitControlChannelServer = true,
@@ -645,6 +648,8 @@ async function gracefulShutdownTeardown({
   awaitGatewayLeader = true,
 } = {}) {
   dispatchProbe?.stop();
+  clearInterval(mintFailureCanaryTimer);
+  mintFailureCanaryTimer = null;
   // Wait for in-flight HTTP requests to drain — server.close() is async,
   // and process.exit() called immediately after would truncate an OAuth
   // callback mid-flight, leaving the admin's /qurl-admin setup without a
@@ -760,6 +765,7 @@ async function gracefulShutdown(code = 0, {
     // Keep 10s for prior teardown, 10s for links, and 5s for final storage close.
     // TODO(upstream-contract): managed Fargate tasks allow 30s before SIGKILL.
     ceilingMs: awaitGatewayLeader ? 25_000 : 10_000,
+    isFatalRequested: () => identifyFatalRequested,
     claimShutdown: () => {
       if (isShuttingDown) return false;
       isShuttingDown = true;
@@ -776,6 +782,7 @@ async function gracefulShutdown(code = 0, {
 }
 
 function gatewayFatalShutdown() {
+  identifyFatalRequested = true;
   return runGatewayFatalShutdown({
     gracefulShutdown,
     getConnectionWatchdog: () => connectionWatchdog,
@@ -805,6 +812,7 @@ async function pushHandoffShutdown(code = 0) {
   stopAcceptingGuildWebhookSubscriptions();
   await runPushHandoffShutdown({
     code, gatewayLeader, connectionWatchdog, eventPublisher, logger,
+    isFatalRequested: () => identifyFatalRequested,
   });
 }
 
@@ -1126,6 +1134,12 @@ async function start() {
       // teardown that's already in flight).
       httpServer = null;
       gracefulShutdown(1);
+    });
+  }
+
+  if (!isShuttingDown) {
+    mintFailureCanaryTimer = startMintFailureCanary({
+      enabled: config.MINT_FAILURE_CANARY_ENABLED, endpoint: config.QURL_ENDPOINT,
     });
   }
 

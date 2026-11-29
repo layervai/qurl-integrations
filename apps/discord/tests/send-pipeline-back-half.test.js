@@ -167,7 +167,6 @@ jest.mock('../src/flow-state', () => ({
 }));
 
 
-
 const { _test } = require('../src/commands');
 const logger = require('../src/logger');
 const { resourceIdLogRef } = require('../src/utils/resource-id');
@@ -258,6 +257,8 @@ const POLL_INTERVAL = 15000;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockMintLinks.mockReset();
+  mockRevokeMintedLinks.mockReset();
   mockDb.markSendRevoking.mockReset();
   mockDb.markSendRevoking.mockResolvedValue(true);
   mockDb.markSendRevoked.mockReset();
@@ -895,7 +896,7 @@ describe('revokeAllLinks', () => {
       resource_id: 'res-1', recipient_discord_id: `bulk-user${i}`, qurl_id,
     })));
     const realRevoke = jest.requireActual('../src/connector').revokeMintedLinks;
-    mockRevokeMintedLinks.mockImplementationOnce(realRevoke);
+    mockRevokeMintedLinks.mockImplementation(realRevoke);
     const batches = [];
     globalThis.fetch = jest.fn(async (url, options) => {
       expect(url).toBe('https://connector.fixture.invalid/api/revoke_links');
@@ -920,6 +921,22 @@ describe('revokeAllLinks', () => {
       globalThis.fetch = previousFetch;
       config.CONNECTOR_URL = previousUrl;
     }
+  });
+
+  it('attempts later shared-resource chunks after a middle failure and reports confirmed recipients', async () => {
+    mockDb.getSendItems.mockResolvedValueOnce(Array.from({ length: 30 }, (_, i) => ({
+      resource_id: 'res-1', qurl_id: `q_${i}`, recipient_discord_id: `user-${i}`,
+    })));
+    mockRevokeMintedLinks.mockImplementation(async (_, ids) => {
+      if (ids.includes('q_10')) throw new Error('middle chunk failed');
+    });
+    const result = await revokeAllLinks('send-1', 'sender-1', 'apikey');
+    expect(mockRevokeMintedLinks).toHaveBeenCalledTimes(3);
+    expect(mockRevokeMintedLinks).toHaveBeenLastCalledWith('res-1', Array.from({ length: 10 }, (_, i) => `q_${i + 20}`), 'apikey', { signal: expect.any(AbortSignal) });
+    expect(result).toMatchObject({ success: 20, total: 30, failureUserIds: Array.from({ length: 10 }, (_, i) => `user-${i + 10}`) });
+    expect(result.successUserIds).toEqual(expect.arrayContaining(['user-0', 'user-29']));
+    expect(mockDb.markSendRevoked).not.toHaveBeenCalled();
+    expect(logger.audit).toHaveBeenCalledWith(require('../src/constants').AUDIT_EVENTS.REVOKE_FAILED, expect.objectContaining({ success: 0, total: 1 }));
   });
 
   it('leaves the send retryable when the connector cannot confirm a child revoke', async () => {
@@ -2055,6 +2072,32 @@ describe('handleAddRecipients — pre-flight guards', () => {
       'addRecipients refused invalid expires_in',
       expect.objectContaining({ sendId: 'send-1', expiresIn: String(expiresIn) }),
     );
+  });
+});
+
+describe('handleAddRecipients — persisted duration bound', () => {
+  it.each(['file', 'location'])('refuses an overlong saved %s timer before HTTP or minting', async kind => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = jest.fn();
+    const actualConnector = jest.requireActual('../src/connector');
+    const payload = kind === 'file'
+      ? { attachment_url: 'https://cdn.discordapp.com/x.png', attachment_name: 'x.png', attachment_content_type: 'image/png' }
+      : { actual_url: 'https://maps.example.test/place', location_name: 'Place' };
+    mockDb.getSendConfig.mockResolvedValueOnce({ connector_resource_id: 'res-1', expires_in: '30m', self_destruct_seconds: 3601, ...payload });
+    if (kind === 'file') mockDownloadAndUpload.mockImplementationOnce(actualConnector.downloadAndUpload);
+    else mockUploadJsonToConnector.mockImplementationOnce(actualConnector.uploadJsonToConnector);
+    try {
+      const result = await handleAddRecipients('send-duration', makeUsersCollection([{ id: 'u1', username: 'Alice', bot: false }]), makeInteraction(), 'apikey');
+      expect(result.newLinks).toEqual([]);
+      expect(result.delivered).toBe(0);
+      expect(kind === 'file' ? mockDownloadAndUpload : mockUploadJsonToConnector).toHaveBeenCalledTimes(1);
+      expect(kind === 'file' ? mockUploadJsonToConnector : mockDownloadAndUpload).not.toHaveBeenCalled();
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+      expect(mockMintLinks).not.toHaveBeenCalled();
+      expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });
 
@@ -3529,6 +3572,22 @@ describe('handleAddRecipients — DB failure mid-flow', () => {
     expect(mockRevokeMintedLinks).toHaveBeenCalledWith('res-new', ['q_aaaaaaaaaa1'], 'apikey');
   });
 
+  it('attempts every fresh child chunk after middle cleanup failures and counts distinct resources', async () => {
+    const ids = Array.from({ length: 40 }, (_, i) => `q_${i}`);
+    mockRevokeMintedLinks.mockImplementation(async (_, chunk) => {
+      if (chunk.includes('q_10') || chunk.includes('q_20')) throw new Error('middle chunk failed');
+    });
+    await cleanupFreshMintedLinks(ids.map(qurlId => ({ resourceId: 'res-1', qurlId })), 'apikey', 'send-1', { rowsMayHavePersisted: false });
+    expect(mockRevokeMintedLinks).toHaveBeenCalledTimes(4);
+    expect(mockRevokeMintedLinks).toHaveBeenLastCalledWith('res-1', ids.slice(30), 'apikey');
+    expect(logger.error).toHaveBeenCalledWith('Failed to clean up freshly minted qURL links', expect.objectContaining({
+      failed_count: 2, total: 4, failures: [
+        { resource_ref: resourceIdLogRef('res-1'), qurl_ids: ids.slice(10, 20), error: 'middle chunk failed' },
+        { resource_ref: resourceIdLogRef('res-1'), qurl_ids: ids.slice(20, 30), error: 'middle chunk failed' },
+      ],
+    }));
+  });
+
   it('still revokes identifiable fresh children when one cleanup row lacks an id', async () => {
     await cleanupFreshMintedLinks([
       { resourceId: 'res-new', qurlId: 'q_aaaaaaaaaa1' },
@@ -3658,6 +3717,7 @@ describe('handleAddRecipients — DB failure mid-flow', () => {
     expect(mockRevokeMintedLinks.mock.calls.map(call => call[0])).toEqual(
       Array(10).fill('res-0'),
     );
+    expect(mockRevokeMintedLinks.mock.calls.every(call => call[0] === 'res-0' && call[1].length === 10)).toBe(true);
   });
 });
 
@@ -3881,6 +3941,22 @@ describe('mintLinksInBatches', () => {
         error: 'connector unavailable',
       }],
     });
+  });
+
+  it('attempts later compensation chunks after a middle revoke failure', async () => {
+    const ids = Array.from({ length: 30 }, (_, i) => `q_${i}`);
+    for (let i = 0; i < 30; i += 10) mockMintLinks.mockResolvedValueOnce(ids.slice(i, i + 10).map(qurl_id => ({ qurl_id, qurl_link: 'https://q.test/link', expires_at: new Date(Date.now() + 86400000).toISOString() })));
+    const failure = new Error('fourth mint failed');
+    mockMintLinks.mockRejectedValueOnce(failure);
+    mockRevokeMintedLinks.mockImplementation(async (_, chunk) => {
+      if (chunk.includes('q_10')) throw new Error('middle chunk failed');
+    });
+    await expect(mintLinksInBatches({ initialResourceId: 'res-1', recipientCount: 31, apiKey: 'apikey' })).rejects.toBe(failure);
+    expect(mockRevokeMintedLinks).toHaveBeenCalledTimes(3);
+    expect(mockRevokeMintedLinks).toHaveBeenLastCalledWith('res-1', ids.slice(20), 'apikey');
+    expect(logger.error).toHaveBeenCalledWith('Failed to revoke links after a mint failure', expect.objectContaining({
+      failed_count: 1, total: 3, failures: [{ resource_ref: resourceIdLogRef('res-1'), qurl_ids: ids.slice(10, 20), error: 'middle chunk failed' }],
+    }));
   });
 
   it('surfaces the invalid-qurl_id error, not a TypeError, for a null mint entry', async () => {
