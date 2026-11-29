@@ -196,18 +196,22 @@ func (h *Handler) runLifecyclePurgeWorker(ctx context.Context) {
 		if delivery == nil {
 			continue
 		}
+		partitionCount := 0
+		if delivery.Job != nil {
+			partitionCount = len(delivery.Job.WorkspaceIDs) + len(delivery.Job.AgentStateOnlyIDs)
+		}
 		jobCtx, cancel := context.WithTimeout(ctx, lifecyclePurgeJobTimeout)
 		err = h.processLifecyclePurgeJob(jobCtx, delivery.Job)
 		cancel()
 		if err != nil {
-			slog.Error("durable lifecycle purge incomplete; delivery retained for replay", "cleanup_action_required", true, "error", err, "partition_count", len(delivery.Job.WorkspaceIDs)+len(delivery.Job.AgentStateOnlyIDs))
+			slog.Error("durable lifecycle purge incomplete; delivery retained for replay", "cleanup_action_required", true, "error", err, "partition_count", partitionCount)
 			continue
 		}
 		deleteCtx, deleteCancel := context.WithTimeout(ctx, 5*time.Second)
 		err = h.cfg.LifecyclePurgeQueue.Delete(deleteCtx, delivery.Receipt)
 		deleteCancel()
 		if err != nil {
-			slog.Error("lifecycle purge queue completion failed; delivery retained for replay", "cleanup_action_required", true, "error", err, "partition_count", len(delivery.Job.WorkspaceIDs)+len(delivery.Job.AgentStateOnlyIDs))
+			slog.Error("lifecycle purge queue completion failed; delivery retained for replay", "cleanup_action_required", true, "error", err, "partition_count", partitionCount)
 		}
 	}
 }

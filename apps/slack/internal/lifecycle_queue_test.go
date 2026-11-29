@@ -351,25 +351,29 @@ func TestLifecycleQueueRealSDKLoopbackProtocol(t *testing.T) {
 }
 
 func TestLifecycleWorkerRetainsFailedPurgeWithoutCompletingDelivery(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	received := false
-	queue := &lifecycleQueueStub{
-		receive: func(context.Context) (*LifecyclePurgeDelivery, error) {
-			if received {
-				cancel()
-				return nil, context.Canceled
+	for name, job := range map[string]*LifecyclePurgeJob{"malformed delivery": nil, "missing stores": lifecycleJobFixture()} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			received := false
+			queue := &lifecycleQueueStub{
+				receive: func(context.Context) (*LifecyclePurgeDelivery, error) {
+					if received {
+						cancel()
+						return nil, context.Canceled
+					}
+					received = true
+					return &LifecyclePurgeDelivery{Job: job, Receipt: "retained"}, nil
+				},
+				delete: func(context.Context, string) error { t.Fatal("incomplete purge acknowledged"); return nil },
 			}
-			received = true
-			return &LifecyclePurgeDelivery{Job: lifecycleJobFixture(), Receipt: "retained"}, nil
-		},
-		delete: func(context.Context, string) error { t.Fatal("incomplete purge acknowledged"); return nil },
-	}
-	// Missing mandatory stores forces a terminal processing error before any deletion.
-	h := NewHandler(Config{BaseContext: ctx, LifecyclePurgeQueue: queue})
-	h.runLifecyclePurgeWorker(ctx)
-	if !received {
-		t.Fatal("worker never received delivery")
+			// Missing mandatory stores forces a terminal processing error before any deletion.
+			h := NewHandler(Config{BaseContext: ctx, LifecyclePurgeQueue: queue})
+			h.runLifecyclePurgeWorker(ctx)
+			if !received {
+				t.Fatal("worker never received delivery")
+			}
+		})
 	}
 }
 
