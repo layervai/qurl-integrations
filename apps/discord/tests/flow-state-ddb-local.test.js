@@ -46,7 +46,7 @@ localTest('real SDK flow transitions retain success/conflict/absence with one up
       stage: 'same-stage', expires_at: sameExpiry } }));
     send.mockClear();
     expect(await transitionFlow('same', 1, { stage_to: 'same-stage', terminal: false, set_expires_at: sameExpiry })).toEqual({ result: 'success', version: 2 });
-    expect(send.mock.calls.map(([command]) => command.constructor.name)).toEqual(['UpdateCommand']);
+    expect(send.mock.calls.map(([command]) => command.constructor.name)).toEqual(['GetCommand', 'UpdateCommand']);
     expect(logger.audit).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ stage_from: 'same-stage', extended: false }));
     logger.audit.mockClear();
     for (const [id, result, version] of [['row', 'success', 2], ['row', 'conflict', null], ['missing', 'not_found', null], ['expired', 'not_found', null]]) {

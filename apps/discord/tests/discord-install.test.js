@@ -365,7 +365,7 @@ describe('Discord install callback', () => {
         expect(res.status).toBe(503);
         expect(res.text).toMatch(/not configured/i);
         expect(res.text).toContain('may already be in your server');
-        expect(res.text).toContain('/qurl setup');
+        expect(res.text).toContain('/qurl-admin setup');
         expect(res.text).not.toContain('KEY_ENCRYPTION_KEY');
         expect(clearedCookieHeader(
           res.headers['set-cookie'],
@@ -828,7 +828,7 @@ describe('Discord install callback', () => {
       expect(sessionCookieValue).not.toBeNull();
       expect(pkceCookieValue).not.toBeNull();
       const stateFromRedirect = new URL(stage2.headers.location).searchParams.get('state');
-      expect(new URL(stage2.headers.location).searchParams.get('nonce')).toBe(stateFromRedirect);
+      expect(new URL(stage2.headers.location).searchParams.get('nonce')).toBe(JSON.parse(Buffer.from(stateFromRedirect.split('.')[0], 'base64url').toString()).n);
       expect(sessionCookieValue).toBe(stateFromRedirect);
 
       globalThis.fetch = jest.fn()

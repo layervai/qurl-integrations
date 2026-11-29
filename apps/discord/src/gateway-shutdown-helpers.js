@@ -234,9 +234,10 @@ function runGatewayFatalShutdown({
   exit = (code) => process.exit(code),
 }) {
   // Independent of gracefulShutdown's ownership gate: every path that owns
-  // shutdown today has its own 10/12-second backstop, but this fatal boundary
+  // fatal/handoff shutdown has its own 10/12-second backstop, but this boundary
   // must remain terminal if a future owner forgets one. Fifteen seconds stays
-  // inside ECS's 30-second SIGTERM window and trails both existing ceilings.
+  // inside ECS's 30-second SIGTERM window. Fatal graceful shutdown uses 10s;
+  // the longer normal shutdown ceiling does not apply to this path.
   scheduleHardExit(() => {
     try {
       logger.error('Gateway fatal shutdown timed out, forcing exit');
@@ -274,8 +275,8 @@ function runGatewayFatalShutdown({
 // standby is already doing the steady-state work. Four load-bearing
 // skips:
 //
-//   * gatewayShim.stop() — flushFinal=true would clobber the (newer)
-//     session row the standby has advanced past our snapshot.
+//   * final checkpoint flush — the caller seals the shim with flushFinal=false
+//     before transfer, so it cannot clobber the new peer checkpoint.
 //   * controlChannelServer close + leader stop — leader's
 //     `closed=true` sentinel (set by pushHandoff itself) short-
 //     circuits any late inbound-handoff envelopes the still-listening

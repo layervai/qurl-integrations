@@ -8,7 +8,7 @@ jest.mock('../src/logger', () => ({
 }));
 
 jest.mock('../src/utils/crypto', () => ({
-  encryptStrict: jest.fn((v) => (v == null ? v : `enc:v1:IV:TAG:${Buffer.from(String(v)).toString('hex')}`)),
+  encrypt: jest.fn((v) => (v == null ? v : `enc:v1:IV:TAG:${Buffer.from(String(v)).toString('hex')}`)),
   decrypt: jest.fn((v) => {
     if (v == null || typeof v !== 'string') return v;
     if (!v.startsWith('enc:v1:')) return v;
@@ -33,7 +33,7 @@ process.env.AWS_REGION = 'us-east-2';
 
 const flowState = require('../src/flow-state');
 const logger = require('../src/logger');
-const { encryptStrict, decrypt } = require('../src/utils/crypto');
+const { encrypt, decrypt } = require('../src/utils/crypto');
 const { AUDIT_EVENTS } = require('../src/constants');
 
 const EXPECTED_TABLE = 'test-prefix-flow-state';
@@ -54,7 +54,7 @@ beforeEach(() => {
   logger.error.mockReset();
   logger.warn.mockReset();
   logger.debug.mockReset();
-  encryptStrict.mockClear();
+  encrypt.mockClear();
   decrypt.mockClear();
 });
 
@@ -69,6 +69,15 @@ describe('flow-state — module sanity', () => {
 
   test('computes the canonical table name from DDB_TABLE_PREFIX', () => {
     expect(flowState.__TABLE_NAME).toBe(EXPECTED_TABLE);
+  });
+
+test('exposes lifecycle methods and the conditional warning claim', () => {
+    expect(typeof flowState.claimFlowWarning).toBe('function');
+    expect(typeof flowState.createFlow).toBe('function');
+    expect(typeof flowState.loadFlow).toBe('function');
+    expect(typeof flowState.transitionFlow).toBe('function');
+    expect(typeof flowState.deleteFlow).toBe('function');
+    expect(typeof flowState.supersedeOrCreate).toBe('function');
   });
 });
 
@@ -115,7 +124,7 @@ describe('flow-state.createFlow', () => {
     });
     const call = ddbMock.commandCalls(PutCommand)[0];
     expect(call.args[0].input.Item.payload).toBeNull();
-    expect(encryptStrict).not.toHaveBeenCalled();
+    expect(encrypt).not.toHaveBeenCalled();
   });
 
   test('null payload persists as null (not encrypted, not silently coerced)', async () => {
@@ -128,7 +137,7 @@ describe('flow-state.createFlow', () => {
     });
     const call = ddbMock.commandCalls(PutCommand)[0];
     expect(call.args[0].input.Item.payload).toBeNull();
-    expect(encryptStrict).not.toHaveBeenCalled();
+    expect(encrypt).not.toHaveBeenCalled();
   });
 
   test('created_at and updated_at are equal on row birth (single now() call)', async () => {
@@ -642,7 +651,7 @@ describe('flow-state.transitionFlow', () => {
     const error = ccfe();
     error.Item = { stage: { S: 'concurrent-stage' }, expires_at: { N: String(futureExpiry(30)) }, payload: { S: 'synthetic-sensitive-ciphertext' } };
     ddbMock.on(UpdateCommand).rejects(error);
-    await flowState.transitionFlow('id', 1, { stage_to: 'b', terminal: false, set_expires_at: futureExpiry(60) });
+    await flowState.transitionFlow('id', 1, { stage_to: 'b', terminal: false });
     expect(logger.audit).toHaveBeenCalledWith(AUDIT_EVENTS.FLOW_TRANSITION,
       expect.objectContaining({ stage_from: 'concurrent-stage', extended: false, result: 'conflict' }));
     expect(JSON.stringify([logger.audit.mock.calls, logger.warn.mock.calls])).not.toContain('synthetic-sensitive-ciphertext');
@@ -688,6 +697,22 @@ describe('flow-state.transitionFlow', () => {
   test('rejects empty stage_to', async () => {
     await expect(flowState.transitionFlow('id', 1, { stage_to: '', terminal: false }))
       .rejects.toThrow(/stage_to must be a non-empty string/);
+  });
+
+
+test('set_expires_at on a row with missing prior expires_at emits extended=false (no honest baseline)', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: { stage: 'a' } });
+    ddbMock.on(UpdateCommand).resolves({ Attributes: { version: 2 } });
+
+    await flowState.transitionFlow('id', 1, {
+      stage_to: 'b',
+      terminal: false,
+      set_expires_at: futureExpiry(600),
+    });
+
+    expect(logger.audit).toHaveBeenCalledWith(AUDIT_EVENTS.FLOW_TRANSITION,
+      expect.objectContaining({ extended: false }),
+    );
   });
 });
 
@@ -914,10 +939,13 @@ describe('flow-state.supersedeOrCreate', () => {
 
     const delCall = ddbMock.commandCalls(DeleteCommand)[0];
     expect(delCall.args[0].input.ConditionExpression)
-      .toBe('attribute_exists(flow_id) AND #s = :stage AND #v = :expected');
+      .toBe('attribute_exists(flow_id) AND #s = :stage AND #v = :expected AND #p = :expected_payload');
     expect(delCall.args[0].input.ExpressionAttributeValues[':expected']).toBe(3);
     expect(delCall.args[0].input.ExpressionAttributeValues[':stage']).toBe('awaiting_setup_button');
-  });
+
+expect(delCall.args[0].input.ConditionExpression)
+      .toBe('attribute_exists(flow_id) AND #s = :stage AND #v = :expected AND #p = :expected_payload');
+});
 
   test('returns surviving (no claim) when predecessor is at a DIFFERENT stage (sibling flow)', async () => {
     const siblingRow = {
@@ -1108,6 +1136,31 @@ describe('flow-state.supersedeOrCreate', () => {
       flow_id: FLOW_ID, stage: 's', payload: null, ttl_seconds: 60.5,
     })).rejects.toThrow(/ttl_seconds must be a positive integer/);
   });
+
+test('uses include_expired:true on the peek so stuck-orphans (logically expired, not reaped) are observable', async () => {
+    const pastExpiry = Math.floor(Date.now() / 1000) - 120;
+    const orphanRow = {
+      flow_id: FLOW_ID,
+      stage: 'awaiting_setup_modal',
+      version: 2,
+      payload: null,
+      expires_at: pastExpiry,
+    };
+    ddbMock.on(PutCommand).rejects(ccfe());
+    ddbMock.on(GetCommand).resolves({ Item: orphanRow });
+
+    const res = await flowState.supersedeOrCreate({
+      flow_id: FLOW_ID,
+      stage: 'awaiting_setup_button',
+      payload: null,
+      ttl_seconds: 120,
+    });
+
+    expect(res.created).toBe(false);
+    expect(res.surviving).not.toBeNull();
+    expect(res.surviving.stage).toBe('awaiting_setup_modal');
+    expect(res.surviving.expires_at).toBe(pastExpiry);
+  });
 });
 
 describe('expired-only flow deletion', () => {
@@ -1126,5 +1179,56 @@ describe('expired-only flow deletion', () => {
     await expect(flowState.deleteFlow(FLOW_ID, { stage: 'awaiting_setup_modal',
       reason: 'admin_cleanup', expiredOnly: 'true' })).rejects.toThrow('expiredOnly must be a boolean');
     expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(0);
+  });
+});
+
+describe('flow-state.claimFlowWarning', () => {
+  const nonce = 'lifecycle-one';
+  const value = '999d';
+  function row(overrides = {}, payload = { sendNonce: nonce, expiresIn: value }) {
+    return { flow_id: FLOW_ID, version: 7, expires_at: futureExpiry(), payload: encrypt(JSON.stringify(payload)), ...overrides };
+  }
+
+  test('claims only the warning marker, without changing version, payload or TTL', async () => {
+    const item = row();
+    ddbMock.on(GetCommand).resolves({ Item: item });
+    ddbMock.on(UpdateCommand).resolves({});
+    expect(await flowState.claimFlowWarning(FLOW_ID, nonce, 'expiry', value)).toBe('claimed');
+    const read = ddbMock.commandCalls(GetCommand)[0];
+    expect(read.args[0].input.ConsistentRead).toBe(true);
+    expect(read.args[1].abortSignal).toBeInstanceOf(AbortSignal);
+    const write = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
+    expect(write.UpdateExpression).toBe('SET #warning = :yes');
+    expect(write.ConditionExpression).toBe('#payload = :payload AND #expiry >= :now AND attribute_not_exists(#warning)');
+    expect(write.ExpressionAttributeNames).toEqual({ '#warning': 'corruption_warned_expiry', '#payload': 'payload', '#expiry': 'expires_at' });
+    expect(write.ExpressionAttributeValues[':payload']).toBe(item.payload);
+    expect(logger.audit).not.toHaveBeenCalled();
+  });
+
+  test.each(['missing', 'expired', 'bad expiry', 'new lifecycle', 'corrected value', 'already claimed'])(
+    'does not claim %s rows', async scenario => {
+      let item = row();
+      if (scenario === 'missing') item = undefined;
+      if (scenario === 'expired') item.expires_at = Math.floor(Date.now() / 1000) - 1;
+      if (scenario === 'bad expiry') item.expires_at = String(item.expires_at);
+      if (scenario === 'new lifecycle') item = row({}, { sendNonce: 'replacement', expiresIn: value });
+      if (scenario === 'corrected value') item = row({}, { sendNonce: nonce, expiresIn: '24h' });
+      if (scenario === 'already claimed') item.corruption_warned_expiry = true;
+      ddbMock.on(GetCommand).resolves({ Item: item });
+      expect(await flowState.claimFlowWarning(FLOW_ID, nonce, 'expiry', value)).toBe(scenario === 'already claimed' ? 'seen' : 'retry');
+      expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
+    },
+  );
+
+  test('retries a conditional conflict and supports legacy rows without a nonce', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: row({}, { selfDestructSeconds: 60 }) });
+    ddbMock.on(UpdateCommand).rejectsOnce(ccfe()).resolves({});
+    expect(await flowState.claimFlowWarning(FLOW_ID, undefined, 'self_destruct', 60)).toBe('retry');
+    expect(await flowState.claimFlowWarning(FLOW_ID, undefined, 'self_destruct', 60)).toBe('claimed');
+  });
+
+  test('rejects unknown marker names before touching storage', async () => {
+    await expect(flowState.claimFlowWarning(FLOW_ID, nonce, 'payload', value)).rejects.toThrow(TypeError);
+    expect(ddbMock.commandCalls(GetCommand)).toHaveLength(0);
   });
 });

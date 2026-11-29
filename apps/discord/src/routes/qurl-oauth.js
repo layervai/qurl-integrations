@@ -1,16 +1,17 @@
-// qURL OAuth routes — Stage 1 entry (/oauth/qurl/start via /qurl setup)
+// qURL OAuth routes — Stage 1 entry (/oauth/qurl/start via /qurl-admin setup)
 // and the shared callback (/oauth/qurl/callback) that Stage 2
 // (routes/discord-install.js) also chains into. Step-by-step user
 // experience and CSRF posture live in the PR #177 description; Stage-2
 // confused-deputy mitigation is documented in discord-install.js.
 const express = require('express');
+const crypto = require('crypto');
 const config = require('../config');
 const db = require('../store');
 const { qurlKeyOwner } = require('../utils/qurl-key-owner');
 const logger = require('../logger');
 const { prepareGuildOwnerBinding } = require('../guild-owner');
 const { qurlApiErrorStatus } = require('../utils/qurl-errors');
-const { AUDIT_EVENTS, SETUP_VIA } = require('../constants');
+const { AUDIT_EVENTS, SETUP_VIA, GUILD_WEBHOOK_PENDING_NOTICE } = require('../constants');
 const { sendDM } = require('../discord');
 const {
   verifyQurlOAuthState,
@@ -31,7 +32,7 @@ const {
   renderNotConfiguredPage,
   QURL_SETUP_AUTH_POLICY_REJECTED,
 } = require('../utils/oauth-not-configured');
-const { fireAndForgetLinkGuildWebhookSubscription } = require('../guild-webhook-link');
+const { linkGuildWebhookSubscriptionForSetup } = require('../guild-webhook-link');
 
 // Network-call timeouts. Centralized so a future tuning of "qurl-service
 // is slow under load" doesn't require a hunt-and-replace across both
@@ -40,6 +41,15 @@ const { fireAndForgetLinkGuildWebhookSubscription } = require('../guild-webhook-
 const AUTH0_TIMEOUT_MS = 15000;
 const QURL_SERVICE_TIMEOUT_MS = 15000;
 const ORPHAN_DELETE_TIMEOUT_MS = 10000;
+// TODO(upstream-contract): keep mint codes/statuses and owner-scoped response replay aligned with qURL.
+const KEY_MINT_FAILURES = new Map([
+  ['email_verification_required', [403, 'Verify your qURL account email', 'Verify your qURL account email, then start setup again.']],
+  ['account_frozen', [403, 'qURL account unavailable', 'Your qURL account is frozen. Contact your layerv.ai admin before trying setup again.']],
+  ['scope_delegation_denied', [403, 'qURL permissions unavailable', 'Your account does not permit the required qURL permissions. Ask your layerv.ai admin to allow qURL read and write access.']],
+  ['invalid_audience', [401, 'qURL sign-in configuration error', 'The bot operator must correct the Auth0 audience for this qURL endpoint before setup can continue.']],
+  ['insufficient_scope', [401, 'qURL sign-in permissions missing', 'Sign in again and grant qURL read and write access. If this repeats, ask the bot operator to check the Auth0 scopes.']],
+]);
+
 
 const router = express.Router();
 
@@ -52,7 +62,7 @@ const readyCommandsMarkdown = config.MAP_COMMAND_ENABLED
 
 // Browser-session cookie binding (parallel to /auth/github's qurl_oauth_session
 // pattern). /start sets a HttpOnly cookie holding a random 16-byte token;
-// /callback re-checks it. If a leaked /qurl setup ephemeral URL is opened
+// /callback re-checks it. If a leaked /qurl-admin setup ephemeral URL is opened
 // in a different browser, the cookie won't match and the callback rejects
 // before reaching Auth0 — narrows the leaked-URL window from "the state TTL
 // to anyone with a layerv.ai login" to "the state TTL AND the same browser
@@ -88,7 +98,7 @@ function renderNotConfigured(res) {
 // (attacker's guild + victim's qURL email) so the victim can spot the
 // mismatch before /qurl send or /qurl map usage starts. PR #177 follow-up C.5 —
 // upgraded from the prior grey-prose subtext for visual prominence.
-function renderSuccess(res, { guildId, keyPrefix, qurlAccountEmail }) {
+function renderSuccess(res, { guildId, keyPrefix, qurlAccountEmail, webhookLinked }) {
   const details = [];
   if (guildId) details.push({ label: 'Discord guild', value: guildId });
   if (qurlAccountEmail) details.push({ label: 'qURL account', value: qurlAccountEmail });
@@ -102,7 +112,7 @@ function renderSuccess(res, { guildId, keyPrefix, qurlAccountEmail }) {
     // CTA folded into message so the "confirm before closing" cue
     // always rides next to the binding readout, including when the
     // qURL-account-email line is missing (JWKS verify failure).
-    message: `Confirm the binding below matches your server, then close this tab and return to Discord. ${readyCommandsPlain}`,
+    message: `Confirm the binding below matches your server, then close this tab and return to Discord. ${readyCommandsPlain}${webhookLinked ? '' : ' ' + GUILD_WEBHOOK_PENDING_NOTICE}`,
     details,
     type: 'success',
   }));
@@ -113,7 +123,7 @@ function renderError(res, statusCode, headline, detail) {
     title: 'qURL Setup Failed',
     icon: '❌',
     heading: headline,
-    message: detail + ' Run /qurl setup in Discord to start over.',
+    message: detail + ' Run /qurl-admin setup in Discord to start over.',
     type: 'error',
   }));
 }
@@ -124,7 +134,7 @@ function clearQurlOAuthCookies(res) {
 }
 
 // /oauth/qurl/start — admin lands here after clicking the link in
-// /qurl setup's ephemeral reply. Validate the state, set a session-bound
+// /qurl-admin setup's ephemeral reply. Validate the state, set a session-bound
 // cookie carrying the same state, then 302 to Auth0 with the state in
 // the URL. The /callback handler re-checks cookie === query.state — a
 // classic double-submit CSRF binding. If the link leaks and is opened
@@ -152,7 +162,7 @@ router.get('/start', rateLimit, async (req, res) => {
   const verified = verifyQurlOAuthState(state);
   if (!verified.ok) {
     logger.warn('qURL OAuth start rejected invalid state', { reason: verified.reason });
-    return renderError(res, 400, 'Invalid setup link', 'This setup link is invalid or has expired (links last 15 minutes). Run /qurl setup again, or start again from Add to Discord.');
+    return renderError(res, 400, 'Invalid setup link', 'This setup link is invalid or has expired (links last 15 minutes). Run /qurl-admin setup again, or start again from Add to Discord.');
   }
   // Double-submit CSRF cookie: value is the same state token the URL
   // carries to Auth0. /callback re-checks cookie === query.state.
@@ -164,10 +174,14 @@ router.get('/start', rateLimit, async (req, res) => {
   if (!state) {
     return renderError(res, 400, 'Invalid setup link', 'This setup link has expired.');
   }
+  const redirectState = verifyQurlOAuthState(state);
+  if (!redirectState.ok) {
+    return renderError(res, 500, 'Could not start qURL setup', 'Please start again from Discord.');
+  }
   const { codeVerifier, codeChallenge } = createPkcePair();
   setQurlOAuthCookie(res, req, state);
   setQurlOAuthPkceCookie(res, req, codeVerifier);
-  const authorizeUrl = buildAuth0AuthorizeUrl({ state, codeChallenge });
+  const authorizeUrl = buildAuth0AuthorizeUrl({ state, codeChallenge, nonce: redirectState.payload.nonce });
   return res.redirect(302, authorizeUrl.toString());
 });
 
@@ -230,13 +244,13 @@ router.get('/callback', rateLimit, async (req, res) => {
   if (!cookieState) {
     logger.warn('qURL OAuth callback missing session cookie', { ip: req.ip });
     clearQurlOAuthCookies(res);
-    return renderError(res, 400, 'Invalid setup link', 'Setup must be completed in the same browser tab where /qurl setup was clicked.');
+    return renderError(res, 400, 'Invalid setup link', 'Setup must be completed in the same browser tab where /qurl-admin setup was clicked.');
   }
   const cookieMatches = timingSafeStringEqual(cookieState, state);
   if (!cookieMatches) {
     logger.warn('qURL OAuth callback cookie/state mismatch', { ip: req.ip });
     clearQurlOAuthCookies(res);
-    return renderError(res, 400, 'Invalid setup link', 'Setup must be completed in the same browser tab where /qurl setup was clicked.');
+    return renderError(res, 400, 'Invalid setup link', 'Setup must be completed in the same browser tab where /qurl-admin setup was clicked.');
   }
   const codeVerifier = readCookie(req, QURL_OAUTH_PKCE_COOKIE);
   // Shape check keeps malformed cookies out of Auth0; Auth0's stored
@@ -286,7 +300,7 @@ router.get('/callback', rateLimit, async (req, res) => {
       // Drain for connection reuse; upstream errors can reflect OAuth credentials.
       await tokenResp.text().catch(() => undefined);
       logger.error('Auth0 token exchange failed', { status: tokenResp.status });
-      return renderError(res, 502, 'Authorization failed', 'Could not complete the Auth0 handshake. Please run /qurl setup again.');
+      return renderError(res, 502, 'Authorization failed', 'Could not complete the Auth0 handshake. Please run /qurl-admin setup again.');
     }
     const tokenJson = await tokenResp.json();
     accessToken = tokenJson.access_token;
@@ -298,13 +312,13 @@ router.get('/callback', rateLimit, async (req, res) => {
     // round 9 item #4.
     if (typeof accessToken !== 'string' || !accessToken) {
       logger.error('Auth0 token response missing or non-string access_token');
-      return renderError(res, 502, 'Authorization failed', 'Auth0 returned an unexpected response. Please run /qurl setup again.');
+      return renderError(res, 502, 'Authorization failed', 'Auth0 returned an unexpected response. Please run /qurl-admin setup again.');
     }
     if (typeof tokenJson.id_token !== 'string' || !tokenJson.id_token) {
       return renderError(res, 403, 'Fresh sign-in required', 'The sign-in did not return a verified identity.');
     }
     const identity = await verifyAuth0IdToken(tokenJson.id_token, {
-      nonce: state,
+      nonce: verified.payload.nonce,
       startedAt: authStartedAt,
     });
     if (!identity.ok || typeof identity.payload?.sub !== 'string' || !identity.payload.sub) {
@@ -316,7 +330,7 @@ router.get('/callback', rateLimit, async (req, res) => {
     if (typeof identity.payload.email === 'string') qurlAccountEmail = identity.payload.email;
   } catch (err) {
     logger.error('Auth0 token exchange threw', { error: err?.message });
-    return renderError(res, 502, 'Authorization failed', 'A network error occurred during the Auth0 handshake. Please run /qurl setup again.');
+    return renderError(res, 502, 'Authorization failed', 'A network error occurred during the Auth0 handshake. Please run /qurl-admin setup again.');
   }
 
   let ownerBinding;
@@ -344,6 +358,8 @@ router.get('/callback', rateLimit, async (req, res) => {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${accessToken}`,
+        // A fresh grant must not replay a key revoked after a failed save.
+        'Idempotency-Key': crypto.createHmac('sha256', verified.payload.nonce).update(code).digest('hex'),
         'Content-Type': 'application/json',
         'Accept': 'application/json',
       },
@@ -371,14 +387,20 @@ router.get('/callback', rateLimit, async (req, res) => {
           status: mintResp.status, problemCode, guildId,
         });
         return renderError(res, 429, 'qURL API key limit reached',
-          'Your qURL account has hit its API key limit. Delete an unused key in your layerv.ai dashboard, or upgrade your plan, then run /qurl setup again.');
+          'Your qURL account has hit its API key limit. Delete an unused key in your layerv.ai dashboard, or upgrade your plan, then run /qurl-admin setup again.');
+      }
+
+      const knownFailure = KEY_MINT_FAILURES.get(problemCode);
+      if (knownFailure && mintResp.status === knownFailure[0]) {
+        logger.warn('qURL API key mint refused', { status: mintResp.status, problemCode, guildId });
+        return renderError(res, ...knownFailure);
       }
 
       logger.error('qURL API key mint failed', {
         status: mintResp.status, problemCode, body: errBody.slice(0, 500), guildId,
       });
       return renderError(res, 502, 'Could not provision qURL key',
-        'qurl-service rejected the API-key request. Please run /qurl setup again, or contact your layerv.ai admin.');
+        'qurl-service rejected the API-key request. Please run /qurl-admin setup again, or contact your layerv.ai admin.');
     }
     const mintJson = await mintResp.json();
     apiKey = mintJson?.data?.api_key;
@@ -411,7 +433,7 @@ router.get('/callback', rateLimit, async (req, res) => {
   } catch (err) {
     logger.error('qURL API key mint threw', { error: err?.message, guildId });
     return renderError(res, 502, 'Could not provision qURL key',
-      'A network error occurred while provisioning your qURL key. Please run /qurl setup again.');
+      'A network error occurred while provisioning your qURL key. Please run /qurl-admin setup again.');
   }
 
   // 3. Persist the key with an owner and saved-key condition. The
@@ -441,7 +463,7 @@ router.get('/callback', rateLimit, async (req, res) => {
     // Key was minted but not stored. Best-effort delete on qurl-service
     // so retries don't pile up orphan keys under the admin's account.
     // Fire-and-forget — even if the cleanup fails, the user-facing 500
-    // response below is the right outcome (admin runs /qurl setup
+    // response below is the right outcome (admin runs /qurl-admin setup
     // again to retry; the orphan only persists if delete also fails).
     // `keyId` is guaranteed non-empty here — the missing-key_id 502
     // earlier in the handler returned before this block can run, so
@@ -467,7 +489,7 @@ router.get('/callback', rateLimit, async (req, res) => {
         'Another setup changed this server. Start again with the existing qURL owner account.');
     }
     return renderError(res, 500, 'qURL key provisioned but not stored',
-      'Your qURL API key was created but the bot could not save it. Please run /qurl setup again. '
+      'Your qURL API key was created but the bot could not save it. Please run /qurl-admin setup again. '
       + 'If this keeps happening, contact your layerv.ai admin.');
   }
   logger.info('qURL OAuth setup complete', {
@@ -513,8 +535,8 @@ router.get('/callback', rateLimit, async (req, res) => {
   }
 
   // 3a. Link webhook view counting: reuse the default owner or provision
-  //     a BYOK subscription. Fire-and-forget via the centralized helper.
-  fireAndForgetLinkGuildWebhookSubscription({
+  //     a BYOK subscription. Bound the page wait; timed-out work stays tracked.
+  const webhookLinked = await linkGuildWebhookSubscriptionForSetup({
     guildId, apiKey, via: SETUP_VIA.OAUTH, configuredBy: discordUserId,
   });
 
@@ -523,15 +545,16 @@ router.get('/callback', rateLimit, async (req, res) => {
   //    the success page (DMs may be disabled by the admin's privacy
   //    settings, in which case the bot already has the working key).
   //    Include the key prefix so the admin can match it against
-  //    `/qurl status` and against the layerv.ai dashboard, which
+  //    `/qurl-admin status` and against the layerv.ai dashboard, which
   //    matters for spotting binding mismatches in the rare confused-
   //    deputy edge case (see PR #177 review item 3).
   const dmLines = [`✅ **qURL is connected to your Discord server.** Your team can now use ${readyCommandsMarkdown}. All usage will be billed to your qURL account.`];
+  if (!webhookLinked) dmLines.push(GUILD_WEBHOOK_PENDING_NOTICE);
   if (keyPrefix) dmLines.push(`Key prefix: \`${keyPrefix}\``);
   sendDM(discordUserId, dmLines.join('\n'))
     .catch((err) => logger.warn('Failed to DM admin after qURL setup', { error: err?.message, discordUserId }));
 
-  return renderSuccess(res, { guildId, keyPrefix, qurlAccountEmail });
+  return renderSuccess(res, { guildId, keyPrefix, qurlAccountEmail, webhookLinked });
 });
 
 module.exports = router;

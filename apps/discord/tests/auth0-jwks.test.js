@@ -15,6 +15,7 @@ const { verifyAuth0IdToken } = require('../src/utils/auth0-jwks');
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jose.jwtVerify.mockReset();
 });
 
 describe('verifyAuth0IdToken', () => {
@@ -51,6 +52,11 @@ describe('verifyAuth0IdToken', () => {
     jose.jwtVerify.mockRejectedValueOnce(new Error('mystery'));
     const res = await verifyAuth0IdToken('some.jwt.sig');
     expect(res).toEqual({ ok: false, reason: 'verify_failed' });
+  });
+
+it.each([undefined, null, 42, '', 'b'.repeat(32)])('rejects a verified token with a missing or mismatched nonce %s', async nonce => {
+    jose.jwtVerify.mockResolvedValueOnce({ payload: { nonce, email: 'wrong@example.test' } });
+    expect(await verifyAuth0IdToken('valid.jwt.sig', { nonce: 'a'.repeat(32), startedAt: Math.floor(Date.now() / 1000) })).toEqual({ ok: false, reason: 'setup_identity_not_bound_or_fresh' });
   });
 });
 
