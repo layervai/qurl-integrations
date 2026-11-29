@@ -738,7 +738,10 @@ async function gracefulShutdownTeardown({
   // disconnect rather than a clean close.
   if (isGateway && config.ENABLE_GATEWAY_RESUME && gatewayShim) {
     try {
-      await gatewayShim.stop();
+      // A former leader must not overwrite the peer that now owns the shard.
+      await gatewayShim.stop({
+        flushFinal: !config.ENABLE_GATEWAY_HOT_STANDBY || gatewayLeader?.isHoldingLock?.() === true,
+      });
     } catch (err) {
       logger.error('gateway shim stop failed', { error: err.message });
     }
@@ -810,6 +813,12 @@ async function pushHandoffShutdown(code = 0) {
   isShuttingDown = true;
   dispatchProbe?.stop();
   stopAcceptingGuildWebhookSubscriptions();
+  // Stop checkpoint admission before ownership can move; keep the socket resumable.
+  try {
+    await gatewayShim?.stop({ flushFinal: false });
+  } catch (err) {
+    logger.error('gateway shim seal failed before handoff', { error: err.message });
+  }
   await runPushHandoffShutdown({
     code, gatewayLeader, connectionWatchdog, eventPublisher, logger,
     isFatalRequested: () => identifyFatalRequested,

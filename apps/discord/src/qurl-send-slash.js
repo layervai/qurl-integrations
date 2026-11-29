@@ -7332,7 +7332,7 @@ async function revokeAllLinks(sendId, senderDiscordId, apiKey, senderAlias = DIS
     signal.throwIfAborted();
     await revokeMintedLinks(resourceId, children.map(child => child.qurlId), apiKey, { signal });
     return resourceId;
-  }, 5);
+  }, 2); // Leave connector capacity for other owners.
 
   // User-centric: strict-success = recipient whose every link was
   // revoked (in success but not in failure). Mixed-outcome users
