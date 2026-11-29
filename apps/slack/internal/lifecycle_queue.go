@@ -92,8 +92,9 @@ func (q *sqsLifecyclePurgeQueue) Enqueue(ctx context.Context, job *LifecyclePurg
 	if err := job.validate(); err != nil {
 		return err
 	}
-	job.Cutoff = job.Cutoff.UTC()
-	body, err := json.Marshal(job)
+	canonicalJob := *job
+	canonicalJob.Cutoff = job.Cutoff.UTC()
+	body, err := json.Marshal(&canonicalJob)
 	if err != nil {
 		return fmt.Errorf("encode lifecycle purge job: %w", err)
 	}
@@ -182,7 +183,7 @@ func (h *Handler) runLifecyclePurgeWorker(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			slog.Error("lifecycle purge queue receive failed", "cleanup_action_required", true)
+			slog.Error("lifecycle purge queue receive failed", "cleanup_action_required", true, "error", err)
 			timer := time.NewTimer(time.Second)
 			select {
 			case <-ctx.Done():
@@ -199,14 +200,14 @@ func (h *Handler) runLifecyclePurgeWorker(ctx context.Context) {
 		err = h.processLifecyclePurgeJob(jobCtx, delivery.Job)
 		cancel()
 		if err != nil {
-			slog.Error("durable lifecycle purge incomplete; delivery retained for replay", "cleanup_action_required", true)
+			slog.Error("durable lifecycle purge incomplete; delivery retained for replay", "cleanup_action_required", true, "error", err, "partition_count", len(delivery.Job.WorkspaceIDs)+len(delivery.Job.AgentStateOnlyIDs))
 			continue
 		}
 		deleteCtx, deleteCancel := context.WithTimeout(ctx, 5*time.Second)
 		err = h.cfg.LifecyclePurgeQueue.Delete(deleteCtx, delivery.Receipt)
 		deleteCancel()
 		if err != nil {
-			slog.Error("lifecycle purge queue completion failed; delivery retained for replay", "cleanup_action_required", true)
+			slog.Error("lifecycle purge queue completion failed; delivery retained for replay", "cleanup_action_required", true, "error", err, "partition_count", len(delivery.Job.WorkspaceIDs)+len(delivery.Job.AgentStateOnlyIDs))
 		}
 	}
 }

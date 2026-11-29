@@ -2026,6 +2026,7 @@ func (h *Handler) uninstallWorkspaceReply(ctx context.Context, teamID, userID st
 	// tight sync budget. h.Go is wg-tracked so shutdown waits for the purge
 	// goroutine to unwind; because the purge context derives from h.baseCtx,
 	// shutdown cancellation may abort the best-effort sweep before it completes.
+	// shortcut: slash-command disconnect cleanup remains best-effort; add a scoped durable job before extending #927 beyond lifecycle callbacks.
 	schedulePurge := func(reason string) {
 		ids := append([]string(nil), purgeWorkspaceIDs...)
 		// Capture the cutoff only after DeleteAPIKey reaches a terminal local

@@ -295,13 +295,13 @@ development.
 
 The HTTP server uses `PORT` (default `8080`). Set it to an integer from `1` through `65535`, and use the same port in the container mapping and load balancer target group. Invalid values stop boot before any infrastructure clients start.
 
-## License
-
-[MIT](../../LICENSE) — Copyright (c) 2025-present LayerV, Inc.
-
 ## Durable lifecycle cleanup
 
-Managed runtimes require `SLACK_LIFECYCLE_QUEUE_URL` (an HTTPS FIFO SQS queue)
+Local runs need disposable AWS resources or compatible local SQS/DynamoDB emulators.
+A loopback HTTP FIFO queue URL is accepted for local tests; use synthetic credentials
+and the exact local table names. The ordinary mocked unit suite needs no cloud setup.
+
+Every runtime requires `SLACK_LIFECYCLE_QUEUE_URL` (an HTTPS FIFO SQS queue)
 and the workspace mapping, channel policy and agent state tables, even when
 agent events are disabled. Lifecycle callbacks return success only after SQS
 accepts a metadata-only job. Publish failure returns 503 so Slack can retry.
@@ -325,3 +325,7 @@ are gone. The reader queries 16 workspace shards with bounded pages and keeps
 the conditional timestamp check on each delete. Index reads are eventually
 consistent; TTL remains the backstop for transient counter residue. This does
 not complete upstream key revocation or the separate late-writer fence work.
+
+## License
+
+[MIT](../../LICENSE) — Copyright (c) 2025-present LayerV, Inc.

@@ -500,8 +500,7 @@ func (s *Store) ChannelsForResource(ctx context.Context, teamID, resourceID stri
 // rows have no TTL. Durable cleanup and reinstall-safe writer fencing remain
 // required (#931); a successful sweep alone does not establish that every row
 // is gone. Lifecycle callers must treat returned errors as cleanup failures.
-// Sequential DeleteItem
-// (not BatchWriteItem) keeps the [DynamoDBClient] surface unchanged; per-team
+// Sequential DeleteItem (not BatchWriteItem) keeps the [DynamoDBClient] surface unchanged; per-team
 // channel-policy rows are bounded by the channels a workspace used the bot in,
 // so the round-trips stay modest.
 func (s *Store) PurgeTeamChannelPolicies(ctx context.Context, teamID string) error {
