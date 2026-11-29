@@ -39,7 +39,7 @@ const client = new EventEmitter();
 client.isReady = () => false;
 client.guilds = { cache: new Map() };
 client.user = { id: '100000000000000001' };
-const shim = { onDispatch: () => {}, hydrate: async () => false, start: async () => {}, stop: async () => mark('shim-stop'), isStarted: () => true, isReady: () => false, isConnected: () => false, isRecovering: () => false, connect: deny };
+const shim = { onDispatch: handler => { if (mode === 'registration') queueMicrotask(() => { handler({ data: { t: 'RESUMED' } }); handler({ data: { t: 'READY' } }); }); }, getAppId: () => null, getRest: () => ({}), hydrate: async () => false, start: async () => {}, stop: async () => mark('shim-stop'), isStarted: () => true, isReady: () => false, isConnected: () => false, isRecovering: () => false, connect: deny };
 const leader = { isHoldingLock: () => false, isKnownPeer: () => true, start: () => mark('leader-start'), stop: async () => mark('leader-stop') };
 const fakeServer = name => {
   const server = new EventEmitter();
@@ -50,7 +50,7 @@ const fakeServer = name => {
 const mocks = {
   './gateway-shutdown-helpers': { ...shutdownHelpers, runGracefulShutdown: options => { mark(`shutdown-request-${options.code}`); return shutdownHelpers.runGracefulShutdown(options); } },
   './discord': { client, GATEWAY_INTENTS_BITFIELD: 0, refreshCache: async () => {}, shutdown: async () => {} },
-  './commands': { registerCommands: async () => {}, handleCommand: () => {} },
+  './commands': { registerCommands: async ({ appId }) => mark(appId === null ? 'register-resumed' : 'register-ready'), handleCommand: () => {} },
   './flow-dispatch': { handleFlowInteraction: () => {} },
   './server': { startServer: deny, stopIntervals: () => {} },
   './gateway-health': { startGatewayHealthServer: () => fakeServer('health') },

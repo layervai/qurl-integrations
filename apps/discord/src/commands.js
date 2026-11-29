@@ -2119,6 +2119,15 @@ async function registerCommands({ rest, appId }) {
   });
 
   try {
+    if (!appId) {
+      // A resumed session has no READY metadata; use the bot token's application.
+      const application = await rest.get(Routes.oauth2CurrentApplication(), { signal: AbortSignal.timeout(5000) });
+      if (typeof application?.id !== 'string' || !/^\d{17,20}$/.test(application.id)) {
+        throw new Error('Discord did not return a valid application ID for command registration');
+      }
+      appId = application.id;
+    }
+
     if (config.GUILD_ID) {
       // Guild-scoped registration: commands appear instantly in just this
       // guild. Used by single-guild deployments where fast command
