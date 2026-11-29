@@ -2118,9 +2118,22 @@ func TestPostAgentConfirm_BlankSummaryFallsBack(t *testing.T) {
 	}
 }
 
-// TestConfirm_GetCarriesAccessRule fences that an approved get applies the
-// proposal's access rule: a rule Slack can't apply is refused privately, with
-// no mint and a neutral public card.
+func TestConfirm_SetAliasExistingSkipsLookup(t *testing.T) {
+	hc := newConfirmHarness(t, "Uadmin")
+	if err := hc.h.aliasStore.BindChannelAlias(context.Background(), "T1", "C1", "oncall", "r_private"); err != nil {
+		t.Fatal(err)
+	}
+	var clients atomic.Int32
+	newClient := hc.h.cfg.NewClient
+	hc.h.cfg.NewClient = func(key string) *client.Client { clients.Add(1); return newClient(key) }
+	id := hc.seedPending(t, &pendingAction{Action: agent.ActionSetAlias, Alias: "oncall", Target: "staging", ChannelID: "C1"})
+	hc.h.processAgentConfirm(context.Background(), slog.Default(), confirmPayload("T1", "C1", "Uadmin", hc.respURL, id), id, true, time.Now())
+	replaced, text := parseResponse(t, hc.bodies.waitForBody(t, 2*time.Second))
+	if !replaced || !hc.claimed(id) || !strings.Contains(text, "already bound") || strings.Contains(text, "r_private") || clients.Load() != 0 {
+		t.Fatalf("replaced=%v clients=%d text=%q", replaced, clients.Load(), text)
+	}
+}
+
 func TestConfirm_GetCarriesAccessRule(t *testing.T) {
 	mint, hc := confirmRuleGet(t, "builtin.invite_only")
 	if mint != nil || len(hc.blocks.calls) != 0 {
@@ -2135,9 +2148,6 @@ func TestConfirm_GetCarriesAccessRule(t *testing.T) {
 	}
 }
 
-// TestAgentConfirmCardRendersRuleLiterally pins that a model-supplied rule
-// name can't ping a channel or format the card: the card is plain_text and the
-// fallback is escaped.
 func TestAgentConfirmCardRendersRuleLiterally(t *testing.T) {
 	t.Parallel()
 	summary := fmt.Sprintf("Mint an access link for `$x` with the access rule %q.", "<!channel> *hi*")
@@ -2153,8 +2163,6 @@ func TestAgentConfirmCardRendersRuleLiterally(t *testing.T) {
 	}
 }
 
-// confirmRuleGet approves an agent get with rule against a qURL stub serving
-// saved, and returns the mint body (nil when nothing minted) and the harness.
 func confirmRuleGet(t *testing.T, rule string, saved ...map[string]any) (map[string]any, *confirmHarness) {
 	t.Helper()
 	names := defaultTestTableNames()
@@ -2186,9 +2194,6 @@ func confirmRuleGet(t *testing.T, rule string, saved ...map[string]any) (map[str
 	return mint, hc
 }
 
-// TestConfirm_GetWithRuleMintsWithItsLimits fences the approved-get success
-// path with a rule: the One-time link limits reach the mint and the notice
-// reaches the private delivery.
 func TestConfirm_GetWithRuleMintsWithItsLimits(t *testing.T) {
 	mint, hc := confirmRuleGet(t, "One-time link")
 	if mint["one_time_use"] != true || mint["expires_in"] != "30d" || mint["session_duration"] != "24h" {
@@ -2199,8 +2204,6 @@ func TestConfirm_GetWithRuleMintsWithItsLimits(t *testing.T) {
 	}
 }
 
-// TestConfirm_GetWithNewerSavedRuleRefused pins that an approved get re-reads
-// the saved rule and refuses one with fields this app does not model.
 func TestConfirm_GetWithNewerSavedRuleRefused(t *testing.T) {
 	mint, hc := confirmRuleGet(t, "Newer", map[string]any{"id": "33333333-3333-4333-8333-333333333333", "name": "Newer", "mode": "public", "max_opens": 2})
 	if mint != nil || len(hc.blocks.calls) != 0 {
@@ -2212,7 +2215,6 @@ func TestConfirm_GetWithNewerSavedRuleRefused(t *testing.T) {
 	}
 }
 
-// postedTexts joins the harness's private text posts.
 func postedTexts(hc *confirmHarness) string {
 	texts := make([]string, 0, len(*hc.posts))
 	for _, p := range *hc.posts {

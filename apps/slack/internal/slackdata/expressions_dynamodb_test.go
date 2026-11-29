@@ -87,7 +87,7 @@ func TestSlackdataDynamoDBExpressions(t *testing.T) {
 		}
 	}
 	t.Run("workspace", func(t *testing.T) {
-		check(t, s.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: owner}, owner))
+		check(t, s.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: owner}))
 		check(t, s.SetAgentEnabled(ctx, team, true))
 		check(t, s.AddAdmin(ctx, team, admin))
 		check(t, s.RemoveAdmin(ctx, team, admin))
