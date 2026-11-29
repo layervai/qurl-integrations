@@ -419,6 +419,15 @@ function createGatewaySessionStore({
       }
     },
 
+    // Reconnect may replay acknowledged events; use the proven floor rather than skip an uncertain send.
+    rewindToDurableCheckpoint() {
+      if (!beforePersist || explicitlyCleared) return;
+      mirror = durableMirror ? { ...durableMirror } : null;
+      lastWrittenSessionId = mirror?.sessionId ?? null;
+      lastWriteAt = 0;
+      cancelPendingFlush();
+    },
+
     // Final flush on SIGTERM. Cancels any pending throttle timer,
     // awaits the most recently fired DDB write (write or null-
     // clear), then writes the mirror's current state synchronously
@@ -430,14 +439,6 @@ function createGatewaySessionStore({
     // and the new process IDENTIFYs (acceptable degradation). Log
     // error-level so operators can correlate a failed flush with
     // a degraded RESUME on the next boot.
-    rewindToDurableCheckpoint() {
-      if (!beforePersist || explicitlyCleared) return;
-      mirror = durableMirror ? { ...durableMirror } : null;
-      lastWrittenSessionId = mirror?.sessionId ?? null;
-      lastWriteAt = 0;
-      cancelPendingFlush();
-    },
-
     async flushFinal() {
       // Idempotent: a second SIGTERM/SIGINT racing the first must
       // not re-write the mirror to DDB. The shim's stop() is also

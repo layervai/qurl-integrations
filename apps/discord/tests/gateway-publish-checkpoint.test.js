@@ -102,6 +102,7 @@ test('a pending send has a bounded checkpoint wait and can later complete', asyn
 test('a dispatch dropped before startup cannot be checkpointed', async () => {
   publisher.publish({ op: 0, t: 'INTERACTION_CREATE', s: 10, d: { id: 'not-published' } });
   await expect(publisher.waitForPublishes()).rejects.toThrow('unconfirmed');
+  expect(() => publisher.start()).toThrow('cannot start after a dropped dispatch');
 });
 
 test('an explicit invalid-session clear is not resurrected by reconnect', async () => {
