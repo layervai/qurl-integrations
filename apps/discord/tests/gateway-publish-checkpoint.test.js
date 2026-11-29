@@ -149,3 +149,35 @@ test('lease-loss stop prevents a checkpoint still waiting at the publication gat
   await tick();
   expect(ddbClient.send).not.toHaveBeenCalled();
 });
+
+test('a healthy reconnect deliberately replays the unpersisted throttle tail', async () => {
+  const ddbClient = { send: jest.fn().mockResolvedValue({}) };
+  const store = createGatewaySessionStore({ ddbClient, tableName: 'test-session', shardId: '0:1', logger,
+    clock: () => 100, beforePersist: async () => {} });
+  store.updateSessionInfo(0, { ...info, sequence: 9 });
+  await tick();
+  store.updateSessionInfo(0, info);
+  expect(store.retrieveSessionInfo(0).sequence).toBe(10);
+  store.rewindToDurableCheckpoint();
+  expect(store.retrieveSessionInfo(0).sequence).toBe(9);
+  await store.flushFinal();
+});
+
+test('a new session with unconfirmed publication uses the old confirmed floor on reconnect', async () => {
+  const row = { shard_id: '0:1', session_id: info.sessionId, resume_url: info.resumeURL,
+    sequence: 9, session_shard_id: 0, session_shard_count: 1, updated_at: Date.now() };
+  const ddbClient = { send: jest.fn().mockResolvedValue({ Item: row }) };
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const store = createGatewaySessionStore({ ddbClient, tableName: 'test-session', shardId: '0:1', logger,
+    beforePersist: () => gate });
+  await store.hydrate();
+  store.updateSessionInfo(0, { ...info, sessionId: 'new-session', sequence: 1 });
+  await tick();
+  store.rewindToDurableCheckpoint();
+  expect(store.retrieveSessionInfo(0)).toMatchObject({ sessionId: info.sessionId, sequence: 9 });
+  // READY has reset the shim's IDENTIFY budget if Discord refuses this old floor.
+  store.stop();
+  release();
+  await tick();
+});
