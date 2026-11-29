@@ -585,13 +585,16 @@ if (isGateway && !config.ENABLE_GATEWAY_RESUME) {
 //
 // Register once after either session acknowledgement; a restored session sends
 // RESUMED without READY or application metadata in this process.
+// READY may arrive again after a failed resume; retry registration after failures.
 if (isGateway && config.ENABLE_GATEWAY_RESUME && gatewayShim) {
   let commandsRegistered = false;
   gatewayShim.onDispatch(({ data }) => {
     if ((data?.t === 'READY' || data?.t === 'RESUMED') && !commandsRegistered) {
       commandsRegistered = true;
       registerCommands({ rest: gatewayShim.getRest(), appId: gatewayShim.getAppId() })
+        .then(success => { commandsRegistered = success; })
         .catch((err) => {
+          commandsRegistered = false;
           logger.error('registerCommands (shim path) failed', { error: err.message });
         });
     }

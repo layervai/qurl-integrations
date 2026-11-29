@@ -6,7 +6,7 @@ const bootEnvironment = require('./helpers/boot-environment');
 
 jest.setTimeout(15000);
 
-test.each(['listening', 'close', 'registration'])('SIGTERM during control-channel await: %s unwind (#418/#419)', mode => {
+test.each(['listening', 'close', 'registration', 'registration-retry'])('SIGTERM during control-channel await: %s unwind (#418/#419)', mode => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'discord-index-race-'));
   let output = '';
   try {
@@ -35,7 +35,7 @@ test.each(['listening', 'close', 'registration'])('SIGTERM during control-channe
     expect(events.filter(event => event.startsWith('shutdown-request-'))).toEqual(
       mode !== 'listening' ? ['shutdown-request-0', 'shutdown-request-1'] : ['shutdown-request-0']
     );
-    expect(events.filter(event => event.startsWith('register-'))).toEqual(mode === 'registration' ? ['register-resumed'] : []);
+    expect(events.filter(event => event.startsWith('register-'))).toEqual(mode === 'registration-retry' ? ['register-resumed', 'register-resumed'] : mode === 'registration' ? ['register-resumed'] : []);
     if (mode !== 'listening') {
       expect(output).toContain('Failed to start');
       expect(output).toContain('closed before listening');

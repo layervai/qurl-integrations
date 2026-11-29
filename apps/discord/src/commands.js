@@ -2151,8 +2151,10 @@ async function registerCommands({ rest, appId }) {
       });
     }
     logger.info('Slash commands registered.');
+    return true;
   } catch (error) {
     logger.error('Failed to register commands', { error: error.message });
+    return false;
   }
 }
 
