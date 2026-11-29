@@ -81,11 +81,63 @@ afterAll(async () => {
 });
 
 describe('guild configs', () => {
-  test('setGuildApiKey: encrypts apiKey before write, preserves configured_at on re-key', async () => {
+  test('guild key setup cannot overwrite the default owner marker', async () => {
+    await expect(store.setGuildApiKey('__default_owner__', 'key', 'admin', SETUP_VIA.PASTE, 'owner'))
+      .rejects.toThrow('Reserved');
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+  test('saves verified owner atomically and fences unbound writers', async () => {
+    ddbMock.on(UpdateCommand).resolves({});
+    await store.setGuildApiKey('guild-a', 'key-a', 'admin', SETUP_VIA.PASTE, { ownerId: 'owner-a', expectedApiKey: null });
+    let input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
+    expect(input.UpdateExpression).toContain('qurl_owner_id = :owner');
+    expect(input.ExpressionAttributeValues[':owner']).toBe('owner-a');
+    await store.setGuildApiKey('guild-a', 'key-b', 'admin', SETUP_VIA.PASTE);
+    input = ddbMock.commandCalls(UpdateCommand)[1].args[0].input;
+    expect(input.ConditionExpression).toBe('attribute_not_exists(qurl_api_key) AND attribute_not_exists(qurl_owner_id)');
+    expect(input.UpdateExpression).not.toContain('REMOVE qurl_owner_id');
+  });
+
+  test('default owner cannot be changed by a stale replica', async () => {
+    ddbMock.on(UpdateCommand).resolves({});
+    await store.setDefaultGuildOwner('owner-a');
+    const input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
+    expect(input.Key).toEqual({ guild_id: '__default_owner__' });
+    expect(input.ConditionExpression).toBe('attribute_not_exists(qurl_owner_id) OR qurl_owner_id = :owner');
+    ddbMock.on(UpdateCommand).rejects(new Error('ConditionalCheckFailedException'));
+    await expect(store.setDefaultGuildOwner('owner-b')).rejects.toThrow('ConditionalCheckFailedException');
+  });
+
+
+  test('owner-bound key writes compare the exact saved ciphertext', async () => {
+    const ciphertext = mockCiphertext('saved-key');
+    ddbMock.on(GetCommand).resolves({ Item: { qurl_api_key: ciphertext } });
+    ddbMock.on(UpdateCommand).resolves({});
+    await store.setGuildApiKey('g', 'new-key', 'admin', 'oauth', {
+      ownerId: 'auth0|owner', expectedApiKey: 'saved-key',
+    });
+    expect(ddbMock.commandCalls(GetCommand)[0].args[0].input.ConsistentRead).toBe(true);
+    const input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
+    expect(input.ConditionExpression).toContain('qurl_owner_id = :owner');
+    expect(input.ConditionExpression).toContain('qurl_api_key = :prior');
+    expect(input.ExpressionAttributeValues[':prior']).toBe(ciphertext);
+    expect(input.ExpressionAttributeValues[':owner']).toBe('auth0|owner');
+  });
+
+  test('a changed key snapshot fails before the update', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: { qurl_api_key: mockCiphertext('changed-key') } });
+    await expect(store.setGuildApiKey('g', 'new-key', 'admin', 'oauth', {
+      ownerId: 'auth0|owner', expectedApiKey: 'saved-key',
+    })).rejects.toMatchObject({ code: 'GUILD_SETUP_CHANGED' });
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  test('setGuildApiKey: unbound first setup encrypts the key and preserves the timestamp expression', async () => {
     ddbMock.on(UpdateCommand).resolves({});
     await store.setGuildApiKey('g-1', 'plain-key', 'configurer');
     const input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
     expect(input.Key).toEqual({ guild_id: 'g-1' });
+    expect(input.ConditionExpression).toBe('attribute_not_exists(qurl_api_key) AND attribute_not_exists(qurl_owner_id)');
     expect(input.ExpressionAttributeValues[':k']).toMatch(/^enc:v1:/);
     expect(input.ExpressionAttributeValues[':k']).not.toContain('plain-key');
     expect(input.ExpressionAttributeValues[':b']).toBe('configurer');
@@ -94,6 +146,15 @@ describe('guild configs', () => {
     expect(input.UpdateExpression).not.toMatch(/, configured_at = :u\b/);
     expect(input.UpdateExpression).not.toMatch(/^SET configured_at = :u\b/);
     expect(input.ReturnValues).toBe('UPDATED_OLD');
+  });
+
+  test('setGuildApiKey: refuses the write if encryption is unavailable', async () => {
+    mockEncryptStrict.mockImplementationOnce(() => {
+      throw new Error('KEY_ENCRYPTION_KEY is required');
+    });
+    await expect(store.setGuildApiKey('g-1', 'plain-key', 'admin', SETUP_VIA.PASTE))
+      .rejects.toThrow('KEY_ENCRYPTION_KEY is required');
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
   });
 
   test('setGuildApiKey: audits when configured_by changes on an existing guild', async () => {
@@ -1033,6 +1094,42 @@ describe('qurl sends', () => {
     const input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
     expect(input.Key).toEqual({ send_id: 's1', recipient_discord_id: 'rcpt' });
     expect(input.ExpressionAttributeValues[':s']).toBe('sent');
+  });
+
+  test.each(['guild-a', 'guild-b'])('getRecentSends scopes the sender history to %s before fanout', async (guildId) => {
+    ddbMock.on(QueryCommand).callsFake((input) => {
+      if (input.IndexName) return Promise.resolve({ Items: [
+        { send_id: 'a', guild_id: 'guild-a', created_at: '2026-10-31T01:00:00Z' },
+        { send_id: 'b', guild_id: 'guild-b', created_at: '2026-10-31T00:00:00Z' },
+        { send_id: 'legacy', created_at: '2026-10-30T00:00:00Z' },
+      ] });
+      return Promise.resolve({ Items: [{ recipient_discord_id: 'r1', dm_status: 'sent' }] });
+    });
+    ddbMock.on(GetCommand).resolves({});
+    const expectedId = guildId === 'guild-a' ? 'a' : 'b';
+    const result = await store.getRecentSends('sender', 5, guildId);
+    expect(result.map(row => row.send_id)).toEqual([expectedId]);
+    expect(ddbMock.commandCalls(GetCommand).map(call => call.args[0].input.Key.send_id)).toEqual([expectedId]);
+  });
+
+  test('getRecentSends continues past a page with only other-guild sends', async () => {
+    ddbMock.on(QueryCommand).callsFake((input) => {
+      if (!input.IndexName) return Promise.resolve({ Items: [{ recipient_discord_id: 'r1', dm_status: 'sent' }] });
+      if (!input.ExclusiveStartKey) return Promise.resolve({
+        Items: [{ send_id: 'other', guild_id: 'guild-a' }],
+        LastEvaluatedKey: { send_id: 'other', recipient_discord_id: 'r1' },
+      });
+      return Promise.resolve({ Items: [{ send_id: 'mine', guild_id: 'guild-b' }] });
+    });
+    ddbMock.on(GetCommand).resolves({});
+    const result = await store.getRecentSends('sender', 1, 'guild-b');
+    expect(result.map(row => row.send_id)).toEqual(['mine']);
+    expect(ddbMock.commandCalls(QueryCommand).filter(call => call.args[0].input.IndexName)).toHaveLength(2);
+  });
+
+  test.each([null, '', 1])('getRecentSends rejects an invalid explicit guild scope: %s', async (guildId) => {
+    await expect(store.getRecentSends('sender', 5, guildId)).rejects.toThrow('guildId must be a non-empty string');
+    expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(0);
   });
 
   test('getRecentSends: uses base-table Query per send for accurate recipient_count', async () => {
@@ -2260,6 +2357,7 @@ describe('stats', () => {
     ddbMock.on(ScanCommand).callsFake((input) => {
       pages[input.TableName] += 1;
       if (input.TableName === 'test-prefix-guild-configs') {
+        expect(input.FilterExpression).toBe('attribute_exists(qurl_api_key)');
         return pages[input.TableName] === 1
           ? Promise.resolve({ Count: 75, LastEvaluatedKey: { guild_id: 'p1' } })
           : Promise.resolve({ Count: 50 });
@@ -2391,5 +2489,36 @@ describe('ddb-store boot-time AWS_REGION validation', () => {
     const result = spawnDdbStoreBootWithRegion('us-west-2');
     expect(result.status).toBe(0);
     expect(result.stderr).not.toMatch(/AWS_REGION/);
+  });
+});
+
+
+describe('connector webhook metadata', () => {
+  it('reads the protected secret consistently without an API key', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: {
+      guild_id: '__connector_webhook__', webhook_owner_id: 'usr_connector',
+      webhook_id: 'wh_connector', webhook_secret: mockCiphertext('secret'),
+    } });
+    expect(await store.getConnectorWebhookBinding()).toEqual({
+      ownerId: 'usr_connector', webhookId: 'wh_connector', webhookSecret: 'secret',
+    });
+    expect(ddbMock.commandCalls(GetCommand)[0].args[0].input.ConsistentRead).toBe(true);
+  });
+  it('allows absent metadata before the owner cutover', async () => {
+    ddbMock.on(GetCommand).resolves({});
+    expect(await store.getConnectorWebhookBinding()).toBeNull();
+  });
+  it.each([{ qurl_api_key: 'key' }, { qurl_api_key: '' }, { qurl_owner_id: null }, { qurl_owner_id: 'usr' }, { webhook_secret: '' }, { webhook_secret: 'plaintext' }])(
+    'rejects invalid protected metadata: %j', async (invalid) => {
+      ddbMock.on(GetCommand).resolves({ Item: {
+        webhook_owner_id: 'usr_connector', webhook_id: 'wh_connector', webhook_secret: mockCiphertext('secret'), ...invalid,
+      } });
+      await expect(store.getConnectorWebhookBinding()).rejects.toThrow();
+    },
+  );
+  it('rejects setup at the reserved metadata key', async () => {
+    await expect(store.setGuildApiKey('__connector_webhook__', 'key', 'admin', 'paste', 'usr'))
+      .rejects.toThrow('Reserved');
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
   });
 });
