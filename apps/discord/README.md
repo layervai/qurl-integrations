@@ -360,3 +360,19 @@ This follows [RFC 6749 section 10.12](https://www.rfc-editor.org/rfc/rfc6749#sec
 
 The source change alone does not complete this rollout. Keep the related item
 in #1456 open until fleet adoption and the real browser install pass.
+
+### Sandbox mint-failure audit canary
+
+`MINT_FAILURE_CANARY_ENABLED=true` enables a synthetic audit sample at process
+startup and once an hour, only when `QURL_ENDPOINT` has the sandbox host
+`api.layerv.xyz`. The flag defaults off. The canary uses the same failure audit
+function as `/qurl send`, with `synthetic=true` and
+`send_id=TEST-mint-failure-canary`. It sends no Discord message and creates no
+qURL, resource, token or other authority. Shutdown stops its timer.
+
+Deploy the capable bot image and the infra filters that exclude synthetic
+samples from customer metrics before enabling the Sandbox flag. Companion
+infra PR #1813 adds separate per-role CloudWatch metrics and labeled
+missing-sample alarms. Keep the flag off until those filters are live. The alarms
+check three consecutive hourly windows. This checks the audit path, not whether
+a customer can send a file. Production must keep the flag off.
