@@ -1878,11 +1878,13 @@ async function executeSendPipeline(interaction, {
   } else if (recipients.length > config.QURL_SEND_MAX_RECIPIENTS) {
     addGateFailure(RangeError, `executeSendPipeline: recipients.length (${recipients.length}) exceeds QURL_SEND_MAX_RECIPIENTS (${config.QURL_SEND_MAX_RECIPIENTS})`, 'recipient_cap_exceeded');
   }
-  if (Array.isArray(recipients) && recipients.length <= config.QURL_SEND_MAX_RECIPIENTS) for (const [index, recipient] of recipients.entries()) {
-    if (!recipient || typeof recipient !== 'object' || Array.isArray(recipient)
-        || typeof recipient.id !== 'string' || !recipient.id.trim()) {
-      addGateFailure(TypeError, `executeSendPipeline: recipients[${index}] must be an object with a non-empty string id`, 'invalid_recipients');
-      break;
+  if (Array.isArray(recipients) && recipients.length <= config.QURL_SEND_MAX_RECIPIENTS) {
+    for (const [index, recipient] of recipients.entries()) {
+      if (!recipient || typeof recipient !== 'object' || Array.isArray(recipient)
+          || typeof recipient.id !== 'string' || !recipient.id.trim()) {
+        addGateFailure(TypeError, `executeSendPipeline: recipients[${index}] must be an object with a non-empty string id`, 'invalid_recipients');
+        break;
+      }
     }
   }
   if (failures.length > 0) {
@@ -2128,6 +2130,7 @@ async function executeSendPipeline(interaction, {
     // bot's child revoke (revokeMintedLinks) needs to reconcile each orphan.
     // Scrub err.message even for AWS service exceptions: validation messages
     // can echo offending request values, but contain useful failure details.
+    logger.audit(AUDIT_EVENTS.PERSIST_FAILED, { send_id: sendId, link_count: qurlLinks.length });
     logger.error('recordQURLSendBatch failed; aborting send to keep state consistent', {
       sendId,
       errorName: err?.name,
@@ -3291,6 +3294,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
         failed: 0,
       };
     }
+    logger.audit(AUDIT_EVENTS.PERSIST_FAILED, { send_id: sendId, link_count: batchSends.length });
     logger.error('recordQURLSendBatch failed in addRecipients; aborting before DMs', {
       sendId, error: err.message, linkCount: batchSends.length,
     });

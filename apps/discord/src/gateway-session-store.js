@@ -22,7 +22,7 @@
 //    immediately, so the next retrieve cannot repeat that rejected session.
 //    The cross-process delete is best-effort: failure or write backpressure
 //    can leave stale resume data for Discord to reject on the next boot.
-//    Final flush drains admitted writes; a null mirror does not retry deletes.
+//    Final flush drains admitted writes and retries an explicit local clear.
 //
 // 3. Write throttling. READY or an expired write budget starts a checkpoint;
 //    other updates use one scheduled flush. Mirror always reflects the latest
@@ -43,6 +43,7 @@ const { PutCommand, GetCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb
 // writes less often than 1/s anyway. The cap protects against the
 // busy case (interaction storm during a feature launch).
 const DEFAULT_WRITE_THROTTLE_MS = 1000;
+// Serialization is required for checkpoint ordering; this is not a tuning knob.
 const MAX_IN_FLIGHT_WRITES = 1;
 const BACKPRESSURE_LOG_INTERVAL_MS = 60_000;
 
@@ -199,7 +200,7 @@ function createGatewaySessionStore({
       inFlightWrites.delete(p);
       const next = pendingWrite;
       pendingWrite = null;
-      if (next) fireWrite(next);
+      if (next && !stopped) fireWrite(next);
     });
     inFlightWrites.add(p);
   }
@@ -422,6 +423,7 @@ function createGatewaySessionStore({
       if (flushed) return;
       flushed = true;
       stopped = true;
+      pendingWrite = null;
       cancelPendingFlush();
       // Drain the active write and its coalesced successor before the final write.
       // Inner .catch handlers in firePersist/null-clear already
@@ -447,6 +449,7 @@ function createGatewaySessionStore({
     // `stopped=true`).
     stop() {
       stopped = true;
+      pendingWrite = null;
       cancelPendingFlush();
     },
 
@@ -477,5 +480,4 @@ function createGatewaySessionStore({
 module.exports = {
   createGatewaySessionStore,
   DEFAULT_WRITE_THROTTLE_MS,
-  MAX_IN_FLIGHT_WRITES,
 };

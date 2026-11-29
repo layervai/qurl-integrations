@@ -275,8 +275,8 @@ function runGatewayFatalShutdown({
 // standby is already doing the steady-state work. Four load-bearing
 // skips:
 //
-//   * gatewayShim.stop() — flushFinal=true would clobber the (newer)
-//     session row the standby has advanced past our snapshot.
+//   * final checkpoint flush — the caller seals the shim with flushFinal=false
+//     before transfer, so it cannot clobber the new peer checkpoint.
 //   * controlChannelServer close + leader stop — leader's
 //     `closed=true` sentinel (set by pushHandoff itself) short-
 //     circuits any late inbound-handoff envelopes the still-listening
