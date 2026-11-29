@@ -295,13 +295,7 @@ development.
 
 The HTTP server uses `PORT` (default `8080`). Set it to an integer from `1` through `65535`, and use the same port in the container mapping and load balancer target group. Invalid values stop boot before any infrastructure clients start.
 
-## License
-
-[MIT](../../LICENSE) — Copyright (c) 2025-present LayerV, Inc.
-
-
-
-### Access links in group DMs
+## Access links in group DMs
 
 The typed `/qurl get` command and the list's **Create qURL** button refuse to
 mint a link when Slack confirms that the source conversation is a group DM
@@ -319,3 +313,7 @@ fallback stays in place; the app does not post the link into shared history.
 That fallback does not prove group-DM visibility. A `D`-prefixed 1:1 DM needs
 no extra metadata request. Local tests do not establish live Slack rendering
 or notification-prefetch behavior.
+
+## License
+
+[MIT](../../LICENSE) — Copyright (c) 2025-present LayerV, Inc.
