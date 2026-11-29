@@ -74,7 +74,7 @@ describe('handleConfirmSelfDestructSelect', () => {
     expect(int.deferUpdate).not.toHaveBeenCalled();
     expect(int.reply).toHaveBeenCalledWith(expect.objectContaining({
       content: expect.stringMatching(/Unrecognized self-destruct/i),
-      ephemeral: true,
+      flags: 64,
     }));
     expect(logger.warn).toHaveBeenCalledWith(
       expect.stringMatching(/forged off-set self-destruct/i),
@@ -107,4 +107,15 @@ describe('handleConfirmSelfDestructSelect', () => {
       content: expect.stringMatching(/expired/i),
     }));
   });
+});
+
+
+test.each(['deferred', 'replied'])('an already %s invalid self-destruct selection uses a follow-up', async flag => {
+  const interaction = makeInteraction();
+  interaction[flag] = true;
+  interaction.values = ['forged-value'];
+  await handleConfirmSelfDestructSelect(interaction, { flow_id: 'fid', row: { payload: {}, version: 1 } });
+  expect(interaction.reply).not.toHaveBeenCalled();
+  expect(interaction.followUp).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Unrecognized self-destruct value') }));
+  expect(mockTransitionFlow).not.toHaveBeenCalled();
 });
