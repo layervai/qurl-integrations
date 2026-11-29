@@ -57,6 +57,7 @@ const {
 } = require('./utils/time');
 const { signQurlOAuthState } = require('./utils/qurl-oauth-state');
 const { getIdentity } = require('./qurl');
+const { prepareGuildOwnerBinding } = require('./guild-owner');
 const { resourceIdLogRef } = require('./utils/resource-id');
 const { qurlApiErrorStatus } = require('./utils/qurl-errors');
 const { downloadAndUpload, mintLinks, detectWatermark, uploadJsonToConnector, isAllowedSourceUrl, revokeMintedLinks } = require('./connector');
@@ -4092,36 +4093,40 @@ async function handleSetupModal(interaction, { flow_id }) {
   }
 
   await interaction.deferReply({ ephemeral: true });
-  let verifiedOwnerId;
+  let identity;
   try {
-    const resp = await fetch(`${config.QURL_ENDPOINT}/v1/me`, {
-      headers: { 'Authorization': `Bearer ${submittedKey}`, 'Accept': 'application/json' },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (resp.status === 401 || resp.status === 403) {
-      logger.warn('validate-key rejected by qURL API', { ...logFields, status: resp.status });
-      return interaction.editReply({ content: '❌ **Invalid API key.** Double-check your key at **https://layerv.ai**.' });
-    }
-    if (!resp.ok) {
-      logger.warn('validate-key non-2xx from qURL API', { ...logFields, status: resp.status });
-      return interaction.editReply({ content: `❌ **qURL API error** (${resp.status}). Try again later.` });
-    }
-    verifiedOwnerId = qurlKeyOwner(await resp.json());
+    identity = await getIdentity(submittedKey, interaction.guildId);
+    qurlKeyOwner({ data: identity });
   } catch (err) {
+    const status = qurlApiErrorStatus(err);
+    logger.warn('Submitted guild key validation failed', { ...logFields, status, errorType: err?.name });
     if (err?.code === 'QURL_KEY_OWNER_INVALID') {
       return interaction.editReply({ content: 'Could not verify this API key. Use an ordinary qURL API key with read and write access, then run `/qurl setup` again.' });
     }
-    // Don't reflect err.message to Discord — network errors can
-    // contain internal hostnames/IPs (e.g. "connect ECONNREFUSED
-    // 10.0.0.5:8080") that should not leak to a guild admin's
-    // screen. Same redaction shape as the pre-conversion code.
-    logger.error('validate-key request failed', { ...logFields, error: err.message });
-    return interaction.editReply({
-      content: '❌ **Could not validate key.** Please try again in a moment.',
-    });
+    if (status === 401 || status === 403) {
+      return interaction.editReply({ content: '❌ **Invalid API key.** Double-check your key at **https://layerv.ai**.' });
+    }
+    return interaction.editReply({ content: status
+      ? `❌ **qURL API error** (${status}). Try again later.`
+      : '❌ **Could not validate key.** Please try again in a moment.' });
   }
 
-  await db.setGuildApiKey(interaction.guildId, submittedKey, interaction.user.id, SETUP_VIA.PASTE, verifiedOwnerId);
+  try {
+    const binding = await prepareGuildOwnerBinding(interaction.guildId, identity.owner_id);
+    await db.setGuildApiKey(interaction.guildId, submittedKey, interaction.user.id, SETUP_VIA.PASTE, binding);
+  } catch (err) {
+    const status = qurlApiErrorStatus(err);
+    const changed = err?.code === 'GUILD_SETUP_CHANGED' || err?.name === 'ConditionalCheckFailedException';
+    const conflict = err?.code === 'GUILD_OWNER_CONFLICT' || status === 401 || status === 403;
+    const log = changed || conflict ? logger.warn : logger.error;
+    log('Guild key owner verification refused', { ...logFields, code: err?.code, status, errorType: err?.name });
+    if (changed) {
+      return interaction.editReply({ content: '❌ **Server setup changed.** Another setup changed this server. Run `/qurl setup` again with the existing qURL owner account.' });
+    }
+    return interaction.editReply({ content: conflict
+      ? '❌ **Server ownership could not be verified.** Use a key from the existing qURL owner account. If its saved key is no longer valid or ownership must change, contact the bot operator.'
+      : '❌ **Setup is temporarily unavailable.** The existing server connection is unchanged. Try again shortly.' });
+  }
   logger.info('Guild API key configured', logFields);
 
   fireAndForgetLinkGuildWebhookSubscription({
@@ -8894,7 +8899,7 @@ const commands = [
       );
       builder.addSubcommand(sub =>
         sub.setName('status')
-          .setDescription('Check if qURL is configured (admin only)')
+          .setDescription('Verify the saved qURL key, prefix, and scopes (admin only)')
       );
       return builder;
     })(),
@@ -9339,11 +9344,11 @@ const commands = [
         } else if (config.isQurlSetupAvailable) {
           oauthSetupSection = '**Setting up (for Admins):**\n'
             + '  `/qurl setup` — connect qURL via OAuth (admin only). Click the link, sign in to layerv.ai, consent. No API key paste.\n'
-            + '  `/qurl status` — check if qURL is configured (admin only)\n\n';
+            + '  `/qurl status` — verify the saved key and show its prefix and scopes (admin only)\n\n';
         } else {
           oauthSetupSection = '**Setting up (for Admins):**\n'
             + '  `/qurl setup` — configure your API key (admin only)\n'
-            + '  `/qurl status` — check if qURL is configured (admin only)\n\n';
+            + '  `/qurl status` — verify the saved key and show its prefix and scopes (admin only)\n\n';
         }
         const discordInstallSection = config.isDiscordInstallConfigured
           ? '_Adding the bot to a new server?_ Use the "Add to Discord" link on **https://layerv.ai** — '
