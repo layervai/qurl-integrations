@@ -86,15 +86,16 @@ describe('guild configs', () => {
       .rejects.toThrow('Reserved');
     expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
   });
-  test('saves verified owner atomically with the key; legacy writers clear the binding', async () => {
+  test('saves verified owner atomically and fences unbound writers', async () => {
     ddbMock.on(UpdateCommand).resolves({});
-    await store.setGuildApiKey('guild-a', 'key-a', 'admin', SETUP_VIA.PASTE, 'owner-a');
+    await store.setGuildApiKey('guild-a', 'key-a', 'admin', SETUP_VIA.PASTE, { ownerId: 'owner-a', expectedApiKey: null });
     let input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
     expect(input.UpdateExpression).toContain('qurl_owner_id = :owner');
     expect(input.ExpressionAttributeValues[':owner']).toBe('owner-a');
     await store.setGuildApiKey('guild-a', 'key-b', 'admin', SETUP_VIA.PASTE);
     input = ddbMock.commandCalls(UpdateCommand)[1].args[0].input;
-    expect(input.UpdateExpression).toContain('REMOVE qurl_owner_id');
+    expect(input.ConditionExpression).toBe('attribute_not_exists(qurl_api_key) AND attribute_not_exists(qurl_owner_id)');
+    expect(input.UpdateExpression).not.toContain('REMOVE qurl_owner_id');
   });
 
   test('default owner cannot be changed by a stale replica', async () => {
@@ -107,11 +108,36 @@ describe('guild configs', () => {
     await expect(store.setDefaultGuildOwner('owner-b')).rejects.toThrow('ConditionalCheckFailedException');
   });
 
-  test('setGuildApiKey: encrypts apiKey before write, preserves configured_at on re-key', async () => {
+
+  test('owner-bound key writes compare the exact saved ciphertext', async () => {
+    const ciphertext = mockCiphertext('saved-key');
+    ddbMock.on(GetCommand).resolves({ Item: { qurl_api_key: ciphertext } });
+    ddbMock.on(UpdateCommand).resolves({});
+    await store.setGuildApiKey('g', 'new-key', 'admin', 'oauth', {
+      ownerId: 'auth0|owner', expectedApiKey: 'saved-key',
+    });
+    expect(ddbMock.commandCalls(GetCommand)[0].args[0].input.ConsistentRead).toBe(true);
+    const input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
+    expect(input.ConditionExpression).toContain('qurl_owner_id = :owner');
+    expect(input.ConditionExpression).toContain('qurl_api_key = :prior');
+    expect(input.ExpressionAttributeValues[':prior']).toBe(ciphertext);
+    expect(input.ExpressionAttributeValues[':owner']).toBe('auth0|owner');
+  });
+
+  test('a changed key snapshot fails before the update', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: { qurl_api_key: mockCiphertext('changed-key') } });
+    await expect(store.setGuildApiKey('g', 'new-key', 'admin', 'oauth', {
+      ownerId: 'auth0|owner', expectedApiKey: 'saved-key',
+    })).rejects.toMatchObject({ code: 'GUILD_SETUP_CHANGED' });
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  test('setGuildApiKey: unbound first setup encrypts the key and preserves the timestamp expression', async () => {
     ddbMock.on(UpdateCommand).resolves({});
     await store.setGuildApiKey('g-1', 'plain-key', 'configurer');
     const input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
     expect(input.Key).toEqual({ guild_id: 'g-1' });
+    expect(input.ConditionExpression).toBe('attribute_not_exists(qurl_api_key) AND attribute_not_exists(qurl_owner_id)');
     expect(input.ExpressionAttributeValues[':k']).toMatch(/^enc:v1:/);
     expect(input.ExpressionAttributeValues[':k']).not.toContain('plain-key');
     expect(input.ExpressionAttributeValues[':b']).toBe('configurer');
