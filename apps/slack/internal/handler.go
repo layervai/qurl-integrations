@@ -577,13 +577,10 @@ type Config struct {
 	// resolve error never fails the turn.
 	ResolveChannelName ResolveChannelNameFunc
 
-	// ResolveConversationInfo resolves Slack conversation metadata for snapshot-less
-	// confirm delivery decisions. Current cards use the snapshotted Events API
-	// channel_type first, but legacy/snapshot-less G-prefixed gets can still use
-	// is_mpim to avoid minting an access link into a group DM until that surface is
-	// explicitly proven safe. Nil or lookup errors preserve the existing G-prefixed
-	// ephemeral path so private-channel approvals do not regress in installs without
-	// mpim:read; ordinary channels and 1:1 DMs do not need this lookup.
+	// ResolveConversationInfo classifies get delivery when no authoritative Events API
+	// channel_type is available. Group DMs can have C or G IDs, so only D-prefixed
+	// 1:1 DMs skip this lookup. Confirmed mpim refuses minting; nil or lookup errors
+	// preserve the existing ephemeral fallback for installs without mpim:read.
 	ResolveConversationInfo ResolveConversationInfoFunc
 
 	// ChannelMembership reports whether a user is a member of a channel
