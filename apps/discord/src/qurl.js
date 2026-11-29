@@ -190,7 +190,7 @@ async function getIdentity(apiKey, guildId) {
   // Unlike makeClient, there is deliberately NO `apiKey || config.QURL_API_KEY`
   // fallback: a guild status check must validate the guild's own stored key,
   // never the bot's, or a guild with no key would read as configured.
-  // TODO(upstream-contract): qurl-integrations-infra's Discord dependency-auth
+  // TODO(upstream-contract): the infra repo's Discord dependency-auth
   // metric filter pages on every event and does not filter by path. Do not emit
   // that service-outage signal for this user-initiated validation: a rejected
   // tenant key is an expected status result. The command handler records a
@@ -329,6 +329,8 @@ async function createOneTimeLink(targetUrl, expiresIn, label, apiKey) {
   const result = await callQurl('POST', '/qurls', () =>
     client.create({
       target_url: targetUrl,
+      // The load-test label is safe to show to recipients.
+      name: label,
       one_time_use: true,
       expires_in: expiresIn,
       // The create endpoint uses `label`, not `description` (qurl-service
@@ -351,7 +353,7 @@ async function deleteLink(resourceId, apiKey) {
   // Revoke at the resource level: every link minted on the resource stops
   // resolving. Repeats against an existing revoked row are idempotent 204;
   // a never-existent CRID remains 404, so a corrupt send-row ID cannot report
-  // false success. SDK 2.x deleteResource() accepts only a CRID and rejects a
+  // false success. The SDK deleteResource() accepts only a CRID and rejects a
   // public-key resource_id before any request (surfaced as client_validation).
   await callQurl(
     'DELETE',
@@ -448,7 +450,7 @@ async function revokeOrdinaryLinks(resourceId, rawQurlIds, apiKey) {
 async function getResourceStatus(resourceId, apiKey) {
   qurlPath(resourceId);
   const client = makeClient(apiKey);
-  // SDK 2.x get() accepts a CRID or `q_` display ID and rejects a public-key
+  // The SDK get() accepts a CRID or `q_` display ID and rejects a public-key
   // resource_id before making this request.
   // Returns the SDK's QURL shape — access tokens are under `access_tokens`
   // (the SDK renames the API's wire-format `qurls` field).

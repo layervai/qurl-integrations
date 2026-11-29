@@ -178,6 +178,10 @@ function isDiscordSnowflake(value) {
 // null so every downstream truthy check (`if (config.GUILD_ID)`) correctly
 // treats the bot as multi-tenant. Prevents a malformed SSM value from
 // silently registering commands to a nonexistent guild.
+// TODO(upstream-contract): infra qurl-bot-discord/terraform/variables.tf
+// accepts "" for multi-tenant mode. Keep its silent unset path here (no
+// warning) and coordinate policy changes. Runtime trims defensively;
+// Terraform rejects whitespace-only input.
 const rawGuildId = process.env.GUILD_ID;
 let normalizedGuildId = null;
 if (rawGuildId) {
@@ -314,10 +318,15 @@ const discordClientId = process.env.DISCORD_CLIENT_ID;
 const discordClientSecret = process.env.DISCORD_CLIENT_SECRET;
 const normalizedDiscordClientId = discordClientId?.trim();
 const normalizedDiscordClientSecret = discordClientSecret?.trim();
+// shortcut: old callbacks cannot read hashes, remove after fleet-wide hashed minting for 30 minutes.
+const installHashedState = (process.env.DISCORD_INSTALL_HASHED_STATE || 'false').trim();
+
 let discordInstallNotConfiguredReason = null;
-// Core config first so a deploy missing AUTH0_* is told that before an
-// optional-pin rejection it would only discover after the next redeploy.
-if (!isQurlOAuthConfigured) {
+// Validate the rollout setting, then core config before optional pins.
+if (!['true', 'false'].includes(installHashedState)) {
+  console.warn('[config] DISCORD_INSTALL_HASHED_STATE must be true or false; customer install disabled, other bot operations remain available.');
+  discordInstallNotConfiguredReason = 'DISCORD_INSTALL_HASHED_STATE must be true or false';
+} else if (!isQurlOAuthConfigured) {
   discordInstallNotConfiguredReason = 'AUTH0_* unset';
 } else if (isAuth0EmailConnectionRejected) {
   discordInstallNotConfiguredReason = 'AUTH0_EMAIL_CONNECTION rejected';
@@ -421,6 +430,7 @@ module.exports = {
   DISCORD_CLIENT_SECRET: isInfraSeedSentinel(normalizedDiscordClientSecret)
     ? null
     : normalizedDiscordClientSecret,
+  DISCORD_INSTALL_HASHED_STATE: installHashedState === 'true',
   GUILD_ID: normalizedGuildId,
   isMultiTenant,
   isQurlOAuthConfigured,
@@ -720,7 +730,7 @@ module.exports = {
   // because the peer reaches it via the task's VPC IP. The security
   // posture is HMAC-on-every-request (gateway-hmac) plus a security-
   // group rule that restricts the listening port to peer tasks in the
-  // same service — see qurl-integrations-infra `qurl-bot-discord/terraform/control-channel.tf`.
+  // same service — see the infra repo's `qurl-bot-discord/terraform/control-channel.tf`.
   GATEWAY_CONTROL_PORT: intEnv('GATEWAY_CONTROL_PORT', 7800, {
     strictInteger: true,
     min: 1024,
@@ -751,7 +761,7 @@ module.exports = {
   DDB_TABLE_PREFIX: (process.env.DDB_TABLE_PREFIX ?? '').trim(),
 
   // SQS Standard queue the gateway publishes to and the worker
-  // consumes from (provisioned by qurl-integrations-infra PR B).
+  // consumes from (provisioned by infra repo PR B).
   // Required when ENABLE_EVENT_SHIPPER=true; validated at boot in
   // index.js so a misconfigured deploy fails closed instead of
   // silently no-op'ing the consumer or dropping every dispatch on

@@ -2051,7 +2051,7 @@ function runReport({ allResults, roundsAttempted, maxFailRate }) {
 
       // Uploads per round is the headline number for whether this test
       // reproduces a real send's load: one upload for all mint batches.
-      // Keep legacy re-upload fields readable in retained reports.
+      // Retain permanently zero re-upload fields for report compatibility.
       //
       // Counts only rounds that got that far. A failed INITIAL upload throws
       // the round out before it reaches allResults, so unlike reupFail= those
@@ -2115,7 +2115,7 @@ function runReport({ allResults, roundsAttempted, maxFailRate }) {
 function planMintBatches(count, batchSizeLimit = MINT_BATCH_SIZE) {
   const batches = [];
   for (let i = 0; i < count; i += batchSizeLimit) {
-    batches.push({ size: Math.min(batchSizeLimit, count - i), reupload: false });
+    batches.push({ size: Math.min(batchSizeLimit, count - i) });
   }
   return batches;
 }
