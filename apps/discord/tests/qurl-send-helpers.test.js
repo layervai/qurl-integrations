@@ -46,6 +46,7 @@ const {
   selfDestructOptionToSeconds,
   sendCooldowns,
   setCooldown,
+  setDetectCooldown,
   sweepCooldowns,
 } = require('./helpers/qurl-send-fixtures');
 
@@ -157,7 +158,7 @@ describe('partitionRecipients', () => {
 describe('resolveMentionableSelection', () => {
   const GUILD_ID = 'guild-1';
 
-  function makeRole({ id, members = [], mentionable = true, name }) {
+  function makeRole({ id, members = [], mentionable = false, name }) {
     const memberMap = new Map(members.map((m) => [m.user.id, m]));
     return [id, { id, name: name ?? `role-${id}`, members: memberMap, mentionable }];
   }
@@ -184,6 +185,16 @@ describe('resolveMentionableSelection', () => {
     };
   }
 
+  test('role fixture defaults to non-mentionable and exercises the permission gate', () => {
+    const user = makeUser('100000000000000001');
+    const role = makeRole({ id: 'role-private', members: [{ user }] });
+    expect(role[1].mentionable).toBe(false);
+    const interaction = makeMentionableInteraction({ pickedRoles: [role] });
+    const result = resolveMentionableSelection({ interaction, canMentionEveryone: false });
+    expect(result.users).toEqual([]);
+    expect(result.roleMentionsDenied).toEqual(['role-private']);
+  });
+
   test('users only (no roles) → returns those users verbatim, no denial', () => {
     const u1 = makeUser('100000000000000001');
     const u2 = makeUser('100000000000000002');
@@ -208,6 +219,7 @@ describe('resolveMentionableSelection', () => {
     const int = makeMentionableInteraction({
       pickedRoles: [
         makeRole({
+          mentionable: true,
           id: 'role-eng',
           members: [{ user: u1 }, { user: bot1 }, { user: u2 }],
         }),
@@ -222,7 +234,7 @@ describe('resolveMentionableSelection', () => {
     const u1 = makeUser('100000000000000001');
     const int = makeMentionableInteraction({
       pickedUsers: [u1],
-      pickedRoles: [makeRole({ id: 'role-eng', members: [{ user: u1 }] })],
+      pickedRoles: [makeRole({ mentionable: true, id: 'role-eng', members: [{ user: u1 }] })],
     });
     const r = resolveMentionableSelection({ interaction: int, canMentionEveryone: false });
     expect(r.users.map((u) => u.id)).toEqual([u1.id]);
@@ -232,7 +244,7 @@ describe('resolveMentionableSelection', () => {
     const u1 = makeUser('100000000000000001');
     const guildMembers = new Map([[u1.id, { user: u1 }]]);
     const int = makeMentionableInteraction({
-      pickedRoles: [makeRole({ id: GUILD_ID, members: [] })],
+      pickedRoles: [makeRole({ mentionable: true, id: GUILD_ID, members: [] })],
       guildMemberCache: guildMembers,
     });
     const r = resolveMentionableSelection({ interaction: int, canMentionEveryone: false });
@@ -250,7 +262,7 @@ describe('resolveMentionableSelection', () => {
       [bot1.id, { user: bot1 }],
     ]);
     const int = makeMentionableInteraction({
-      pickedRoles: [makeRole({ id: GUILD_ID, members: [] })],
+      pickedRoles: [makeRole({ mentionable: true, id: GUILD_ID, members: [] })],
       guildMemberCache: guildMembers,
     });
     const r = resolveMentionableSelection({ interaction: int, canMentionEveryone: true });
@@ -263,7 +275,7 @@ describe('resolveMentionableSelection', () => {
       user: makeUser(`100000000000000${String(i).padStart(3, '0')}`),
     }));
     const int = makeMentionableInteraction({
-      pickedRoles: [makeRole({ id: 'role-eng', members })],
+      pickedRoles: [makeRole({ mentionable: true, id: 'role-eng', members })],
     });
     const r = resolveMentionableSelection({ interaction: int, canMentionEveryone: false });
     expect(r.users.length).toBe(25);
@@ -280,7 +292,7 @@ describe('resolveMentionableSelection', () => {
     );
     const int = makeMentionableInteraction({
       pickedUsers: explicitUsers,
-      pickedRoles: [makeRole({ id: GUILD_ID, members: [] })],
+      pickedRoles: [makeRole({ mentionable: true, id: GUILD_ID, members: [] })],
       guildMemberCache: cacheMembers,
     });
     const r = resolveMentionableSelection({ interaction: int, canMentionEveryone: true });
@@ -305,11 +317,12 @@ describe('resolveMentionableSelection', () => {
       user: makeUser(`100000000000000${String(i).padStart(3, '0')}`, { bot: true }),
     }));
     const int = makeMentionableInteraction({
-      pickedRoles: [makeRole({ id: 'role-bots', members: bots })],
+      pickedRoles: [makeRole({ mentionable: true, id: 'role-bots', members: bots })],
     });
     const r = resolveMentionableSelection({ interaction: int, canMentionEveryone: false });
     expect(r.users).toEqual([]);
     expect(r.droppedFromRoles).toBe(ITER_BOUND);
+    expect(r.iterationBoundHit).toBe(true);
   });
 
   test('ITER_BOUND accumulates ACROSS roles (function-scoped, not per-role)', () => {
@@ -323,13 +336,14 @@ describe('resolveMentionableSelection', () => {
     }));
     const int = makeMentionableInteraction({
       pickedRoles: [
-        makeRole({ id: 'role-a-bots', members: botsA }),
-        makeRole({ id: 'role-b-humans', members: humansB }),
+        makeRole({ mentionable: true, id: 'role-a-bots', members: botsA }),
+        makeRole({ mentionable: true, id: 'role-b-humans', members: humansB }),
       ],
     });
     const r = resolveMentionableSelection({ interaction: int, canMentionEveryone: false });
     expect(r.users).toEqual([]);
     expect(r.droppedFromRoles).toBe(ITER_BOUND);
+    expect(r.iterationBoundHit).toBe(true);
   });
 
   test('iteration cost vs count semantic: counter-before-dedupe causes overlap to consume an iter slot, blocking a later human', () => {
@@ -338,8 +352,9 @@ describe('resolveMentionableSelection', () => {
     }));
     const overlapBot = roleABots[0].user; // same User ref as role A's first bot
     const human = makeUser('100000000000000001');
-    const roleA = makeRole({ id: 'role-a', members: roleABots });
+    const roleA = makeRole({ mentionable: true, id: 'role-a', members: roleABots });
     const roleB = makeRole({
+      mentionable: true,
       id: 'role-b',
       members: [{ user: overlapBot }, { user: human }],
     });
@@ -353,10 +368,12 @@ describe('resolveMentionableSelection', () => {
     const bot1 = makeUser('100000000000000099', { bot: true });
     const u1 = makeUser('100000000000000001');
     const roleA = makeRole({
+      mentionable: true,
       id: 'role-a',
       members: [{ user: bot1 }, { user: u1 }],
     });
     const roleB = makeRole({
+      mentionable: true,
       id: 'role-b',
       members: [{ user: bot1 }],
     });
@@ -372,6 +389,7 @@ describe('resolveMentionableSelection', () => {
     const u1Picked = makeUser('100000000000000001');
     const u1FromRole = { ...makeUser('100000000000000001'), tag: 'from-role-view' };
     const role = makeRole({
+      mentionable: true,
       id: 'role-eng',
       members: [{ user: u1FromRole }],
     });
@@ -388,6 +406,7 @@ describe('resolveMentionableSelection', () => {
   test('directly-picked bot + same bot in role → droppedFromRoles 0 (partition reports it via droppedBots)', () => {
     const bot1 = makeUser('100000000000000099', { bot: true });
     const role = makeRole({
+      mentionable: true,
       id: 'role-with-bot',
       members: [{ user: bot1 }],
     });
@@ -404,7 +423,7 @@ describe('resolveMentionableSelection', () => {
     const bot1 = makeUser('100000000000000091', { bot: true });
     const bot2 = makeUser('100000000000000092', { bot: true });
     const int = makeMentionableInteraction({
-      pickedRoles: [makeRole({
+      pickedRoles: [makeRole({ mentionable: true,
         id: 'role-bots',
         members: [{ user: bot1 }, { user: bot2 }],
       })],
@@ -419,7 +438,7 @@ describe('resolveMentionableSelection', () => {
     const u1 = makeUser('100000000000000001');
     const bot1 = makeUser('100000000000000091', { bot: true });
     const int = makeMentionableInteraction({
-      pickedRoles: [makeRole({
+      pickedRoles: [makeRole({ mentionable: true,
         id: 'role-eng',
         members: [{ user: u1 }, { user: bot1 }],
       })],
@@ -429,9 +448,69 @@ describe('resolveMentionableSelection', () => {
     expect(r.droppedFromRoles).toBe(1);
   });
 
+  test.each([undefined, null, {}])('named role with unavailable members is reported without inventing recipients (%s)', (members) => {
+    const int = makeMentionableInteraction({ pickedRoles: [['role-cold', { id: 'role-cold', mentionable: true, members }]] });
+    const result = resolveMentionableSelection({ interaction: int, canMentionEveryone: false });
+    expect(result.users).toEqual([]);
+    expect(result.unavailableRoleCount).toBe(1);
+    expect(result.everyoneCacheCold).toBe(false);
+  });
+
+  test('mixed roles retain valid humans and distinct bot filtering while reporting unavailable members', () => {
+    const human = makeUser('100000000000000001');
+    const bot = { ...makeUser('100000000000000099'), bot: true };
+    const int = makeMentionableInteraction({ pickedRoles: [
+      ['role-cold', { id: 'role-cold', mentionable: true }],
+      makeRole({ mentionable: true, id: 'role-live', members: [{ user: human }, { user: bot }] }),
+    ] });
+    const result = resolveMentionableSelection({ interaction: int, canMentionEveryone: false });
+    expect(result.users).toEqual([human]);
+    expect(result.droppedFromRoles).toBe(1);
+    expect(result.unavailableRoleCount).toBe(1);
+  });
+
+  test('empty named-role collection is unavailable only when the guild cache is cold', () => {
+    const role = makeRole({ mentionable: true, id: 'role-cold', members: [] });
+    const cold = makeMentionableInteraction({ pickedRoles: [role] });
+    expect(resolveMentionableSelection({ interaction: cold, canMentionEveryone: false }).unavailableRoleCount).toBe(1);
+    const warm = makeMentionableInteraction({ pickedRoles: [role], guildMemberCache: new Map([['cached-user', { user: makeUser('cached-user') }]]) });
+    expect(resolveMentionableSelection({ interaction: warm, canMentionEveryone: false }).unavailableRoleCount).toBe(0);
+  });
+
+  test.each([[false, 1], [false, 10], [true, 2], [true, 10]])(
+    'actual SDK role getter with cached human=%s and memberCount=%i', (hasHuman, memberCount) => {
+      // Use the installed getter deliberately: it filters guild.members.cache.
+      const { Role, Collection } = jest.requireActual('discord.js');
+      const roleId = '200000000000000001';
+      const bot = makeUser('100000000000000099', { bot: true });
+      const human = makeUser('100000000000000001');
+      const cache = new Collection([[bot.id, { user: bot, _roles: [] }]]);
+      if (hasHuman) cache.set(human.id, { user: human, _roles: [roleId] });
+      const interaction = makeMentionableInteraction({ guildMemberCache: cache });
+      interaction.guild.memberCount = memberCount;
+      const role = new Role({}, { id: roleId, name: 'Cached role', mentionable: true }, interaction.guild);
+      interaction.roles.set(role.id, role);
+      interaction.guild.roles.cache.set(role.id, role);
+      expect(role.members.size).toBe(hasHuman ? 1 : 0);
+      const result = resolveMentionableSelection({ interaction, canMentionEveryone: false });
+      expect(result.users).toEqual(hasHuman ? [human] : []);
+      expect(result.unavailableRoleCount).toBe(memberCount > cache.size ? 1 : 0);
+      expect(result.droppedFromRoles).toBe(0);
+    },
+  );
+
+  test('non-mentionable role denial takes priority over incomplete member data', () => {
+    const role = makeRole({ id: 'role-denied', members: [] });
+    const interaction = makeMentionableInteraction({ pickedRoles: [role] });
+    interaction.guild.memberCount = 10;
+    const result = resolveMentionableSelection({ interaction, canMentionEveryone: false });
+    expect(result.roleMentionsDenied).toEqual(['role-denied']);
+    expect(result.unavailableRoleCount).toBe(0);
+  });
+
   test('everyoneCacheCold: @everyone WITH perm but missing guild.members.cache → flag set, no expansion', () => {
     const int = makeMentionableInteraction({
-      pickedRoles: [makeRole({ id: GUILD_ID, members: [] })],
+      pickedRoles: [makeRole({ mentionable: true, id: GUILD_ID, members: [] })],
     });
     const r = resolveMentionableSelection({ interaction: int, canMentionEveryone: true });
     expect(r.users).toEqual([]);
@@ -441,7 +520,7 @@ describe('resolveMentionableSelection', () => {
 
   test('everyoneCacheCold: @everyone WITH perm but EMPTY guild.members.cache → flag set (cache defined but no entries)', () => {
     const int = makeMentionableInteraction({
-      pickedRoles: [makeRole({ id: GUILD_ID, members: [] })],
+      pickedRoles: [makeRole({ mentionable: true, id: GUILD_ID, members: [] })],
       guildMemberCache: new Map(), // defined but size === 0
     });
     const r = resolveMentionableSelection({ interaction: int, canMentionEveryone: true });
@@ -451,7 +530,7 @@ describe('resolveMentionableSelection', () => {
 
   test('everyoneCacheCold stays false when @everyone is DENIED (cache state irrelevant)', () => {
     const int = makeMentionableInteraction({
-      pickedRoles: [makeRole({ id: GUILD_ID, members: [] })],
+      pickedRoles: [makeRole({ mentionable: true, id: GUILD_ID, members: [] })],
     });
     const r = resolveMentionableSelection({ interaction: int, canMentionEveryone: false });
     expect(r.massMentionDenied).toBe(true);
@@ -477,10 +556,10 @@ describe('resolveMentionableSelection', () => {
     expect(r.droppedFromRoles).toBe(0);
   });
 
-  test('returns the documented shape: { users, massMentionDenied, droppedFromRoles, everyoneCacheCold, roleMentionsDenied }', () => {
+  test('returns the documented shape: { users, massMentionDenied, droppedFromRoles, everyoneCacheCold, unavailableRoleCount, roleMentionsDenied }', () => {
     const int = makeMentionableInteraction({});
     const r = resolveMentionableSelection({ interaction: int, canMentionEveryone: false });
-    expect(Object.keys(r).sort()).toEqual(['droppedFromRoles', 'everyoneCacheCold', 'massMentionDenied', 'roleMentionsDenied', 'users']);
+    expect(Object.keys(r).sort()).toEqual(['droppedFromRoles', 'everyoneCacheCold', 'iterationBoundHit', 'massMentionDenied', 'roleMentionsDenied', 'unavailableRoleCount', 'users']);
   });
 
   describe('role-mention permission gate (#326)', () => {
@@ -1002,11 +1081,30 @@ describe('renderConfirmCardContent', () => {
     needsPicker: false,
   };
 
+  test.each([
+    ['over cap', 26, 26, true, RECIPIENT_MODE_PICKER, true],
+    ['at cap', 25, 25, true, RECIPIENT_MODE_PICKER, false],
+    ['below cap', 24, 24, true, RECIPIENT_MODE_PICKER, false],
+    ['cold cache', 26, 1, true, RECIPIENT_MODE_PICKER, false],
+    ['empty cache', 0, 0, true, RECIPIENT_MODE_PICKER, false],
+    ['no permission', 26, 26, false, RECIPIENT_MODE_PICKER, false],
+    ['voice mode', 26, 26, true, RECIPIENT_MODE_VOICE, false],
+  ])('@everyone cap hint: %s', (_label, memberCount, cachedCount, permitted, recipientMode, expected) => {
+    const cache = new Map(Array.from({ length: cachedCount }, (_, i) => [String(i), { user: { bot: false } }]));
+    const interaction = {
+      guild: { memberCount, members: { cache } },
+      memberPermissions: { has: (permission) => permitted && permission === 131072n },
+    };
+    const out = renderConfirmCardContent({ ...baseProps, interaction, recipientMode });
+    expect(out.includes('@everyone is unavailable:')).toBe(expected);
+    if (expected) expect(out).toContain('26 human recipients, above the 25-recipient limit. Pick individual recipients or a smaller role.');
+  });
+
   test('file path shows file glyph + label', () => {
     const out = renderConfirmCardContent(baseProps);
     expect(out).toMatch(/Sending file/);
     expect(out).toMatch(/report\.pdf/);
-    expect(out).toMatch(/Expires/);
+    expect(out).toMatch(/Requested expiry/);
     expect(out).toMatch(/24 hours/);
   });
 
@@ -1532,7 +1630,7 @@ describe('renderConfirmCardRows', () => {
       MentionableSelectMenuBuilder.mockClear();
       ButtonBuilder.mockClear();
       const int = makeInteraction({ guildMembers: { [u1]: {} } });
-      int.values = ['7d'];  // change expiry from 24h → 7d
+      int.values = ['3d'];  // change expiry from 24h → 3d
       await handleConfirmExpirySelect(int, { flow_id: 'fid', row: { payload, version: 1 } });
       expect(MentionableSelectMenuBuilder).not.toHaveBeenCalled();
       const customIds = ButtonBuilder.mock.results.map(
@@ -2246,7 +2344,7 @@ describe('constants + exports', () => {
   test('CONTRACT: executeSendPipeline never reads personalMessageRaw', () => {
     const fs = require('fs');
     const path = require('path');
-    const src = fs.readFileSync(path.resolve(__dirname, '../src/commands.js'), 'utf8');
+    const src = fs.readFileSync(path.resolve(__dirname, '../src/qurl-send-slash.js'), 'utf8');
     const startMarker = 'async function executeSendPipeline(';
     const startIdx = src.indexOf(startMarker);
     expect(startIdx).toBeGreaterThanOrEqual(0);
@@ -2331,5 +2429,42 @@ describe('constants + exports', () => {
       if (leaked) throw err;
     }
     expect(leaked).toBe(false);
+  });
+});
+
+describe.each([
+  ['send', sendCooldowns, setCooldown, id => id],
+  ['detect', detectCooldowns, id => setDetectCooldown('guild', id), id => `guild:${id}`],
+])('%s cooldown eviction work', (_name, map, set, key) => {
+  beforeEach(() => map.clear());
+  afterEach(() => map.clear());
+
+  test('keeps live entries when sustained above half the cap', () => {
+    for (let i = 0; i < 12000; i++) map.set(key(`old-${i}`), Date.now());
+    const remove = jest.spyOn(map, 'delete');
+    try {
+      for (let i = 0; i < 500; i++) set(`new-${i}`);
+      expect(map.size).toBe(12500);
+      expect(map.has(key('old-0'))).toBe(true);
+      expect(remove.mock.calls.length).toBeLessThanOrEqual(1000);
+    } finally {
+      remove.mockRestore();
+    }
+  });
+
+  test('evicts only the oldest excess entry per insertion at the cap', () => {
+    for (let i = 0; i < 20000; i++) map.set(key(`old-${i}`), Date.now());
+    set('old-0'); // Refreshing an existing cooldown does not consume capacity.
+    const remove = jest.spyOn(map, 'delete');
+    try {
+      for (let i = 0; i < 100; i++) set(`new-${i}`);
+      expect(map.size).toBe(20000);
+      expect(map.has(key('old-0'))).toBe(true);
+      expect(map.has(key('old-100'))).toBe(false);
+      expect(map.has(key('old-101'))).toBe(true);
+      expect(remove).toHaveBeenCalledTimes(200); // Refresh delete + one eviction.
+    } finally {
+      remove.mockRestore();
+    }
   });
 });
