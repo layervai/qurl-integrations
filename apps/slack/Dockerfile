@@ -14,6 +14,7 @@ FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26
 WORKDIR /src
 
 COPY go.mod go.sum ./
+# Keep modules in the layer: the GHA backend does not export cache mounts.
 RUN go mod download
 
 # `internal/` and `shared/` are copied before `apps/slack/` so an app-only edit

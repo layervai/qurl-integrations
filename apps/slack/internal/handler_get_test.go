@@ -1855,7 +1855,7 @@ func TestGetClientSanitizesAuthFailureLog(t *testing.T) {
 	var logs bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&logs, nil))
 	h := &Handler{cfg: Config{AuthProvider: failingAuthProvider{err: errors.New("backend\r\nforged entry")}}}
-	c, err := h.getClient(t.Context(), log, testAdminTeamID)
+	c, err := h.getClient(t.Context(), log, testAdminTeamID, commandUser)
 	if c != nil || err == nil || err.Error() != authFailureMessage {
 		t.Fatalf("auth failure = %v, %v", c, err)
 	}

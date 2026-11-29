@@ -52,7 +52,7 @@ func TestHandleListMetadataGhostDoesNotScanOrPrune(t *testing.T) {
 	})
 	ts.seedChannelExposure(t, testAdminTeamID, "C_test", "r_live_aa", "r_ghost_bb")
 	h := newAdminTestHandler(t, ts)
-	before, err := h.cfg.AdminStore.AllowedResourceIDsForChannel(context.Background(), testAdminTeamID, "C_test")
+	before, err := h.cfg.AdminStore.ChannelScopedResourceIDs(context.Background(), testAdminTeamID, "C_test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestHandleListMetadataGhostDoesNotScanOrPrune(t *testing.T) {
 			t.Fatalf("live resource missing: %s", reply)
 		}
 	}
-	after, err := h.cfg.AdminStore.AllowedResourceIDsForChannel(context.Background(), testAdminTeamID, "C_test")
+	after, err := h.cfg.AdminStore.ChannelScopedResourceIDs(context.Background(), testAdminTeamID, "C_test")
 	if err != nil {
 		t.Fatal(err)
 	}
