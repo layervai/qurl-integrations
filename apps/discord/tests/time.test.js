@@ -12,6 +12,7 @@ const {
   expiryToMs,
   formatSelfDestructLabel,
   formatSelfDestructSegment,
+  formatSelfDestructTimingNote,
   formatSessionDurationSeconds,
   isPositiveFinite,
   selfDestructSelectValueToSeconds,
@@ -132,11 +133,23 @@ describe('utils/time', () => {
 
   });
 
+  describe('formatSelfDestructTimingNote', () => {
+    test.each([0.5, 0.999])('sub-second minimum at %s', seconds => {
+      expect(formatSelfDestructTimingNote(seconds)).toBe('Access uses a one-second minimum; open content may briefly continue loading.');
+    });
+    test.each([1, 5, 59.999])('short timer at %s', seconds => {
+      expect(formatSelfDestructTimingNote(seconds)).toBe('Access stops at the timer; open content may briefly continue loading.');
+    });
+    test.each([60, 300, 0, -1, NaN, Infinity, null, undefined, '5'])('no note at %s', seconds => {
+      expect(formatSelfDestructTimingNote(seconds)).toBe('');
+    });
+  });
+
   describe('formatSelfDestructSegment', () => {
     it('renders each preset as "Self-destruct: <label>"', () => {
       for (const preset of SELF_DESTRUCT_PRESETS) {
         expect(formatSelfDestructSegment(preset.seconds))
-          .toBe(`Self-destruct: ${preset.label}`);
+          .toBe([`Self-destruct: ${preset.label}`, formatSelfDestructTimingNote(preset.seconds)].filter(Boolean).join('\n'));
       }
     });
 
@@ -172,11 +185,19 @@ describe('utils/time', () => {
 
     it('clamps the 0.5s preset to "1s" (MinSessionDuration floor)', () => {
       expect(formatSessionDurationSeconds(0.5)).toBe('1s');
+      expect(formatSessionDurationSeconds(0.25)).toBe('1s');
     });
 
     it('ceils fractional values > 1 (defensive — presets are integer ≥1)', () => {
       expect(formatSessionDurationSeconds(2.3)).toBe('3s');
       expect(formatSessionDurationSeconds(1.0001)).toBe('2s');
+    });
+
+    it('accepts 24 hours and refuses any larger finite duration', () => {
+      expect(formatSessionDurationSeconds(86400)).toBe('86400s');
+      for (const value of [86400.000001, 86401]) {
+        expect(() => formatSessionDurationSeconds(value)).toThrow('Session duration exceeds 24 hours');
+      }
     });
 
     it('returns null for null / undefined / non-finite / non-numeric / ≤0', () => {
