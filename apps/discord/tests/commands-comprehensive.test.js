@@ -190,6 +190,27 @@ describe('registerCommands', () => {
     expect(rest.put).toHaveBeenCalled();
   });
 
+  it('resolves the authenticated application when a resumed session has no READY metadata', async () => {
+    const rest = { get: jest.fn().mockResolvedValue({ id: '1491271781716197426' }), put: jest.fn().mockResolvedValue([]) };
+    expect(await registerCommands({ rest, appId: null })).toBe(true);
+    expect(rest.get).toHaveBeenCalledWith('/oauth2/applications/@me', { signal: expect.any(AbortSignal) });
+    expect(rest.put).toHaveBeenCalledWith(expect.stringContaining('/applications/1491271781716197426/'), expect.any(Object));
+  });
+
+  it.each([{}, { id: null }, { id: '../other-application' }])('does not register without a valid authenticated application: %j', async application => {
+    const rest = { get: jest.fn().mockResolvedValue(application), put: jest.fn() };
+    expect(await registerCommands({ rest, appId: null })).toBe(false);
+    expect(require('../src/logger').error).toHaveBeenCalledWith('Failed to register commands', expect.objectContaining({ error: expect.any(String) }));
+    expect(rest.put).not.toHaveBeenCalled();
+  });
+
+  it('does not register if authenticated application lookup fails', async () => {
+    const rest = { get: jest.fn().mockRejectedValue(new Error('unavailable')), put: jest.fn() };
+    expect(await registerCommands({ rest, appId: null })).toBe(false);
+    expect(require('../src/logger').error).toHaveBeenCalledWith('Failed to register commands', expect.objectContaining({ error: expect.any(String) }));
+    expect(rest.put).not.toHaveBeenCalled();
+  });
+
   it('logs error when rest.put rejects', async () => {
     const logger = require('../src/logger');
     const rest = {

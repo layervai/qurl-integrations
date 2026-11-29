@@ -21,7 +21,7 @@ const {
 //     a set value has already been snowflake-validated by config.js.
 //     Re-checking truthiness here would never catch a real misconfig.
 //   - DISCORD_CLIENT_ID: normal command registration derives the application
-//     ID from Discord's authenticated READY payload. A missing or invalid env
+//     ID from authenticated gateway metadata or REST. A missing or invalid env
 //     value disables only the optional customer-install flow in config.js.
 //   - BASE_URL: config.js supplies an unconditional "http://localhost:3000"
 //     default, so `cfg.BASE_URL` is always truthy. The real enforcement is
