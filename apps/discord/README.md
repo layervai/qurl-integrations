@@ -229,6 +229,37 @@ registrations; the dispatch-time command filter remains in place.
 
 ## Configuration
 
+[deploy-manifest.json](deploy-manifest.json) is the deployment contract for
+runtime environment names, the container port and the health path. The image
+bundles it at `/app/deploy-manifest.json`. The managed preflight reads that
+file from the selected immutable image and checks the saved Terraform plan
+before runtime apply. Both Sandbox and production run production-mode images.
+
+The manifest lists unconditional and production requirements, optional app and
+SDK settings, forbidden production hooks, and dependencies of enabled features.
+Tests check declarations against actual runtime environment reads and the
+installed SDK. New settings must update this file with the code that reads them.
+Use direct `process.env.NAME` or literal-key reads and `intEnv`; a new access
+style also needs a scanner update. Undeclared Node or SDK settings such as
+`NODE_OPTIONS` and `AWS_MAX_ATTEMPTS` also fail the managed preflight; declare
+and test them deliberately before adding task bindings.
+Boot validators still check actual secret values, OAuth setup, default-webhook/
+BYOK rules and role/resume/shipper combinations. A matching name or secret
+reference does not prove valid credentials.
+The preflight requires an explicit `NODE_ENV=production` task binding even though
+the image also defaults to it. Enabled features must have their listed dependencies
+before deployment; this is stricter than a feature failing only when called.
+Dependency flags enable only on the literal string `true`, matching config.
+`DDB_TABLE_PREFIX` is required because DynamoDB is the only supported store.
+
+Enabled detect also fails boot if the bot API key is missing, blank or the seed
+sentinel, or if the target tunnel slug is missing/blank. The native detect flow
+uses that key and slug; it does not require the retired static access token.
+
+While the gateway is disconnected, a pending inbound handoff connect uses the
+watchdog's existing 20-second recovery budget. On expiry, it releases the owned lock, bounds peer-row cleanup
+and takes the fatal shutdown path. It never starts a second overlapping connect.
+
 The bot is a Node.js service (**Node ≥ 22**) backed by DynamoDB. Copy
 `.env.example` to `.env` and fill it in — every variable is documented inline.
 The variables below are the ones most deployments need; see `.env.example` for
@@ -253,7 +284,7 @@ setup) means required to use that feature.
 | `BASE_URL` | OAuth setup | Public `https://` origin of the bot; required to complete OAuth setup (defaults to `http://localhost:3000`). Local customer-install testing must use `localhost` or HTTPS because its `__Host-` session cookie is always `Secure`. |
 | `AUTH0_EMAIL_CONNECTION` | No | Auth0 connection pinned on setup/install authorize redirects (e.g. `email`). Unset or `PLACEHOLDER` sends no pin; a malformed value blocks every `/qurl-admin setup` entry path until corrected. |
 | `RATE_LIMIT_INSTALL_MAX_REQUESTS` | No | Per-IP ceiling for the public `/oauth/discord/install` page per rate-limit window (default 120). Completed installs are still bounded by `RATE_LIMIT_MAX_REQUESTS` (two callback slots per install). Both limits are per bot task, not global. |
-| `KEY_ENCRYPTION_KEY` | Production and guild setup | 32 random bytes, base64 — encrypts stored keys at rest |
+| `KEY_ENCRYPTION_KEY` | Setup, sends, webhooks and flows | 32 random bytes, base64 — encrypts stored keys at rest |
 | `METRICS_TOKEN` | Production | Bearer token guarding the `/metrics` endpoint |
 | `MAP_COMMAND_ENABLED` | No | Set to `true` to enable `/qurl map` (default off) |
 | `DETECT_COMMAND_ENABLED` | No | Set to `true` to enable `/qurl detect` (default off) |
@@ -345,7 +376,9 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 ```
 
 In production the process refuses to boot without `KEY_ENCRYPTION_KEY` and
-`METRICS_TOKEN`. Guild setup also requires `KEY_ENCRYPTION_KEY` in local development.
+`METRICS_TOKEN`. Set `KEY_ENCRYPTION_KEY` for local setup, sends, webhooks and flows too. Without
+it, a non-OAuth development process may boot, but strict writes fail; live
+credentials are never stored as plaintext.
 Without it, the bot refuses to store a guild API key.
 
 The bot's Discord application must have the **Server Members Intent** privileged
