@@ -1741,7 +1741,7 @@ const commands = [
             try {
               // Keep the decrypted key out of the longer-lived config object,
               // even though the explicit accessor costs a second DDB read.
-              const apiKey = await resolveGuildApiKey(interaction.guildId);
+              const apiKey = await db.getGuildApiKey(interaction.guildId);
               if (!apiKey) return { keyUnavailable: true };
               failureStage = 'qurl_service';
               return { identity: await getIdentity(apiKey, interaction.guildId) };
