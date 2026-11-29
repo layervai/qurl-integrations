@@ -66,8 +66,6 @@ func runCLI(t *testing.T, srv *httptest.Server, args []string, getenv func(strin
 }
 
 func TestRunSucceedsWhenTheContractHolds(t *testing.T) {
-	t.Parallel()
-
 	srv, _ := newFakeSlack(t, map[string]string{
 		methodConversationsList:    listBody(testChannel),
 		methodConversationsHistory: messagesBody(textMessage("100.1"), uploadMessage("100.2")),
@@ -96,8 +94,6 @@ func TestRunSucceedsWhenTheContractHolds(t *testing.T) {
 // empty report learns only that something went wrong, which is what this command is
 // meant to stop being the answer.
 func TestRunEmitsTheReportWhenTheContractBreaks(t *testing.T) {
-	t.Parallel()
-
 	srv, _ := newFakeSlack(t, map[string]string{
 		methodConversationsList:    listBody(testChannel),
 		methodConversationsHistory: messagesBody(textMessage("100.1")),
@@ -377,8 +373,6 @@ func TestSanitizeReportText(t *testing.T) {
 // numbers disagree with the recorded measurement is only actionable if the report says
 // which workspace shape and scope set produced it.
 func TestRunCarriesOperatorNotesIntoTheReport(t *testing.T) {
-	t.Parallel()
-
 	srv, _ := newFakeSlack(t, map[string]string{
 		methodConversationsList:    listBody(testChannel),
 		methodConversationsHistory: messagesBody(uploadMessage("100.1")),
