@@ -31,6 +31,7 @@ jest.mock('../src/discord', () => ({
 
 jest.mock('../src/store', () => ({
   setGuildApiKey: jest.fn().mockResolvedValue(undefined),
+  getGuildConfigWithApiKey: jest.fn().mockResolvedValue(undefined),
   getGuildApiKey: jest.fn(),
   getPendingLink: jest.fn(),
   consumePendingLink: jest.fn(),
@@ -43,6 +44,11 @@ jest.mock('../src/commands', () => ({
   registerCommands: jest.fn(),
 }));
 
+jest.mock('../src/utils/auth0-jwks', () => ({
+  verifyAuth0IdToken: jest.fn().mockResolvedValue({ ok: true, payload: { sub: 'auth0|abc' } }),
+}));
+
+const crypto = require('crypto');
 const request = require('supertest');
 const { app } = require('../src/server');
 const config = require('../src/config');
@@ -104,6 +110,7 @@ function extractStyleNonce(res) {
 }
 
 beforeEach(() => {
+  config.DISCORD_INSTALL_HASHED_STATE = false;
   jest.clearAllMocks();
   rateLimitStore.clear();
   globalThis.fetch = originalFetch;
@@ -112,6 +119,7 @@ beforeEach(() => {
 afterEach(() => {
   // Ensure a failed assertion cannot leave a logger spy installed for the
   // remaining cases in this file.
+  config.DISCORD_INSTALL_HASHED_STATE = false;
   jest.restoreAllMocks();
 });
 
@@ -265,7 +273,7 @@ describe('Discord install callback', () => {
       for (const res of [missing, mismatch, empty, duplicateState]) {
         expect(res.status).toBe(400);
         expect(res.text).toContain('Invalid install link');
-        expect(res.text.indexOf('/qurl-admin setup')).toBeLessThan(
+        expect(res.text.indexOf('/qurl setup')).toBeLessThan(
           res.text.indexOf('install session is invalid or expired'),
         );
         expect(clearedCookieHeader(
@@ -732,12 +740,8 @@ describe('Discord install callback', () => {
       expect(installRes.status).toBe(302);
       expect(setupRes.status).toBe(302);
       const stableParams = (location) => [...new URL(location).searchParams.entries()]
-        .filter(([key]) => !['state', 'nonce', 'code_challenge'].includes(key))
+        .filter(([key]) => !['state', 'code_challenge', 'nonce'].includes(key))
         .sort(([left], [right]) => left.localeCompare(right));
-      for (const location of [installRes.headers.location, setupRes.headers.location]) {
-        const params = new URL(location).searchParams;
-        expect(params.get('nonce')).toBe(verifyQurlOAuthState(params.get('state')).payload.nonce);
-      }
       expect(stableParams(installRes.headers.location))
         .toEqual(stableParams(setupRes.headers.location));
     });
@@ -824,17 +828,22 @@ describe('Discord install callback', () => {
       expect(sessionCookieValue).not.toBeNull();
       expect(pkceCookieValue).not.toBeNull();
       const stateFromRedirect = new URL(stage2.headers.location).searchParams.get('state');
+      expect(new URL(stage2.headers.location).searchParams.get('nonce')).toBe(JSON.parse(Buffer.from(stateFromRedirect.split('.')[0], 'base64url').toString()).n);
       expect(sessionCookieValue).toBe(stateFromRedirect);
 
       globalThis.fetch = jest.fn()
         .mockResolvedValueOnce({
           ok: true, status: 200,
-          json: () => Promise.resolve({ access_token: 'jwt-xyz' }),
+          json: () => Promise.resolve({ access_token: 'jwt-xyz', id_token: 'verified.jwt.sig' }),
         })
         .mockResolvedValueOnce({
           ok: true, status: 201,
           json: () => Promise.resolve({ data: { key_id: 'key-1', api_key: 'lv_live_abc', key_prefix: 'lv_live_a' } }),
-        });
+        })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ data: {
+          owner_id: 'auth0|abc', auth_type: 'api_key',
+          api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] },
+        } }) });
       const stage1Callback = await request(app)
         .get(`/oauth/qurl/callback?code=auth0-code&state=${encodeURIComponent(stateFromRedirect)}`)
         .set('Cookie', `${QURL_OAUTH_SESSION_COOKIE}=${encodeURIComponent(sessionCookieValue)}; `
@@ -1193,4 +1202,77 @@ describe('discord-install — not configured', () => {
       }
     },
   );
+});
+
+describe('hashed Discord install browser binding', () => {
+  const hash = value => crypto.createHash('sha256').update(value).digest('hex');
+
+  it('keeps the browser secret out of the URL and completes the callback', async () => {
+    config.DISCORD_INSTALL_HASHED_STATE = true;
+    const install = await request(app).get('/oauth/discord/install');
+    const secret = cookieValue(install.headers['set-cookie'], DISCORD_INSTALL_SESSION_COOKIE);
+    const state = new URL(install.headers.location).searchParams.get('state');
+    expect(secret).toMatch(/^\d{1,12}\.[A-Za-z0-9_-]{43}$/);
+    expect(state).toBe(hash(secret));
+    expect(install.headers.location).not.toContain(secret);
+    mockSuccessfulDiscordIdentity();
+    const res = await request(app).get(`/oauth/discord/callback?code=ok-code&state=${state}`)
+      .set('Cookie', `${DISCORD_INSTALL_SESSION_COOKIE}=${secret}`);
+    expect(res.status).toBe(302);
+    expect(new URL(res.headers.location).hostname).toBe('layerv-test.auth0.com');
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a hashed state paired with a different valid browser cookie', async () => {
+    config.DISCORD_INSTALL_HASHED_STATE = true;
+    const first = await request(app).get('/oauth/discord/install');
+    const second = await request(app).get('/oauth/discord/install');
+    const state = new URL(first.headers.location).searchParams.get('state');
+    const otherCookie = cookieValue(second.headers['set-cookie'], DISCORD_INSTALL_SESSION_COOKIE);
+    globalThis.fetch = jest.fn();
+    const res = await request(app).get(`/oauth/discord/callback?code=ok-code&state=${state}`)
+      .set('Cookie', `${DISCORD_INSTALL_SESSION_COOKIE}=${otherCookie}`);
+    expect(res.status).toBe(400);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it('accepts hashed callbacks while hashed minting is off for fleet rollout', async () => {
+    config.DISCORD_INSTALL_HASHED_STATE = false;
+    mockSuccessfulDiscordIdentity();
+    const res = await request(app).get(`/oauth/discord/callback?code=ok-code&state=${hash(DISCORD_INSTALL_STATE)}`)
+      .set('Cookie', `${DISCORD_INSTALL_SESSION_COOKIE}=${DISCORD_INSTALL_STATE}`);
+    expect(res.status).toBe(302);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not accept the URL hash itself as the browser cookie', async () => {
+    config.DISCORD_INSTALL_HASHED_STATE = true;
+    const install = await request(app).get('/oauth/discord/install');
+    const state = new URL(install.headers.location).searchParams.get('state');
+    globalThis.fetch = jest.fn();
+    const res = await request(app).get(`/oauth/discord/callback?code=ok-code&state=${state}`)
+      .set('Cookie', `${DISCORD_INSTALL_SESSION_COOKIE}=${state}`);
+    expect(res.status).toBe(400);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    `${Math.floor(Date.now() / 1000) - 1}.${'a'.repeat(43)}`,
+    'invalid-cookie',
+  ])('rejects the hash of an expired or malformed cookie', async secret => {
+    config.DISCORD_INSTALL_HASHED_STATE = true;
+    globalThis.fetch = jest.fn();
+    const res = await request(app).get(`/oauth/discord/callback?code=ok-code&state=${hash(secret)}`)
+      .set('Cookie', `${DISCORD_INSTALL_SESSION_COOKIE}=${secret}`);
+    expect(res.status).toBe(400);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it('completes an existing legacy install after hashed minting is enabled', async () => {
+    config.DISCORD_INSTALL_HASHED_STATE = true;
+    mockSuccessfulDiscordIdentity();
+    const res = await discordCallback('/oauth/discord/callback?code=ok-code');
+    expect(res.status).toBe(302);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
 });

@@ -1,5 +1,6 @@
 const config = require('./config');
 const logger = require('./logger');
+const { startMintFailureCanary } = require('./mint-failure-canary');
 const { isPositiveFinite } = require('./utils/time');
 const { client, GATEWAY_INTENTS_BITFIELD, refreshCache, shutdown: discordShutdown } = require('./discord');
 const { registerCommands, handleCommand } = require('./commands');
@@ -37,6 +38,7 @@ const {
   baseUrlHttpsProblem,
   missingEventShipperKeys,
   missingMapCommandKeys,
+  missingDetectCommandKeys,
   missingWebhookSecretKeys,
   unsupportedRoleShipperCombo,
   unsupportedRoleResumeCombo,
@@ -156,10 +158,9 @@ if (isMultiTenant) {
 // workflows stay convenient. Keep this list in sync with the production
 // comments in .env.example.
 if (process.env.NODE_ENV === 'production') {
-  // QURL_API_KEY is deliberately NOT required: it is only the global
-  // fallback for /qurl send + /qurl map, and every deployment shape
-  // relies on per-guild /qurl-admin setup. List is in boot-requirements.js
-  // for testability.
+  // QURL_API_KEY is not unconditional: send/map can use per-guild setup.
+  // Detect and default-webhook discovery check their own key requirements.
+  // The unconditional list lives in boot-requirements.js for testability.
   const prodMissing = missingProdKeys(process.env);
   if (prodMissing.length > 0) {
     logger.error(`NODE_ENV=production but missing required env vars: ${prodMissing.join(', ')}`);
@@ -191,7 +192,11 @@ if (process.env.NODE_ENV === 'production') {
     logger.error(baseUrlProblem);
     process.exit(1);
   }
+}
 
+// Active OAuth flows must fail at boot in preview/dev as well as production.
+// Only the explicit test environment may use the signer's test fallback.
+if (process.env.NODE_ENV !== 'test') {
   // Presence + length-floor policy for the OAuth state-signing secrets
   // lives in boot-requirements.js (invalidStateSecretValues) so it's
   // unit-testable; this is just the log-and-exit plumbing, same
@@ -205,10 +210,9 @@ if (process.env.NODE_ENV === 'production') {
 
 // Any deploy that runs the qURL OAuth setup flow must encrypt persisted
 // credentials at rest, in any NODE_ENV — guild_configs.qurl_api_key is
-// written straight out of that callback. setGuildApiKey uses
-// encryptStrict as a backstop, but failing closed at boot is the loud
-// signal. Smoke-test the key material so a malformed value is caught here
-// instead of on the first encrypt() call minutes into serving traffic.
+// written straight out of that callback. setGuildApiKey uses strict encryption
+// even without OAuth; operator-managed attachment config has an explicit fallback.
+// Smoke-test key material here instead of failing on the first write.
 //
 // Role-agnostic by design: a `gateway`-role process doesn't mount the
 // OAuth callback, but env vars are uniform across roles in a single
@@ -220,17 +224,12 @@ if (kekMissing.length > 0) {
   logger.error('Generate KEY_ENCRYPTION_KEY with: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'base64\'))"');
   process.exit(1);
 }
-if (process.env.KEY_ENCRYPTION_KEY) {
+if (process.env.KEY_ENCRYPTION_KEY || process.env.KEY_ENCRYPTION_KEY_PREV) {
   try {
-    // encryptStrict (not encrypt) so a future refactor that drops the
-    // outer env-var guard fails loudly here instead of silently falling
-    // through encrypt's plaintext-passthrough branch.
-    const { encryptStrict, decrypt } = require('./utils/crypto');
-    if (decrypt(encryptStrict('boot-smoke')) !== 'boot-smoke') {
-      throw new Error('round-trip mismatch');
-    }
+    const { smokeTestKeys } = require('./utils/crypto');
+    smokeTestKeys();
   } catch (err) {
-    logger.error('KEY_ENCRYPTION_KEY smoke test failed at boot — refusing to start', { error: err.message });
+    logger.error('Encryption key smoke test failed at boot — refusing to start', { error: err.message });
     process.exit(1);
   }
 }
@@ -359,6 +358,15 @@ if (mapCommandMissing.length > 0) {
     `MAP_COMMAND_ENABLED=true but ${mapCommandMissing.join(', ')} is missing or still the literal "PLACEHOLDER" sentinel. ` +
     'Seed a real Google Maps Platform API key (Places API enabled, no HTTP-referrer restriction) into the ' +
     '/qurl-bot-discord/GOOGLE_MAPS_API_KEY SSM parameter before re-flipping the toggle.'
+  );
+  process.exit(1);
+}
+
+const detectCommandMissing = missingDetectCommandKeys(config);
+if (detectCommandMissing.length > 0) {
+  logger.error(
+    `DETECT_COMMAND_ENABLED=true but required settings are invalid (missing/blank, or a padded/PLACEHOLDER QURL_API_KEY): ${detectCommandMissing.join(', ')}. ` +
+    'Seed the bot API key and detect tunnel slug before enabling detect.'
   );
   process.exit(1);
 }
@@ -576,33 +584,20 @@ if (isGateway && !config.ENABLE_GATEWAY_RESUME) {
 // eventPublisher.publish remains the load-bearing INTERACTION_CREATE
 // gate.
 //
-// registerCommands fires only on the FIRST READY in this process.
-// Discord delivers RESUMED (not READY) on a successful resume,
-// but READY *can* land twice: a >60s outage expires the resume
-// buffer, RESUME is rejected, fresh IDENTIFY yields a fresh READY.
-// The once-flag mirrors the legacy path's `client.once('ready', …)`.
+// Register once after either session acknowledgement; a restored session sends
+// RESUMED without READY or application metadata in this process.
+// READY may arrive again after a failed resume; retry registration after failures.
 if (isGateway && config.ENABLE_GATEWAY_RESUME && gatewayShim) {
   let commandsRegistered = false;
   gatewayShim.onDispatch(({ data }) => {
-    if (data?.t === 'READY' && !commandsRegistered) {
-      const appId = gatewayShim.getAppId();
-      if (!appId) {
-        // READY without application.id is a degenerate Discord shape
-        // (the spec requires it). Skip registration rather than
-        // route a request through `/applications/null/commands`,
-        // and don't latch commandsRegistered so a subsequent
-        // well-formed READY can recover.
-        logger.warn('registerCommands (shim path) skipped: appId not populated by READY');
-      } else {
-        commandsRegistered = true;
-        // Previous-scope cleanup uses explicit config, not a guild cache.
-        registerCommands({
-          rest: gatewayShim.getRest(),
-          appId,
-        }).catch((err) => {
+    if ((data?.t === 'READY' || data?.t === 'RESUMED') && !commandsRegistered) {
+      commandsRegistered = true;
+      registerCommands({ rest: gatewayShim.getRest(), appId: gatewayShim.getAppId() })
+        .then(success => { commandsRegistered = success; })
+        .catch((err) => {
+          commandsRegistered = false;
           logger.error('registerCommands (shim path) failed', { error: err.message });
         });
-      }
     }
     noteGatewayActivity();
     eventPublisher.publish(data);
@@ -638,7 +633,9 @@ process.on('uncaughtException', error => {
 let httpServer = null;
 let gatewayHeartbeatTimer = null;
 let activeGuildCountTimer = null;
+let mintFailureCanaryTimer = null;
 let isShuttingDown = false;
+let identifyFatalRequested = false;
 
 async function gracefulShutdownTeardown({
   awaitControlChannelServer = true,
@@ -646,6 +643,8 @@ async function gracefulShutdownTeardown({
   awaitGatewayLeader = true,
 } = {}) {
   dispatchProbe?.stop();
+  clearInterval(mintFailureCanaryTimer);
+  mintFailureCanaryTimer = null;
   // Wait for in-flight HTTP requests to drain — server.close() is async,
   // and process.exit() called immediately after would truncate an OAuth
   // callback mid-flight, leaving the admin's /qurl-admin setup without a
@@ -734,7 +733,10 @@ async function gracefulShutdownTeardown({
   // disconnect rather than a clean close.
   if (isGateway && config.ENABLE_GATEWAY_RESUME && gatewayShim) {
     try {
-      await gatewayShim.stop();
+      // A former leader must not overwrite the peer that now owns the shard.
+      await gatewayShim.stop({
+        flushFinal: !config.ENABLE_GATEWAY_HOT_STANDBY || gatewayLeader?.isHoldingLock?.() === true,
+      });
     } catch (err) {
       logger.error('gateway shim stop failed', { error: err.message });
     }
@@ -761,6 +763,7 @@ async function gracefulShutdown(code = 0, {
     // Keep 10s for prior teardown, 10s for links, and 5s for final storage close.
     // TODO(upstream-contract): managed Fargate tasks allow 30s before SIGKILL.
     ceilingMs: awaitGatewayLeader ? 25_000 : 10_000,
+    isFatalRequested: () => identifyFatalRequested,
     claimShutdown: () => {
       if (isShuttingDown) return false;
       isShuttingDown = true;
@@ -777,6 +780,7 @@ async function gracefulShutdown(code = 0, {
 }
 
 function gatewayFatalShutdown() {
+  identifyFatalRequested = true;
   return runGatewayFatalShutdown({
     gracefulShutdown,
     getConnectionWatchdog: () => connectionWatchdog,
@@ -804,8 +808,15 @@ async function pushHandoffShutdown(code = 0) {
   isShuttingDown = true;
   dispatchProbe?.stop();
   stopAcceptingGuildWebhookSubscriptions();
+  // Stop checkpoint admission before ownership can move; keep the socket resumable.
+  try {
+    await gatewayShim?.stop({ flushFinal: false });
+  } catch (err) {
+    logger.error('gateway shim seal failed before handoff', { error: err.message });
+  }
   await runPushHandoffShutdown({
     code, gatewayLeader, connectionWatchdog, eventPublisher, logger,
+    isFatalRequested: () => identifyFatalRequested,
   });
 }
 
@@ -1127,6 +1138,12 @@ async function start() {
       // teardown that's already in flight).
       httpServer = null;
       gracefulShutdown(1);
+    });
+  }
+
+  if (!isShuttingDown) {
+    mintFailureCanaryTimer = startMintFailureCanary({
+      enabled: config.MINT_FAILURE_CANARY_ENABLED, endpoint: config.QURL_ENDPOINT,
     });
   }
 

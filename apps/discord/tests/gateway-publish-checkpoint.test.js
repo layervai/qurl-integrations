@@ -133,3 +133,18 @@ test('a hydrated checkpoint remains the reconnect floor when new publication is 
   expect(store.retrieveSessionInfo(0).sequence).toBe(9);
   await store.flushFinal();
 });
+
+
+test('lease-loss stop prevents a checkpoint still waiting at the publication gate', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const ddbClient = { send: jest.fn().mockResolvedValue({}) };
+  const store = createGatewaySessionStore({ ddbClient, tableName: 'test-session', shardId: '0:1', logger,
+    beforePersist: () => gate });
+  store.updateSessionInfo(0, info);
+  await tick();
+  store.stop();
+  release();
+  await tick();
+  expect(ddbClient.send).not.toHaveBeenCalled();
+});

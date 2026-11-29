@@ -49,6 +49,46 @@ describe('Connector client — coverage boost', () => {
     globalThis.fetch = originalFetch;
   });
 
+  describe('session duration upper bound before HTTP', () => {
+    const uploads = [
+      ['file download/upload', (c, ttl) => c.uploadToConnector('https://cdn.discordapp.com/x.png', 'x.png', 'image/png', undefined, ttl)],
+      ['buffer re-upload', (c, ttl) => c.reUploadBuffer(Buffer.from('x'), 'x.png', 'image/png', undefined, ttl)],
+      ['cached file download/upload', (c, ttl) => c.downloadAndUpload('https://cdn.discordapp.com/x.png', 'x.png', 'image/png', undefined, ttl)],
+      ['JSON upload', (c, ttl) => c.uploadJsonToConnector({ type: 'google-map' }, 'map.json', undefined, ttl)],
+    ];
+    it.each(uploads)('refuses an invalid viewer timer before %s performs a request', async (_name, upload) => {
+      for (const ttl of [0.499999, 3600.000001, 86400]) {
+        globalThis.fetch = jest.fn();
+        await expect(upload(connector, ttl)).rejects.toThrow('Viewer timer must be between 0.5 and 3600 seconds');
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each(uploads)('preserves valid viewer boundaries for %s', async (_name, upload) => {
+      for (const ttl of [0.5, 3600]) {
+        globalThis.fetch = jest.fn(async url => String(url).endsWith('/api/upload')
+          ? new Response(JSON.stringify({ success: true, resource_id: 'res-1' }))
+          : new Response('x', { headers: { 'content-length': '1' } }));
+        await upload(connector, ttl);
+        const requests = globalThis.fetch.mock.calls.filter(([url]) => String(url).endsWith('/api/upload'));
+        expect(requests).toHaveLength(1);
+        expect(requests[0][1].body.get('viewer_ttl_seconds')).toBe(String(ttl));
+      }
+    });
+
+    it.each([1, 10])('keeps the 24-hour boundary and rejects larger values for n=%s', async n => {
+      globalThis.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ success: true, links: [] }) }));
+      await connector.mintLinks('res-1', { expiresAt: '2099-01-01T00:00:00Z', n, selfDestructSeconds: 86400 });
+      expect(JSON.parse(globalThis.fetch.mock.calls[0][1].body).session_duration).toBe('86400s');
+      globalThis.fetch.mockClear();
+      for (const selfDestructSeconds of [86400.000001, 86401]) {
+        // eslint-disable-next-line no-await-in-loop
+        await expect(connector.mintLinks('res-1', { n, selfDestructSeconds })).rejects.toThrow('Session duration exceeds 24 hours');
+      }
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
+  });
+
   describe('isAllowedSourceUrl', () => {
     it('returns false for invalid URL string (catch block — line 15)', () => {
       expect(connector.isAllowedSourceUrl('not-a-url-at-all')).toBe(false);
@@ -150,6 +190,8 @@ describe('Connector client — coverage boost', () => {
       const err = await run(connector).catch(e => e);
       expect(err).toBeInstanceOf(Error);
       expect(err.message).toBe(`${label} stored the file but upstream qURL creation failed`);
+      expect(require('../src/logger').audit).toHaveBeenCalledWith('connector_no_resource_id', { operation: label });
+      expect(require('../src/logger').audit).toHaveBeenCalledTimes(1);
       expect(err.apiCode).toBe('qurl_creation_failed');
       expect(err.status).toBe(400);
       expect(err.apiDetail).toContain('unknown field "description"');
@@ -191,10 +233,25 @@ describe('Connector client — coverage boost', () => {
       mockUploadReply(pre, null);
       const err = await run(connector).catch(e => e);
       expect(err.message).toBe(`${label} returned no resource_id`);
+      expect(require('../src/logger').audit).toHaveBeenCalledWith('connector_no_resource_id', { operation: label });
+      expect(require('../src/logger').audit).toHaveBeenCalledTimes(1);
     });
 
-    // The connector_no_resource_id infra log filter matches these two exact
-    // phrases (upstream-contract); a rewording must fail here first.
+    it.each(uploaders)('%s audits a malformed success reply without response data', async (label, run, pre) => {
+      mockUploadReply(pre, { success: true, error: 'https://private.example/#secret-token' });
+      await expect(run(connector)).rejects.toThrow(`${label} returned no resource_id`);
+      expect(require('../src/logger').audit).toHaveBeenCalledWith('connector_no_resource_id', { operation: label });
+      expect(require('../src/logger').audit).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(uploaders)('%s does not count an explicit unsuccessful upload as a missing ID', async (label, run, pre) => {
+      mockUploadReply(pre, { success: false });
+      await expect(run(connector)).rejects.toThrow(`${label} returned success: false`);
+      expect(require('../src/logger').audit).not.toHaveBeenCalled();
+    });
+
+    // Keep the legacy filter phrases through the typed-audit producer rollout.
+    // The infra cutover must follow proof of the new event on deployed code.
     it('pins the two phrases the connector alarm filter matches', async () => {
       mockUploadReply([], createFailedBody);
       const created = await connector.reUploadBuffer(Buffer.from('hi'), 'x.txt', 'text/plain').catch(e => e);
@@ -337,8 +394,8 @@ describe('Connector client — coverage boost', () => {
       });
       const mint = () => connector.mintLinks('res-1', { expiresAt: '2099-01-01T00:00:00Z', n: 1 });
 
-      it('retries zero-side-effect admission refusals with bounded backoff', async () => {
-        globalThis.fetch = jest.fn().mockImplementation(() => refused());
+      it.each(['request_admission_rejected', 'tenant_admission_rejected'])('retries zero-side-effect %s refusals with bounded backoff', async (code) => {
+        globalThis.fetch = jest.fn().mockImplementation(() => refused({ ...admission, code }));
         await expect(mint()).rejects.toMatchObject({ status: 429 });
         expect(globalThis.fetch).toHaveBeenCalledTimes(6);
         expect(wait.mock.calls.map(args => args[0])).toEqual([1000, 2000, 4000, 8000, 16000]);

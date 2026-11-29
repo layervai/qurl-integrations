@@ -8,6 +8,7 @@ jest.mock('../src/logger', () => ({
 }));
 
 const {
+  nowEpochSeconds,
   expiryToISO,
   expiryToMs,
   formatSelfDestructLabel,
@@ -185,11 +186,19 @@ describe('utils/time', () => {
 
     it('clamps the 0.5s preset to "1s" (MinSessionDuration floor)', () => {
       expect(formatSessionDurationSeconds(0.5)).toBe('1s');
+      expect(formatSessionDurationSeconds(0.25)).toBe('1s');
     });
 
     it('ceils fractional values > 1 (defensive — presets are integer ≥1)', () => {
       expect(formatSessionDurationSeconds(2.3)).toBe('3s');
       expect(formatSessionDurationSeconds(1.0001)).toBe('2s');
+    });
+
+    it('accepts 24 hours and refuses any larger finite duration', () => {
+      expect(formatSessionDurationSeconds(86400)).toBe('86400s');
+      for (const value of [86400.000001, 86401]) {
+        expect(() => formatSessionDurationSeconds(value)).toThrow('Session duration exceeds 24 hours');
+      }
     });
 
     it('returns null for null / undefined / non-finite / non-numeric / ≤0', () => {
@@ -283,5 +292,12 @@ describe('settlesWithin', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('nowEpochSeconds', () => {
+  it.each([[0, 0], [999, 0], [1000, 1], [1001, 1], [-1, -1]])('floors system milliseconds %s to %s seconds', (milliseconds, expected) => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(milliseconds);
+    try { expect(nowEpochSeconds()).toBe(expected); } finally { clock.mockRestore(); }
   });
 });

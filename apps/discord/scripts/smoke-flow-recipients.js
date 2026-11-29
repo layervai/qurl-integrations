@@ -20,7 +20,7 @@ async function main() {
   process.env.DDB_TABLE_PREFIX = `flow-recipients-${randomUUID()}-`;
   process.env.KEY_ENCRYPTION_KEY = randomBytes(32).toString('base64');
   const { createFlow, loadFlow, hydrateFlowRecipients, transitionFlow, deleteFlow, supersedeOrCreate, claimFlowWarning } = require('../src/flow-state');
-  const { decrypt, encryptStrict } = require('../src/utils/crypto');
+  const { decrypt, encrypt } = require('../src/utils/crypto');
   const { gzipSync } = require('node:zlib');
   const client = DynamoDBDocumentClient.from(new DynamoDBClient({ endpoint, region: 'us-east-2', maxAttempts: 1,
     credentials: { accessKeyId: 'localflowrecipients', secretAccessKey: 'localflowrecipients' } }));
@@ -148,7 +148,7 @@ async function main() {
     // A malformed authenticated row must not bypass the decompression bound.
     const oversizedValues = recipients.slice(0, 256).map(recipient => ({ ...recipient, alias: 'x'.repeat(1000) }));
     await client.send(new PutCommand({ TableName: table, Item: { ...chunk,
-      payload: encryptStrict(gzipSync(JSON.stringify(oversizedValues)).toString('base64')) } }));
+      payload: encrypt(gzipSync(JSON.stringify(oversizedValues)).toString('base64')) } }));
     await assert.rejects(loadFlow(flow_id));
     await client.send(new PutCommand({ TableName: table, Item: chunk }));
     assert.deepEqual((await loadFlow(flow_id)).payload, payload);

@@ -1,3 +1,4 @@
+const { nowEpochSeconds } = require('../utils/time');
 // store/ddb-store — DynamoDB data layer
 //
 // Table naming: tables carry the env in their name
@@ -15,7 +16,7 @@
 // App-layer encryption: sensitive fields
 // (`guild_configs.qurl_api_key`, `qurl_send_configs.attachment_url`,
 // `qurl_send_configs.interaction_token`) are envelope-encrypted via
-// `utils/crypto.encrypt`. Ciphertext is stored as a regular `S` string.
+// `utils/crypto`. Ciphertext is stored as a regular `S` string.
 // DDB server-side encryption (AWS-managed aws/dynamodb CMK,
 // configured at the table level) is defense-in-
 // depth — the primary encryption is the app-layer envelope.
@@ -38,7 +39,7 @@ const {
   TransactWriteCommand,
 } = require('@aws-sdk/lib-dynamodb');
 
-const { encrypt, decrypt } = require('../utils/crypto');
+const { encryptOrPlaintext, encrypt, decrypt } = require('../utils/crypto');
 const logger = require('../logger');
 const {
   DM_STATUS,
@@ -171,7 +172,10 @@ async function countAll(TableName) {
   let total = 0;
   let ExclusiveStartKey;
   do {
-    const res = await ddb.send(new ScanCommand({ TableName, Select: 'COUNT', ExclusiveStartKey }));
+    const res = await ddb.send(new ScanCommand({ TableName, Select: 'COUNT', ExclusiveStartKey,
+      // Owner metadata and health sentinels are not configured Discord servers.
+      ...(TableName === TABLES.guild_configs ? { FilterExpression: 'attribute_exists(qurl_api_key)' } : {}),
+    }));
     total += res.Count || 0;
     ExclusiveStartKey = res.LastEvaluatedKey;
   } while (ExclusiveStartKey);
@@ -1067,7 +1071,7 @@ async function saveSendConfig({
   expiresIn, personalMessage, locationName, attachmentName,
   attachmentContentType, attachmentUrl, selfDestructSeconds,
 }) {
-  const encryptedUrl = attachmentUrl ? encrypt(attachmentUrl) : null;
+  const encryptedUrl = attachmentUrl ? encryptOrPlaintext(attachmentUrl) : null;
   await ddb.send(new PutCommand({
     TableName: TABLES.qurl_send_configs,
     Item: {
@@ -1171,7 +1175,7 @@ async function getSendRenderState(sendId) {
   // Past the confirm window the interaction token is dead (Discord
   // rejects it); treat the whole render state as absent so the fast-path
   // skips and the poll backstop is the sole renderer.
-  if (typeof row.confirm_expires_at === 'number' && Math.floor(Date.now() / 1000) > row.confirm_expires_at) {
+  if (typeof row.confirm_expires_at === 'number' && nowEpochSeconds() > row.confirm_expires_at) {
     return null;
   }
   return {
@@ -1269,7 +1273,7 @@ async function incrementSendViewedCount(sendId, qurlId, expectedCount) {
         ExpressionAttributeValues: {
           ':sid': sendId,
           ':shard': shard,
-          ':exp': Math.floor(Date.now() / 1000) + QURL_VIEW_TTL_SECONDS,
+          ':exp': nowEpochSeconds() + QURL_VIEW_TTL_SECONDS,
           ':one': 1,
         },
       },
@@ -1507,7 +1511,7 @@ async function saveSendConfirmState(sendId, {
           Key: { qurl_id: sendViewedCountKey(sendId, 0) },
           UpdateExpression: 'SET viewed_count = if_not_exists(viewed_count, :zero), send_id = :sid, counter_shard = :zero, expires_at = :exp',
           ExpressionAttributeValues: { ':zero': 0, ':sid': sendId,
-            ':exp': Math.floor(Date.now() / 1000) + QURL_VIEW_TTL_SECONDS },
+            ':exp': nowEpochSeconds() + QURL_VIEW_TTL_SECONDS },
         }));
       } catch (err) {
         logger.warn('Send aggregate initialization failed; poll uses source facts', { sendId, error: err.message });
@@ -1633,13 +1637,36 @@ function auditSetupAdminChange(prior, { guildId, configuredBy, door }) {
   }
 }
 
-// `via` (a SETUP_VIA value) names the setup door for the admin-change audit.
-async function setGuildApiKey(guildId, apiKey, configuredBy, via) {
+// `via` names the setup door. `binding` carries the verified ownerId and the
+// prior plaintext expectedApiKey (or null), checked again before conditional write.
+async function setGuildApiKey(guildId, apiKey, configuredBy, via, binding) {
+  if (['__default_owner__', '__connector_webhook__'].includes(guildId)) throw new Error('Reserved guild owner metadata key');
   const door = normalizeSetupVia(via);
   // Validate on every call so caller drift (including a forgotten argument)
   // shows up on first setups too; such doors audit as unknown.
   if (door === SETUP_VIA.UNKNOWN) {
     bestEffortLog(() => logger.warn('Unrecognized setup door; any admin-change audit for this write records via=unknown', { ...describeSetupVia(via), guildId }));
+  }
+  // Unbound writes can create a first setup only; rotations require a verified binding.
+  let condition = 'attribute_not_exists(qurl_api_key) AND attribute_not_exists(qurl_owner_id)';
+  const ownerValues = {};
+  if (binding) {
+    if (typeof binding.ownerId !== 'string' || !binding.ownerId.trim() || binding.ownerId.length > 512) {
+      throw new Error('Guild owner identity is required');
+    }
+    const snapshot = await ddb.send(new GetCommand({
+      TableName: TABLES.guild_configs, Key: { guild_id: guildId }, ConsistentRead: true,
+    }));
+    const storedKey = snapshot?.Item?.qurl_api_key;
+    if ((storedKey ? decrypt(storedKey) : null) !== binding.expectedApiKey) {
+      const error = new Error('Guild key changed during setup');
+      error.code = 'GUILD_SETUP_CHANGED';
+      throw error;
+    }
+    condition = '(attribute_not_exists(qurl_owner_id) OR qurl_owner_id = :owner) AND '
+      + (storedKey ? 'qurl_api_key = :prior' : 'attribute_not_exists(qurl_api_key)');
+    ownerValues[':owner'] = binding.ownerId;
+    if (storedKey) ownerValues[':prior'] = storedKey;
   }
   const now = nowIso();
   // SQLite's `ON CONFLICT(guild_id) DO UPDATE SET qurl_api_key=…,
@@ -1653,8 +1680,11 @@ async function setGuildApiKey(guildId, apiKey, configuredBy, via) {
   const res = await ddb.send(new UpdateCommand({
     TableName: TABLES.guild_configs,
     Key: { guild_id: guildId },
-    UpdateExpression: 'SET qurl_api_key = :k, configured_by = :b, updated_at = :u, configured_at = if_not_exists(configured_at, :u)',
+    UpdateExpression: 'SET qurl_api_key = :k, configured_by = :b, updated_at = :u, configured_at = if_not_exists(configured_at, :u)'
+      + (binding ? ', qurl_owner_id = :owner' : ''),
+    ConditionExpression: condition,
     ExpressionAttributeValues: {
+      ...ownerValues,
       ':k': encrypt(apiKey),
       ':b': configuredBy,
       ':u': now,
@@ -1678,6 +1708,21 @@ async function setGuildApiKey(guildId, apiKey, configuredBy, via) {
     updatedAt: prior.updated_at,
     hadKey: 'qurl_api_key' in prior,
   }, { guildId, configuredBy, door });
+}
+
+async function setDefaultGuildOwner(verifiedOwnerId) {
+  // Subscription scans require webhook fields; stats require qurl_api_key, so this row is excluded.
+  if (typeof verifiedOwnerId !== 'string' || !verifiedOwnerId.length || verifiedOwnerId.length > 512) {
+    throw new Error('Invalid verified default qURL owner');
+  }
+  // An owner change needs the explicit credential cutover; old replicas cannot undo it.
+  await ddb.send(new UpdateCommand({
+    TableName: TABLES.guild_configs,
+    Key: { guild_id: '__default_owner__' },
+    UpdateExpression: 'SET qurl_owner_id = :owner',
+    ConditionExpression: 'attribute_not_exists(qurl_owner_id) OR qurl_owner_id = :owner',
+    ExpressionAttributeValues: { ':owner': verifiedOwnerId },
+  }));
 }
 
 // Raw delete. No qurl-service subscription teardown. Today there is no
@@ -1714,10 +1759,32 @@ async function getGuildConfigWithApiKey(guildId) {
   const res = await ddb.send(new GetCommand({
     TableName: TABLES.guild_configs,
     Key: { guild_id: guildId },
+    ConsistentRead: true,
   }));
   const row = res.Item;
   if (!row) return row;
   return { ...row, qurl_api_key: row.qurl_api_key ? decrypt(row.qurl_api_key) : row.qurl_api_key };
+}
+
+// Preserve the connector-owned callback when the bot default moves to another owner.
+async function getConnectorWebhookBinding() {
+  const { Item: row } = await ddb.send(new GetCommand({
+    TableName: TABLES.guild_configs,
+    Key: { guild_id: '__connector_webhook__' },
+    ConsistentRead: true,
+  }));
+  if (!row) return null;
+  if (Object.hasOwn(row, 'qurl_api_key') || Object.hasOwn(row, 'qurl_owner_id')
+      || ![row.webhook_owner_id, row.webhook_id, row.webhook_secret]
+        .every(value => typeof value === 'string' && value.length)) {
+    throw new Error('Invalid connector webhook binding');
+  }
+  if (!row.webhook_secret.startsWith('enc:v1:')) throw new Error('Connector webhook secret must be encrypted');
+  const webhookSecret = decrypt(row.webhook_secret);
+  if (typeof webhookSecret !== 'string' || !webhookSecret.length) {
+    throw new Error('Invalid connector webhook secret');
+  }
+  return { ownerId: row.webhook_owner_id, webhookId: row.webhook_id, webhookSecret };
 }
 
 // ── Guild webhook linkage (default-owner mapping + BYOK subscriptions) ──
@@ -2132,7 +2199,7 @@ module.exports = {
   // qURL views (webhook-fed)
   recordQurlView, getQurlViews,
   // Guild configs
-  getGuildApiKey, setGuildApiKey, _removeGuildApiKeyRaw, getGuildConfig, getGuildConfigWithApiKey,
+  getGuildApiKey, setGuildApiKey, setDefaultGuildOwner, _removeGuildApiKeyRaw, getGuildConfig, getGuildConfigWithApiKey, getConnectorWebhookBinding,
   // Per-guild webhook subscriptions (BYOK view counter)
   setGuildWebhookSubscription, setGuildDefaultWebhookOwner, clearGuildWebhookSubscription,
   listCompleteGuildSubscriptionsByOwner, scanGuildSubscriptions, propagateGuildWebhookSubscription,
