@@ -819,16 +819,35 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  queue-journey:
+    name: Shared Sandbox queue / journey
+    needs: ["changes", "customer-artifacts"]
+    if: >-
+      github.ref == 'refs/heads/main' && contains(fromJson('["schedule","workflow_dispatch"]'), github.event_name) && needs.changes.outputs.cli == 'true' && needs.customer-artifacts.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    environment: sandbox-queue
+    steps:
+      - name: Verify queue approval receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e 'any(.[]; .state == "approved" and any(.environments[]; .name == "sandbox-queue"))' > /dev/null
+
   journey:
     # Keep the check context stable. GitHub appends the matrix values to each
     # parallel lane in the run UI.
     name: cli / customer journey
-    needs: [changes, customer-artifacts]
+    needs: ["changes", "customer-artifacts", "queue-journey"]
     # Hermetic CLI gates still run on every relevant pull request and push.
     # The credentialed deployment journey runs daily and on explicit demand;
     # running it for every main push exhausted the Auth0 M2M token allowance.
     # Credential provisioning and rotation: docs/ci-api-keys.md.
-    if: github.ref == 'refs/heads/main' && contains(fromJson('["schedule","workflow_dispatch"]'), github.event_name) && needs.changes.outputs.cli == 'true' && needs.customer-artifacts.result == 'success'
+    if: >-
+      (github.ref == 'refs/heads/main' && contains(fromJson('["schedule","workflow_dispatch"]'), github.event_name) && needs.changes.outputs.cli == 'true' && needs.customer-artifacts.result == 'success') && needs.queue-journey.result == 'success'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.journey_matrix) }}
