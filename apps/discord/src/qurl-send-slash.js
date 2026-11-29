@@ -1,3 +1,4 @@
+const { resolveGuildApiKey } = require('./utils/guild-api-key');
 const { classifyMintFailure, emitMintFailureAudit } = require('./mint-failure-audit');
 const {
   MessageFlags,
@@ -40,6 +41,7 @@ const {
   ddbSendConfigGuardFitsTransaction,
 } = require('./constants');
 const {
+  nowEpochSeconds,
   expiryToISO,
   expiryToMs,
   formatSelfDestructLabel,
@@ -2163,7 +2165,7 @@ async function executeSendPipeline(interaction, {
     // bookkeeping failure cannot hide the dispatch outcome.
     let result = { ok: false };
     try {
-      if (link.expiresAt <= Math.floor(Date.now() / 1000)) throw new Error('Minted link expired before delivery');
+      if (link.expiresAt <= nowEpochSeconds()) throw new Error('Minted link expired before delivery');
       const dmPayload = buildDeliveryPayload({
         senderAlias,
         guildName,
@@ -3353,7 +3355,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
         personalMessage: sendConfig.personal_message,
       };
       const allEmbeds = cappedLinks.map(link => {
-        if (link.expiresAt <= Math.floor(Date.now() / 1000)) throw new Error('Minted link expired before delivery');
+        if (link.expiresAt <= nowEpochSeconds()) throw new Error('Minted link expired before delivery');
         return buildDeliveryEmbed({
           ...embedArgs,
           qurlLink: link.qurlLink,
@@ -5721,7 +5723,7 @@ async function handleConfirmUserSelect(interaction, { flow_id, row }) {
       stage_to: SEND_STAGE_AWAITING_CONFIRM,
       payload: newPayload,
       terminal: false,
-      set_expires_at: Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS,
+      set_expires_at: nowEpochSeconds() + SEND_FLOW_TTL_SECONDS,
     });
   } catch (err) {
     logger.error('handleConfirmUserSelect: transitionFlow threw', {
@@ -6024,7 +6026,7 @@ async function handleConfirmVoiceEveryone(interaction, { flow_id, row }) {
       stage_to: SEND_STAGE_AWAITING_CONFIRM,
       payload: newPayload,
       terminal: false,
-      set_expires_at: Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS,
+      set_expires_at: nowEpochSeconds() + SEND_FLOW_TTL_SECONDS,
     });
   } catch (err) {
     logger.error('handleConfirmVoiceEveryone: transitionFlow threw', {
@@ -6147,7 +6149,7 @@ async function handleConfirmPickManual(interaction, { flow_id, row }) {
       stage_to: SEND_STAGE_AWAITING_CONFIRM,
       payload: newPayload,
       terminal: false,
-      set_expires_at: Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS,
+      set_expires_at: nowEpochSeconds() + SEND_FLOW_TTL_SECONDS,
     });
   } catch (err) {
     logger.error('handleConfirmPickManual: transitionFlow threw', {
@@ -6380,7 +6382,7 @@ async function handleConfirmEveryone(interaction, { flow_id, row }) {
       stage_to: SEND_STAGE_AWAITING_CONFIRM,
       payload: newPayload,
       terminal: false,
-      set_expires_at: Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS,
+      set_expires_at: nowEpochSeconds() + SEND_FLOW_TTL_SECONDS,
     });
   } catch (err) {
     logger.error('handleConfirmEveryone: transitionFlow threw', {
@@ -6580,7 +6582,7 @@ async function handleConfirmExpirySelect(interaction, { flow_id, row }) {
       stage_to: SEND_STAGE_AWAITING_CONFIRM,
       payload: newPayload,
       terminal: false,
-      set_expires_at: Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS,
+      set_expires_at: nowEpochSeconds() + SEND_FLOW_TTL_SECONDS,
     });
   } catch (err) {
     logger.error('handleConfirmExpirySelect: transitionFlow threw', {
@@ -6643,7 +6645,7 @@ async function handleConfirmSelfDestructSelect(interaction, { flow_id, row }) {
       stage_to: SEND_STAGE_AWAITING_CONFIRM,
       payload: newPayload,
       terminal: false,
-      set_expires_at: Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS,
+      set_expires_at: nowEpochSeconds() + SEND_FLOW_TTL_SECONDS,
     });
   } catch (err) {
     logger.error('handleConfirmSelfDestructSelect: transitionFlow threw', {
@@ -6771,7 +6773,7 @@ async function handleConfirmNoteModal(interaction, { flow_id, row }) {
       stage_to: SEND_STAGE_AWAITING_CONFIRM,
       payload: newPayload,
       terminal: false,
-      set_expires_at: Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS,
+      set_expires_at: nowEpochSeconds() + SEND_FLOW_TTL_SECONDS,
     });
   } catch (err) {
     logger.error('handleConfirmNoteModal: transitionFlow threw', {
@@ -6896,7 +6898,7 @@ async function handleConfirmSendClick(interaction, { flow_id, row }) {
   // silently shrink the delivered set with no signal.
   const [resolveResult, apiKeyResult] = await Promise.allSettled([
     resolveRecipientUsers(interaction, recipientIds),
-    db.getGuildApiKey(interaction.guildId),
+    resolveGuildApiKey(interaction.guildId),
   ]);
   if (resolveResult.status === 'rejected') {
     logger.error('handleConfirmSendClick: resolveRecipientUsers threw', {
@@ -7004,7 +7006,7 @@ async function handleConfirmSendClick(interaction, { flow_id, row }) {
   // admin re-runs `/qurl-admin setup` without re-invoking the slash command.
   // Cooldown clears so the user isn't stranded for the 30s window
   // while waiting on the admin.
-  const apiKey = guildApiKey || config.QURL_API_KEY;
+  const apiKey = guildApiKey;
   if (!apiKey) {
     clearCooldown(interaction.user.id);
     return interaction.editReply({
@@ -7143,7 +7145,7 @@ async function handleConfirmCancelClick(interaction, { flow_id, row }) {
     }).catch(logIgnoredDiscordErr);
   }
   // Picker transitions renew expiry; created_at keeps the original dwell time.
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowEpochSeconds();
   const dwell = Number.isSafeInteger(row.created_at) && row.created_at >= 0 && row.created_at <= now
     ? { dwell_seconds: now - row.created_at } : {};
   logger.audit(AUDIT_EVENTS.SEND_CONFIRM_CANCELLED, {

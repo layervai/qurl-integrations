@@ -1,3 +1,4 @@
+const { nowEpochSeconds } = require('../utils/time');
 // store/ddb-store — DynamoDB data layer
 //
 // Table naming: tables carry the env in their name
@@ -1174,7 +1175,7 @@ async function getSendRenderState(sendId) {
   // Past the confirm window the interaction token is dead (Discord
   // rejects it); treat the whole render state as absent so the fast-path
   // skips and the poll backstop is the sole renderer.
-  if (typeof row.confirm_expires_at === 'number' && Math.floor(Date.now() / 1000) > row.confirm_expires_at) {
+  if (typeof row.confirm_expires_at === 'number' && nowEpochSeconds() > row.confirm_expires_at) {
     return null;
   }
   return {
@@ -1272,7 +1273,7 @@ async function incrementSendViewedCount(sendId, qurlId, expectedCount) {
         ExpressionAttributeValues: {
           ':sid': sendId,
           ':shard': shard,
-          ':exp': Math.floor(Date.now() / 1000) + QURL_VIEW_TTL_SECONDS,
+          ':exp': nowEpochSeconds() + QURL_VIEW_TTL_SECONDS,
           ':one': 1,
         },
       },
@@ -1510,7 +1511,7 @@ async function saveSendConfirmState(sendId, {
           Key: { qurl_id: sendViewedCountKey(sendId, 0) },
           UpdateExpression: 'SET viewed_count = if_not_exists(viewed_count, :zero), send_id = :sid, counter_shard = :zero, expires_at = :exp',
           ExpressionAttributeValues: { ':zero': 0, ':sid': sendId,
-            ':exp': Math.floor(Date.now() / 1000) + QURL_VIEW_TTL_SECONDS },
+            ':exp': nowEpochSeconds() + QURL_VIEW_TTL_SECONDS },
         }));
       } catch (err) {
         logger.warn('Send aggregate initialization failed; poll uses source facts', { sendId, error: err.message });
