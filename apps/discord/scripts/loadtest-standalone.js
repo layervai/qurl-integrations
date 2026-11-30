@@ -63,9 +63,8 @@
  *   the bad count it is.
  *
  * Load shape:
- *   The file leg mirrors a real send: one upload, then bounded mint requests
- *   against that resource. --count N makes ceil(N / MINT_BATCH_SIZE) mint
- *   calls per round. See planMintBatches below.
+ *   The file leg mirrors a real send: one upload per round and bounded mint
+ *   requests against that resource. --count 100 issues ten mint requests.
  *
  * Target safety:
  *   QURL_ENDPOINT and CONNECTOR_URL must BOTH resolve to a host this script
@@ -163,7 +162,7 @@ if (require.main === module && fs.existsSync(envFile)) {
 
 const config = require('../src/config');
 const { mintLinks, reUploadBuffer } = require('../src/connector');
-const { createOneTimeLink, revokeResource } = require('../src/qurl');
+const { createOneTimeLink, deleteLink } = require('../src/qurl');
 const {
   hasSafeResourceIdShape,
   maskResourceIdPath,
@@ -174,9 +173,9 @@ const {
   qurlApiErrorStatus,
 } = require('../src/utils/qurl-errors');
 
-// The same request batch size as the send pipeline — imported, not
+// The same pool depth the send pipeline batches against — imported, not
 // copied, so a change to the cap reaches this script instead of silently
-// leaving it issuing a different number of mint requests than a real send.
+// leaving it issuing a different number of uploads than a real send.
 const { MINT_BATCH_SIZE } = require('../src/constants');
 
 const args = process.argv.slice(2);
@@ -971,7 +970,7 @@ async function trackCreate(fn) {
 // upload parent by the public key the connector returns, so reclaim retains
 // those rows for manual cleanup or confirmed expiry.
 function recordResource(resourceId, kind) {
-  // Share revokeResource's transport guard so every recorded ID is sweepable and
+  // Share deleteLink's transport guard so every recorded ID is sweepable and
   // a malformed service response cannot persist a bearer token in the ledger.
   // Warn rather than stopping: a malformed upload response is worth surfacing,
   // but must not silently truncate the rest of a load-test round. `res-1` is
@@ -1182,7 +1181,7 @@ async function reclaim(ledgerPath) {
     for (const id of pending) {
       swept.add(id);
       try {
-        await revokeResource(id);
+        await deleteLink(id);
         revoked++;
         outstanding.delete(id);
       } catch (e) {
@@ -1202,7 +1201,7 @@ async function reclaim(ledgerPath) {
           const status = qurlApiErrorStatus(e);
           // SDK 2.x deletes only by CRID and rejects any other identifier before
           // a request, so older ledgers' retired r_ IDs cannot drain
-          // automatically. revokeResource sends only the ID, so a client-side
+          // automatically. deleteLink sends only the ID, so a client-side
           // rejection is an identifier rejection that no re-run can fix. If the
           // SDK ever rejected client configuration this way instead, every row
           // would land here at once, which reads plainly in the summary.
@@ -1451,9 +1450,8 @@ const { parseIPv4Octets, ipv4LocalScope, ipv6LocalScope } = require('../src/util
 // adds a production hostname, this list moves with it.
 //
 // `api.layerv.ai` is pinned as an exact HOST and deliberately not as a parent
-// domain: `api.staging.layerv.ai` is a legitimate non-production endpoint (see
-// connector.js's DETECT_TUNNEL_NON_PROD_QURL_ENDPOINT_HOSTS), so a
-// domain-wide rule would misfile staging as production.
+// domain: a deployment-configured staging host can be under the same parent.
+// A domain-wide rule would misfile that host as production.
 // `get.qurl.link` is also matched by the `qurl.link` domain rule below; it is
 // pinned here as a literal because this set mirrors config.js's production
 // fallbacks verbatim, and the drift test asserts against exactly those.
@@ -1463,8 +1461,8 @@ const PROD_HOSTS = new Set(['api.layerv.ai', 'get.qurl.link']);
 // domains are production wholesale — including a regional or replacement
 // connector like `get-eu.qurl.link`, which is exactly the case an exact-host
 // pin would miss. Unlike `layerv.ai`, neither domain has a non-production
-// tenant: the non-prod tunnel spellings are `.qurl.site.layerv.xyz` /
-// `.qurl.site.layerv.ai` and `qurl.link.layerv.xyz`, all of which end in
+// tenant: the non-prod tunnel spellings are `.qurl.site.example.layerv.xyz` /
+// `.qurl.site.example.layerv.ai` and `qurl.link.example.layerv.xyz`, all of which end in
 // `.layerv.xyz` / `.layerv.ai` and so do NOT match this rule.
 const PROD_DOMAINS = ['qurl.site', 'qurl.link'];
 
@@ -2051,8 +2049,8 @@ function runReport({ allResults, roundsAttempted, maxFailRate }) {
         : `Avg upload: ${avgUpload}ms, avg mint/round: ${noMintNote}`);
 
       // Uploads per round is the headline number for whether this test
-      // reproduces a real send's load. New rounds upload once; historical
-      // report inputs can still carry the old re-upload counters.
+      // reproduces a real send's load: one upload for all mint batches.
+      // Retain permanently zero re-upload fields for report compatibility.
       //
       // Counts only rounds that got that far. A failed INITIAL upload throws
       // the round out before it reaches allResults, so unlike reupFail= those
@@ -2112,28 +2110,11 @@ function runReport({ allResults, roundsAttempted, maxFailRate }) {
   return { lines, failed: reasons.length > 0, linkFailRate, roundFailRate };
 }
 
-/**
- * Batch plan for minting `count` links in bounded requests
- * — the load-test mirror of mintLinksInBatches in ../src/commands.js.
- *
- * Extracted as a pure function because scripts/ sits outside this app's jest
- * `collectCoverageFrom`, so loop logic left inline here is unenforced. The plan
- * is data, so tests/loadtest-mint-batches.test.js can pin it without a
- * connector; runRound below only executes it.
- *
- * Each batch uses the initial upload. The batch size bounds one request;
- * it is not a per-resource allowance.
- *
- * @param {number} count — links to mint across the whole plan.
- * @param {number} [batchSize] — request batch size; defaults to MINT_BATCH_SIZE.
- * @returns {Array<{size: number}>} — empty when count <= 0.
- *   Fractional counts are not gated here (0.5 plans one batch of 0.5); the
- *   CLI can't produce one, since parsePositiveInt admits only whole numbers.
- */
-function planMintBatches(count, batchSize = MINT_BATCH_SIZE) {
+/** Plan bounded mint requests against one uploaded resource. */
+function planMintBatches(count, batchSizeLimit = MINT_BATCH_SIZE) {
   const batches = [];
-  for (let i = 0; i < count; i += batchSize) {
-    batches.push({ size: Math.min(batchSize, count - i) });
+  for (let i = 0; i < count; i += batchSizeLimit) {
+    batches.push({ size: Math.min(batchSizeLimit, count - i) });
   }
   return batches;
 }
@@ -2143,7 +2124,6 @@ async function runRound(roundNum) {
   const results = {
     fileLinks: 0, fileFail: 0, locLinks: 0, locFail: 0,
     uploadMs: 0, mintMs: 0, locMs: 0,
-    // Kept for historical report inputs; new rounds never re-upload between batches.
     reuploads: 0, reuploadFail: 0, reuploadMs: 0,
     // True when the round stopped before doing everything it planned —
     // anywhere. Present and false rather than absent, so a round object's
@@ -2210,7 +2190,14 @@ async function runRound(roundNum) {
     // filename and content type, that the hand-rolled form did. What is new
     // is the timeout and the two response checks.
     //
-    // A failed initial upload aborts the round before any links are minted.
+    // Deliberately NOT wrapped, unlike the re-upload leg below: a failure here
+    // leaves nothing to mint against at all, so there is no partial round to
+    // salvage — it throws out of runRound, main reports the round FAILED and
+    // it never reaches allResults. The leg below states its own opposite
+    // policy and why. Don't "harmonize" the two.
+    //
+    // Hoisted: the re-upload leg below registers each fresh resource under
+    // the same filename, so a round's resources are one named series.
     const uploadName = `loadtest-round${roundNum}.bin`;
     const uploadStart = performance.now();
     // Wrapped in trackCreate so the reclaim drain waits on it: the upload is
@@ -2230,7 +2217,7 @@ async function runRound(roundNum) {
     });
     results.uploadMs = performance.now() - uploadStart;
 
-    // Match the bot: bounded mint batches against the initial resource.
+    // Match the real send: one upload, then bounded mint requests.
     const expiresAt = expiryToISO('24h');
     const currentResourceId = uploadResult.resource_id;
     for (const batch of planMintBatches(COUNT)) {
@@ -2250,7 +2237,6 @@ async function runRound(roundNum) {
         tallyFailure(fileErrors, e.message, batch.size);
         results.fileFail += batch.size;
       }
-      // Keep initial upload latency outside the mint measurement.
       results.mintMs += performance.now() - mintStart;
     }
     for (const line of errorTallyLines(fileErrors, 'File mint')) console.error(line);
@@ -2540,13 +2526,13 @@ module.exports = {
   resolveArgErrors,
   // The payload a run without --file uploads
   generateTestPayload,
-  // Mint request batching
+  // Mint batching / token pool
   planMintBatches,
   MINT_BATCH_SIZE,
   // The round itself. Exported for tests/loadtest-round-accounting.test.js:
   // planMintBatches covers the batch *plan*, but the per-round accounting
-  // wrapped around it — which counter a failed mint charges, and which
-  // latency lands in which figure — is stateful, lives here, and is reachable
+  // wrapped around it — failed requests, deadlines and latency — is
+  // stateful, lives here, and is reachable
   // no other way. main() is behind `require.main === module` and scripts/ is
   // outside jest's collectCoverageFrom, so without this line nothing enforces
   // any of it. The test stubs ../src/connector; the call sites below stay

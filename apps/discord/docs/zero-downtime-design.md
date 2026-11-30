@@ -74,6 +74,53 @@ Pillars 2 and 3 retain the Gateway design and its spike history. The current
 with RESUME enabled. Check the actual role and flag bindings before choosing
 which path applies; old PR numbers and spike examples are not rollout receipts.
 
+### Recipient-cap migration hold (#873)
+
+The atomic recipient counter requires a separate rollout gate. Older workers
+can add recipient rows without updating the counter. An overlapping rollout
+can therefore leave a new counter below the actual recipient total, even after
+the old workers stop. Keep this change unreleased until the deployment plan
+proves that every old recipient writer has drained before any counter is
+initialized, or provides a verified reconciliation after the old writers stop.
+Ordinary worker replacement and tests of new workers alone do not prove this.
+
+For the first Sandbox activation:
+
+1. Wait for the managed bot deployment queue to be idle. Record the writer
+   service's task definitions, desired count and autoscaling suspension state.
+   Include every HTTP/event worker and any one-off recipient writer.
+2. Suspend scheduled and dynamic scaling for that writer service, set its
+   desired count to zero, and wait for every old writer task to be STOPPED.
+   A zero desired count or an empty load balancer alone is not proof.
+3. Read the complete send-config counter inventory again after that drain.
+   If any counter already exists, stop this first-activation procedure and
+   qualify reconciliation before starting writers. Do not reset live counters.
+4. With those drain proofs recorded, complete the ready-head review and merge
+   the exact qualified head. Use its normal managed main deployment so later
+   main images also retain the counter. Keep HTTP writers at zero and scaling
+   suspended during the apply. Terraform ignores HTTP desired count and the
+   operator must restore it explicitly.
+5. Verify the HTTP service has completed its new-image deployment at zero,
+   then restore its saved count. This makes restoration a scale operation,
+   with no capacity-blind deployment left to roll back to. Check every running
+   writer image before restoring the saved scaling state.
+6. Check a new send's persisted count and recipient rows, then its retry and
+   revoke behavior. Retain the stopped-task and first-counter timestamps as
+   evidence that the old fleet stopped before initialization.
+
+This is a maintenance cutover, not a normal rolling update. Before the first
+counter write, rollback can restore the prior image and saved service settings.
+After initialization, use only counter-aware images until reconciliation has
+been proved; rolling back to a capacity-blind writer can corrupt the count.
+Keep the production gate separate; a Sandbox receipt does not qualify prod.
+
+Initial configuration writes are create-only so a replay preserves the existing
+capacity and revoke barriers. New sends initialize the counter from their
+persisted recipient batch. Add Recipients reserves capacity in the same transaction as its new rows. Failed
+DM delivery still consumes that reserved capacity; another committed batch,
+including a retry, consumes additional capacity. Legacy rows use one strongly
+consistent, bounded count of saved recipient rows before counter initialization.
+
 ## The three pillars
 
 ### Pillar 1 — Persistent interaction state
@@ -691,11 +738,12 @@ completed_flows        = count(FLOW_DELETED)
 silently_dropped_flows = total_flows - completed_flows
 ```
 
-Every `createFlow()` emits `FLOW_CREATED`; every explicit `deleteFlow()`
-(terminal stage, abort, admin cleanup) emits `FLOW_DELETED`. TTL-reaped
-flows — the silent-drop case the SLI is designed to catch — emit no event
-by design, because DDB TTL deletion is asynchronous and a synchronous
-"reaped" signal would require a separate sweeper. Counting the difference
+Every `createFlow()` emits `FLOW_CREATED`; ordinary explicit `deleteFlow()`
+calls (terminal stage, abort, admin cleanup) emit `FLOW_DELETED`. Expired-only
+recovery emits `FLOW_REAPED` instead, including expired same-stage predecessors,
+preserving the abandoned-flow count. This event is a structured log; it has no
+dedicated CloudWatch metric filter. Native DDB TTL deletion is asynchronous and
+emits no application event. Counting the difference
 captures every unclean drop: process crash mid-flow, worker hang, TTL reap
 of an abandoned flow.
 

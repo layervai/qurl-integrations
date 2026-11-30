@@ -51,12 +51,12 @@ async function main() {
     const prior = await read();
     assert.equal(lines.length, 0, 'First setup and same-admin re-key must be silent');
     assert.equal(prior.configured_at, first.configured_at);
-    await store.setGuildApiKey('smoke-guild', 'smoke-key-three', 'admin-two', 'oauth', { ownerId: 'synthetic-owner', expectedApiKey: 'smoke-key-two', keyId: 'key-three', keyKind: 'dedicated' });
+    await store.setGuildApiKey('smoke-guild', 'smoke-key-three', 'admin-two', 'oauth', { ownerId: 'synthetic-owner', expectedApiKey: 'smoke-key-two', keyId: 'key-three', keyKind: 'dedicated' }, 'smoke-session-three');
     assert.equal(lines.length, 1, 'Admin change must emit exactly one audit');
     assert.deepEqual(JSON.parse(lines[0]).audit, {
       event: 'qurl_setup_admin_changed', agent: 'discord', guild_id: 'smoke-guild',
       old_admin_id: 'admin-one', new_admin_id: 'admin-two', prior_had_key: true,
-      via: 'oauth', prior_configured_at: first.configured_at, prior_updated_at: prior.updated_at,
+      via: 'oauth', setup_session_id: 'smoke-session-three', prior_configured_at: first.configured_at, prior_updated_at: prior.updated_at,
     });
     assert.equal(await store.getGuildApiKey('smoke-guild'), 'smoke-key-three');
     assert.equal((await read()).qurl_owner_id, 'synthetic-owner');
@@ -90,7 +90,7 @@ async function main() {
     assert.deepEqual(jobs.filter(job => job.qurl_key_kind === 'dedicated').map(job => job.qurl_key_id).sort(), ['key-three', 'key-two']);
     await store.enqueueGuildWebhookCleanup({
       guildId: 'smoke-guild', apiKey: 'still-active-shared-key', webhookId: 'synthetic-webhook',
-      webhookOwnerId: 'synthetic-owner',
+      webhookOwnerId: 'synthetic-owner', webhookSecret: 'synthetic-current-secret',
     });
     const unlinked = (await ddb.send(new ScanCommand({ TableName: lifecycleTable, ConsistentRead: true })))
       .Items.filter(job => job.reason === 'unlinked_webhook');
@@ -98,6 +98,8 @@ async function main() {
     assert.equal(decrypt(unlinked[0].qurl_api_key), 'still-active-shared-key');
     assert.equal(unlinked[0].revoke_key, false);
     assert.equal(unlinked[0].webhook_id, 'synthetic-webhook');
+    assert(unlinked[0].webhook_secret.startsWith('enc:v1:'));
+    assert.equal(decrypt(unlinked[0].webhook_secret), 'synthetic-current-secret');
     const winner = await read();
     await client.send(new DeleteTableCommand({ TableName: lifecycleTable }));
     created.splice(created.indexOf(lifecycleTable), 1);

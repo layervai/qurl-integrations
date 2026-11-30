@@ -16,7 +16,7 @@ const { isPrivateHost, revokeOrdinaryLinks, REVOKE_BATCH_MAX_IDS } = require('./
 const { sanitizeFilename } = require('./utils/sanitize');
 const { formatSessionDurationSeconds, isPositiveFinite, settlesWithin } = require('./utils/time');
 
-const { MAX_FILE_SIZE, MAX_OVERFLOW_REVOKE_IDS } = require('./constants');
+const { AUDIT_EVENTS, MAX_FILE_SIZE, MAX_OVERFLOW_REVOKE_IDS, REVOKE_CHILD_BATCH_SIZE } = require('./constants');
 const MAX_CDN_REDIRECTS = 3;
 // TODO(upstream-contract): infra repo #1551's POST /api/revoke_links
 // processes at most 10 unique ids under one 55s handler deadline. Leave 10s for
@@ -28,7 +28,7 @@ const MAX_CDN_REDIRECTS = 3;
 // purpose: a process-wide negative cache would hide the route once enabled.
 const REVOKE_LINKS_TIMEOUT_MS = 65_000;
 // Each chunk may be handed to the SDK whole, so both caps must hold.
-const CONNECTOR_REVOKE_MAX_IDS = Math.min(10, REVOKE_BATCH_MAX_IDS);
+const CONNECTOR_REVOKE_MAX_IDS = Math.min(REVOKE_CHILD_BATCH_SIZE, REVOKE_BATCH_MAX_IDS);
 if (!Number.isSafeInteger(CONNECTOR_REVOKE_MAX_IDS) || CONNECTOR_REVOKE_MAX_IDS < 1) {
   throw new Error('Invalid connector revoke chunk size');
 }
@@ -164,8 +164,13 @@ async function throwConnectorError(label, response) {
   try {
     bodyText = await response.text();
   } catch { /* network read failed, fall through with empty body */ }
-  const { apiCode, apiDetail } = parseConnectorBody(bodyText);
-  throwConnectorErrorFromBody(label, response, { bodyText, apiCode, apiDetail });
+  const { parsed, apiCode, apiDetail } = parseConnectorBody(bodyText);
+  // TODO(upstream-contract): /api/upload returns 400 + this fixed size error.
+  const uploadTooLarge = response.status === 400 && parsed?.success === false
+    && typeof parsed.error === 'string' && /^File too large(?:, max \d+MB)?$/.test(parsed.error);
+  throwConnectorErrorFromBody(label, response, {
+    bodyText, apiCode: uploadTooLarge ? 'upload_too_large' : apiCode, apiDetail,
+  });
 }
 
 // The connector answers `/api/upload` with HTTP 200 + `success: true` but no
@@ -227,6 +232,7 @@ function assertUploadResult(label, result) {
   // `success: false`; report it as such (the no_resource_id message, which the
   // connector alarm counts).
   if (!result || typeof result !== 'object') {
+    logger.audit(AUDIT_EVENTS.CONNECTOR_NO_RESOURCE_ID, { operation: label });
     throw new Error(`${label} returned no resource_id`);
   }
   // `success: false` deliberately stays untyped: the create-failed shape is
@@ -236,6 +242,7 @@ function assertUploadResult(label, result) {
     throw new Error(`${label} returned success: false`);
   }
   if (result.resource_id) return;
+  logger.audit(AUDIT_EVENTS.CONNECTOR_NO_RESOURCE_ID, { operation: label });
   const errStr = typeof result.error === 'string' ? result.error : '';
   if (QURL_CREATION_FAILED_PATTERN.test(errStr)) {
     const err = new Error(`${label} stored the file but upstream qURL creation failed`);
@@ -337,16 +344,24 @@ function connectorAuthHeaders(apiKey) {
   return headers;
 }
 
+// TODO(upstream-contract): qurl-s3-connector API.md viewer_ttl_seconds is 0.5–3600s.
+const MIN_VIEWER_TTL_SECONDS = 0.5;
+const MAX_VIEWER_TTL_SECONDS = 3600;
+function assertViewerTtlSeconds(seconds) {
+  if (isPositiveFinite(seconds) && (seconds < MIN_VIEWER_TTL_SECONDS || seconds > MAX_VIEWER_TTL_SECONDS)) {
+    throw new Error('Viewer timer must be between 0.5 and 3600 seconds');
+  }
+}
+
 // Append `viewer_ttl_seconds` to the multipart form when a positive value
 // is provided. Centralized so all four upload paths (file initial,
 // re-upload, file via Discord CDN download, JSON) thread the same wire
-// field name. The connector validates the value (PR #477); we forward
-// it as a string and let the connector own the contract.
+// field name. Upload entrypoints validate before CDN or connector HTTP.
 //
 // Asymmetry note: viewer_ttl_seconds is forwarded VERBATIM (so 0.5 →
 // "0.5"; the fileviewer's client-side blank reads the value directly).
 // The sibling formatSessionDurationSeconds() helper in utils/time.js
-// FLOORS 0.5 to "1s" because qurl-service's MinSessionDuration is
+// ROUNDS UP 0.5 to "1s" because qurl-service's MinSessionDuration is
 // 1 * time.Second. A reader looking at one wire field should know the
 // other has the opposite handling for the 0.5s preset.
 function appendViewerTtl(form, viewerTtlSeconds) {
@@ -369,6 +384,7 @@ function appendViewerTtl(form, viewerTtlSeconds) {
  * cases would lose coverage if it were removed.
  */
 async function uploadToConnector(sourceUrl, filename, contentType, apiKey, viewerTtlSeconds) {
+  assertViewerTtlSeconds(viewerTtlSeconds);
   filename = sanitizeFilename(filename);
   if (!apiKey && !config.QURL_API_KEY) throw new Error('QURL_API_KEY is not configured');
   if (!isAllowedSourceUrl(sourceUrl)) {
@@ -427,6 +443,7 @@ async function uploadToConnector(sourceUrl, filename, contentType, apiKey, viewe
  * Identical content can resolve to an existing resource.
  */
 async function reUploadBuffer(fileBuffer, filename, contentType, apiKey, viewerTtlSeconds) {
+  assertViewerTtlSeconds(viewerTtlSeconds);
   filename = sanitizeFilename(filename);
   if (!apiKey && !config.QURL_API_KEY) throw new Error('QURL_API_KEY is not configured');
 
@@ -462,6 +479,7 @@ async function reUploadBuffer(fileBuffer, filename, contentType, apiKey, viewerT
  * The buffer is cached so subsequent re-uploads don't re-download.
  */
 async function downloadAndUpload(sourceUrl, filename, contentType, apiKey, viewerTtlSeconds) {
+  assertViewerTtlSeconds(viewerTtlSeconds);
   filename = sanitizeFilename(filename);
   if (!isAllowedSourceUrl(sourceUrl)) {
     throw new Error('Source URL is not a valid Discord CDN URL');
@@ -571,7 +589,7 @@ async function mintLinks(resourceId, { expiresAt, n, apiKey, selfDestructSeconds
     const { parsed } = parseConnectorBody(bodyText);
     const retryAfter = response.headers?.get?.('retry-after')?.trim() ?? '';
     if (response.status !== 429 || parsed?.success !== false
-        || parsed.code !== 'request_admission_rejected'
+        || !['request_admission_rejected', 'tenant_admission_rejected'].includes(parsed.code)
         || !Array.isArray(parsed.links) || parsed.links.length !== 0
         || !/^[0-2]$/.test(retryAfter) || attempt >= 5) break;
     await delay(Math.max(Number(retryAfter), 2 ** attempt) * 1000, undefined, { signal: budget });
@@ -656,8 +674,8 @@ async function discardBody(response) {
 }
 
 // POST one revoke chunk. A 429 from the connector's local admission gate
-// (Retry-After: 1) is retried once, so /qurl revoke's own 5-resource fan-out
-// does not fail itself; a second 429 is returned for the caller to fail closed.
+// (Retry-After: 1) is retried once. The caller fans out two resources per owner;
+// a second 429 is returned for the caller to fail closed.
 // Both attempts share one REVOKE_LINKS_TIMEOUT_MS budget.
 async function postRevokeLinks(resourceId, batchIds, apiKey, parentSignal) {
   const signal = AbortSignal.any([AbortSignal.timeout(REVOKE_LINKS_TIMEOUT_MS), ...(parentSignal ? [parentSignal] : [])]);
@@ -903,24 +921,15 @@ const DETECT_LINK_EXPIRES_IN = '5m';
 const DETECT_RESOURCE_LIST_LIMIT = 100;
 const DETECT_RESOURCE_FAILURE_BACKOFF_MS = 30 * 1000;
 // TODO(upstream-contract): keep these suffixes in lockstep with qurl-service /
-// qURL tunnel infra hostnames for production, sandbox, and staging.
+// qURL tunnel infra production hostname; other suffixes come from deployment inputs.
 const DETECT_TUNNEL_PROD_HOST_SUFFIX = '.qurl.site';
-const DETECT_TUNNEL_NON_PROD_HOST_SUFFIXES = [
-  '.qurl.site.layerv.xyz',
-  '.qurl.site.layerv.ai',
-];
-// Extended (built-ins ∪ extras) via config.DETECT_EXTRA_NON_PROD_QURL_ENDPOINT_HOSTS
-// — env-injected by the private infra repo so real sandbox/staging hostnames
-// never need to be committed to this public repo. `|| []` keeps every mock of
-// ../src/config in the test suite that omits the field working unchanged
-// (empty extra set == today's behavior). See config.js for the parsing +
-// fail-fast shape validation of both DETECT_EXTRA_NON_PROD_* env vars.
+// Deployment configuration supplies non-production API hosts and tunnel suffixes.
+// Local API fixtures remain useful without naming any real environment.
 const DETECT_TUNNEL_NON_PROD_QURL_ENDPOINT_HOSTS = new Set([
   'localhost',
   '127.0.0.1',
   '[::1]',
   'api.test.local',
-  'api.staging.layerv.ai',
   ...(config.DETECT_EXTRA_NON_PROD_QURL_ENDPOINT_HOSTS || []),
 ]);
 
@@ -936,7 +945,6 @@ function detectTunnelHostSuffixesForEndpoint(endpoint) {
   if (DETECT_TUNNEL_NON_PROD_QURL_ENDPOINT_HOSTS.has(host)) {
     return [
       DETECT_TUNNEL_PROD_HOST_SUFFIX,
-      ...DETECT_TUNNEL_NON_PROD_HOST_SUFFIXES,
       ...(config.DETECT_EXTRA_NON_PROD_HOST_SUFFIXES || []),
     ];
   }
@@ -1342,6 +1350,7 @@ async function detectWatermark(imageBytes, { guildId, contentType } = {}) {
  * Used for structured payloads like location data.
  */
 async function uploadJsonToConnector(jsonPayload, filename, apiKey, viewerTtlSeconds) {
+  assertViewerTtlSeconds(viewerTtlSeconds);
   filename = sanitizeFilename(filename);
   if (!apiKey && !config.QURL_API_KEY) throw new Error('QURL_API_KEY is not configured');
 

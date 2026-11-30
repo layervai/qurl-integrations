@@ -6,7 +6,12 @@ test('installation identity preserves provider precision and normalizes time zon
   expect(canonicalJoinedAt('2026-10-01T01:02:03.123457Z')).not.toBe(canonicalJoinedAt('2026-10-01T01:02:03.123456Z'));
 });
 
-test.each([null, undefined, '', 'not-a-date', '2026-10-01', '2026-99-99T00:00:00Z', 123])('rejects invalid joined_at %p', value => {
+test('accepts a leap day with a time zone offset', () => {
+  expect(canonicalJoinedAt('2024-02-29T01:00:00.123456789+01:00')).toBe('2024-02-29T00:00:00.123456789Z');
+});
+
+test.each([null, undefined, '', 'not-a-date', '2026-10-01', '2026-99-99T00:00:00Z', '2026-02-30T00:00:00Z',
+  '2026-02-29T00:00:00Z', '2026-10-01T24:00:00Z', '9999-12-31T23:59:59-01:00', 123])('rejects invalid joined_at %p', value => {
   expect(canonicalJoinedAt(value)).toBeNull();
 });
 

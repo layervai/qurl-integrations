@@ -12,14 +12,13 @@
 // doesn't leave us pinned on a retired key. Cache is per-Node-process;
 // not shared across replicas — fine because each replica's cache
 // converges independently in seconds.
-const jose = require('jose');
+const { timingSafeStringEqual } = require('./cookies');
 const config = require('../config');
 const logger = require('../logger');
-const { timingSafeStringEqual } = require('./cookies');
 
 let _jwksFn = null;
 
-function getJwks() {
+function getJwks(createRemoteJWKSet) {
   if (_jwksFn) return _jwksFn;
   // verifyAuth0IdToken short-circuits on `!config.AUTH0_DOMAIN` BEFORE
   // calling getJwks(), so the unset case is unreachable here. No
@@ -27,8 +26,8 @@ function getJwks() {
   // jose.createRemoteJWKSet returns a function that fetches + caches the
   // JWKS, with built-in key-id-miss refresh. Defaults: 5-min cache TTL,
   // 30-sec cooldown between refresh attempts on miss. Acceptable for our
-  // workload (id_tokens are minted once per /qurl-admin setup completion).
-  _jwksFn = jose.createRemoteJWKSet(
+  // workload (id_tokens are minted once per /qurl setup completion).
+  _jwksFn = createRemoteJWKSet(
     new URL(`https://${config.AUTH0_DOMAIN}/.well-known/jwks.json`),
     { cooldownDuration: 30000, cacheMaxAge: 5 * 60 * 1000 },
   );
@@ -36,8 +35,7 @@ function getJwks() {
 }
 
 /**
- * Verifies an Auth0 id_token's signature, issuer, audience, expiry, and nonce.
- * expectedNonce is required and comes from the verified setup state.
+ * Verifies an Auth0 id_token's signature, issuer, audience, and expiry.
  *
  * Returns { ok: true, payload } on success, or { ok: false, reason }
  * on any verification failure. Reasons are coarse-grained on the wire
@@ -55,26 +53,24 @@ async function verifyAuth0IdToken(idToken, binding) {
   if (!config.AUTH0_DOMAIN || !config.AUTH0_CLIENT_ID) {
     return { ok: false, reason: 'auth0_not_configured' };
   }
-  if (!binding || typeof binding !== 'object'
-      || !Number.isSafeInteger(binding.startedAt) || binding.startedAt < 0
-      || typeof binding.nonce !== 'string' || !binding.nonce) {
-    return { ok: false, reason: 'setup_identity_not_bound_or_fresh' };
-  }
   try {
-    const { payload } = await jose.jwtVerify(idToken, getJwks(), {
+    const { createRemoteJWKSet, jwtVerify } = await import('jose');
+    const { payload } = await jwtVerify(idToken, getJwks(createRemoteJWKSet), {
       issuer: `https://${config.AUTH0_DOMAIN}/`,
       audience: config.AUTH0_CLIENT_ID,
       // Default `clockTolerance` is 0 — production Auth0 clock drift is
       // negligible. Explicit so a future "tolerate skew?" question has
       // a clear answer site.
       clockTolerance: 0,
-      requiredClaims: ['sub', 'exp', 'iat', 'nonce', 'auth_time'],
+      ...(binding ? { requiredClaims: ['sub', 'exp', 'iat', 'nonce', 'auth_time'] } : {}),
     });
-    if (!timingSafeStringEqual(payload.nonce, binding.nonce)
+    if (binding && (!Number.isSafeInteger(binding.startedAt)
+        || typeof binding.nonce !== 'string' || !binding.nonce
+        || !timingSafeStringEqual(payload.nonce, binding.nonce)
         || typeof payload.sub !== 'string' || !payload.sub
         || !Number.isSafeInteger(payload.auth_time)
         || payload.auth_time < binding.startedAt - 5
-        || payload.auth_time > Math.floor(Date.now() / 1000) + 5) {
+        || payload.auth_time > Math.floor(Date.now() / 1000) + 5)) {
       return { ok: false, reason: 'setup_identity_not_bound_or_fresh' };
     }
     return { ok: true, payload };
@@ -94,7 +90,7 @@ async function verifyAuth0IdToken(idToken, binding) {
   }
 }
 
-// Tests mock at the `jose` boundary (jest.mock('jose')) rather than
+// Tests mock at the `jose` boundary (jest.unstable_mockModule('jose')) rather than
 // reaching into this module's internal cache, so no test seam is
 // exported. Earlier rounds had a `_setJwksFnForTesting` escape hatch
 // that no test ever called — dropped per Justin's PR #177 round-9
