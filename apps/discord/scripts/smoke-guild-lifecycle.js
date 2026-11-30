@@ -122,7 +122,7 @@ async function main() {
     await ddb.send(new UpdateCommand({
       TableName: `${process.env.DDB_TABLE_PREFIX}guild-configs`, Key: { guild_id: 'previously-unconfigured' },
       UpdateExpression: 'SET webhook_id = :id, webhook_secret = :secret, webhook_owner_id = :owner',
-      ExpressionAttributeValues: { ':id': 'legacy-wh', ':secret': require('../src/utils/crypto').encryptStrict('legacy-secret'), ':owner': 'owner-b' },
+      ExpressionAttributeValues: { ':id': 'legacy-wh', ':secret': require('../src/utils/crypto').encrypt('legacy-secret'), ':owner': 'owner-b' },
     }));
     await store.setGuildApiKey('previously-unconfigured', 'rotated-key', 'admin-b', 'oauth', {
       ownerId: 'owner-b', expectedApiKey: 'current-key', installationJoinedAt: joinB,
@@ -150,7 +150,7 @@ async function main() {
     await ddb.send(new UpdateCommand({
       TableName: `${process.env.DDB_TABLE_PREFIX}guild-configs`, Key: { guild_id: 'default' },
       UpdateExpression: 'SET webhook_id = :id, webhook_secret = :secret',
-      ExpressionAttributeValues: { ':id': 'legacy-global-wh', ':secret': require('../src/utils/crypto').encryptStrict('global-secret') },
+      ExpressionAttributeValues: { ':id': 'legacy-global-wh', ':secret': require('../src/utils/crypto').encrypt('global-secret') },
     }));
     await store.setGuildDefaultWebhookOwner('default', { webhookOwnerId: 'owner-d',
       expectedApiKey: 'global-key', expectedDefaultWebhookSecret: 'global-secret' });

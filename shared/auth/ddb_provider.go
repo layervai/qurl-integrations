@@ -134,7 +134,8 @@ const (
 
 	apiKeyValidationProjectionKey        = "#api_key"
 	apiKeyValidationProjectionDataKey    = "#data_key"
-	apiKeyValidationProjectionExpression = apiKeyValidationProjectionKey + ", " + apiKeyValidationProjectionDataKey
+	apiKeyValidationProjectionTTL        = "#credential_ttl"
+	apiKeyValidationProjectionExpression = apiKeyValidationProjectionKey + ", " + apiKeyValidationProjectionDataKey + ", " + apiKeyValidationProjectionTTL
 
 	// DDB ExpressionAttributeValues placeholders for the current time,
 	// shared by the workspace_state UpdateExpression callers below.
@@ -149,6 +150,9 @@ const (
 // catches this distinctly so the bot can prompt the user to visit
 // /oauth/qurl/start rather than rendering a generic "auth failed" error.
 var ErrWorkspaceNotConfigured = errors.New("workspace not configured — admin must complete /oauth/qurl/start")
+
+// ErrWorkspaceAPIKeyConflict means another setup attempt stored a different key.
+var ErrWorkspaceAPIKeyConflict = errors.New("workspace API key already configured")
 
 // ErrSlackBotTokenNotConfigured is returned when a workspace has not completed
 // the Slack app OAuth install/reinstall path that grants a per-workspace bot
@@ -660,6 +664,23 @@ func (p *DDBProvider) fetchAPIKey(ctx context.Context, workspaceID string, consi
 	return string(pt), newAPIKeyCacheToken(ctBlob.Value, wrappedKey.Value), nil
 }
 
+// TODO(upstream-contract): Keep the TTL column and fixed security_event value
+// in sync with the infra repo durable workspace-state table and credential TTL
+// metric filter. Track the producer/filter rollout together in public issue #934.
+const (
+	credentialTTLAttribute        = "ttl"
+	credentialTTLSecurityEventKey = "security_event"
+	credentialTTLSecurityEvent    = "workspace_credential_ttl_present"
+)
+
+// Durable credential rows share a table with expiring OAuth state. A TTL
+// on a credential row can delete live credentials; never log its contents.
+func warnCredentialTTL(ctx context.Context, item map[string]ddbtypes.AttributeValue) {
+	if _, present := item[credentialTTLAttribute]; present {
+		slog.WarnContext(ctx, "durable workspace credential row has unexpected TTL", credentialTTLSecurityEventKey, credentialTTLSecurityEvent)
+	}
+}
+
 func (p *DDBProvider) fetchAPIKeyItem(ctx context.Context, workspaceID string, consistentRead bool, operation string) (map[string]ddbtypes.AttributeValue, error) {
 	// Eventually-consistent read is correct for normal APIKey lookup: the
 	// per-workspace key only changes on (re-)install, and the few-ms
@@ -683,6 +704,7 @@ func (p *DDBProvider) fetchAPIKeyItem(ctx context.Context, workspaceID string, c
 	if out == nil || len(out.Item) == 0 {
 		return nil, fmt.Errorf("%s: workspace %q: %w", operation, workspaceID, ErrWorkspaceNotConfigured)
 	}
+	warnCredentialTTL(ctx, out.Item)
 	return out.Item, nil
 }
 
@@ -711,6 +733,7 @@ func (p *DDBProvider) cachedAPIKeyStillCurrent(ctx context.Context, workspaceID 
 		ExpressionAttributeNames: map[string]string{
 			apiKeyValidationProjectionKey:     attrQURLAPIKey,
 			apiKeyValidationProjectionDataKey: attrDataKeyCT,
+			apiKeyValidationProjectionTTL:     credentialTTLAttribute,
 		},
 		ConsistentRead: aws.Bool(true),
 	})
@@ -720,6 +743,7 @@ func (p *DDBProvider) cachedAPIKeyStillCurrent(ctx context.Context, workspaceID 
 	if out == nil || len(out.Item) == 0 {
 		return false, nil
 	}
+	warnCredentialTTL(ctx, out.Item)
 	ctBlob, ok := out.Item[attrQURLAPIKey].(*ddbtypes.AttributeValueMemberB)
 	if !ok || len(ctBlob.Value) == 0 {
 		return false, nil
@@ -861,6 +885,8 @@ func (p *DDBProvider) SlackBotToken(ctx context.Context, workspaceID string) (st
 		return "", fmt.Errorf("DDBProvider.SlackBotToken: workspace %q: %w", workspaceID, ErrSlackBotTokenNotConfigured)
 	}
 
+	warnCredentialTTL(ctx, out.Item)
+
 	// Rows can exist before a Slack app install because /qurl setup writes the
 	// qURL API key first. Missing Slack columns are expected in that state.
 	ctBlob, ok := out.Item[attrSlackBotToken].(*ddbtypes.AttributeValueMemberB)
@@ -894,18 +920,25 @@ func (p *DDBProvider) SlackBotToken(ctx context.Context, workspaceID string) (st
 // preserved. The apiKey value is stored exactly as minted by qurl-service;
 // APIKey returns the same plaintext without trimming.
 func (p *DDBProvider) SetAPIKeyWithMetadata(ctx context.Context, workspaceID, apiKey, keyID, keyPrefix, qurlAccountID, configuredBy string) error {
+	return p.setAPIKey(ctx, "DDBProvider.SetAPIKeyWithMetadata", workspaceID, apiKey, keyID, keyPrefix, qurlAccountID, configuredBy, false)
+}
+
+// SetInitialAPIKeyWithMetadata saves setup credentials without replacing a different key.
+// Replaying the same binding-backed key is safe and remains idempotent.
+// Legacy rows without key identity can be healed after validation rejects their key.
+func (p *DDBProvider) SetInitialAPIKeyWithMetadata(ctx context.Context, workspaceID, apiKey, keyID, keyPrefix, qurlAccountID, configuredBy string) error {
+	return p.setAPIKey(ctx, "DDBProvider.SetInitialAPIKeyWithMetadata", workspaceID, apiKey, keyID, keyPrefix, qurlAccountID, configuredBy, true)
+}
+
+func (p *DDBProvider) setAPIKey(ctx context.Context, operation, workspaceID, apiKey, keyID, keyPrefix, qurlAccountID, configuredBy string, initial bool) error {
 	keyID = strings.TrimSpace(keyID)
 	if keyID == "" {
-		return errors.New("DDBProvider.SetAPIKeyWithMetadata: keyID is empty")
+		return fmt.Errorf("%s: keyID is empty", operation)
 	}
 	keyPrefix = strings.TrimSpace(keyPrefix)
 	if keyPrefix == "" {
-		return errors.New("DDBProvider.SetAPIKeyWithMetadata: keyPrefix is empty")
+		return fmt.Errorf("%s: keyPrefix is empty", operation)
 	}
-	return p.setAPIKey(ctx, "DDBProvider.SetAPIKeyWithMetadata", workspaceID, apiKey, keyID, keyPrefix, qurlAccountID, configuredBy)
-}
-
-func (p *DDBProvider) setAPIKey(ctx context.Context, operation, workspaceID, apiKey, keyID, keyPrefix, qurlAccountID, configuredBy string) error {
 	if workspaceID == "" {
 		return fmt.Errorf("%s: workspaceID is empty", operation)
 	}
@@ -947,13 +980,15 @@ func (p *DDBProvider) setAPIKey(ctx context.Context, operation, workspaceID, api
 		values[":account_id"] = &ddbtypes.AttributeValueMemberS{Value: qurlAccountID}
 	}
 	updateExpr := "SET " + strings.Join(setParts, ", ")
-	// TODO(#265): this UpdateItem closes the old GetItem+PutItem row-clobber
-	// window and preserves Slack install metadata, but the upstream qurl-service
-	// mint still happens before this write. If concurrent admins mint different
-	// keys, the earlier key can still be overwritten here and left orphaned
-	// upstream because there is no losing-write signal to trigger a revoke.
+	var condition *string
+	if initial {
+		// The database picks one setup winner across processes; a losing legacy mint is revoked.
+		condition = aws.String("attribute_not_exists(" + attrQURLAPIKey + ") OR attribute_not_exists(" + attrQURLAPIKeyID + ") OR " + attrQURLAPIKeyID + " = :empty_key_id OR " + attrQURLAPIKeyID + " = :key_id")
+		values[":empty_key_id"] = &ddbtypes.AttributeValueMemberS{Value: ""}
+	}
 	out, err := p.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName: aws.String(p.TableName),
+		ConditionExpression: condition,
+		TableName:           aws.String(p.TableName),
 		Key: map[string]ddbtypes.AttributeValue{
 			attrTeamID: &ddbtypes.AttributeValueMemberS{Value: workspaceID},
 		},
@@ -962,6 +997,10 @@ func (p *DDBProvider) setAPIKey(ctx context.Context, operation, workspaceID, api
 		ReturnValues:              ddbtypes.ReturnValueUpdatedOld,
 	})
 	if err != nil {
+		var conflict *ddbtypes.ConditionalCheckFailedException
+		if initial && errors.As(err, &conflict) {
+			return fmt.Errorf("%s: UpdateItem: %w: %w", operation, ErrWorkspaceAPIKeyConflict, err)
+		}
 		return fmt.Errorf("%s: UpdateItem: %w", operation, err)
 	}
 	if out != nil {

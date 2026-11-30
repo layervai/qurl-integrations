@@ -226,6 +226,8 @@ const logger = {
   // The AUDIT_EVENTS allowlist in
   // constants.js documents the canonical vocabulary.
   audit(event, meta = {}) {
+    // Event names are strings; never invoke caller serialization hooks.
+    if (typeof event !== 'string') event = 'invalid_audit_event';
     // Audit dimensions must be an object, not a scalar or array.
     if (meta == null || typeof meta !== 'object' || Array.isArray(meta)) meta = {};
     // Exact audit-key matching preserves dimensions such as tokens_minted.
@@ -236,13 +238,11 @@ const logger = {
         // Logged via console.error so it surfaces at error level in
         // CloudWatch (the logger has no separate warn channel that
         // emits at error severity). Defense-in-depth alongside the
-        // value redaction above — the redacted payload still emits,
-        // but the operator can grep the error log to find every
-        // misbehaving call site and remove the key from meta. ALL
-        // offending keys are listed so a caller fixing the first
-        // doesn't have to re-run to discover the second.
+        // value redaction above. Report all matched keys once so callers can
+        // fix them in one pass. Event metadata stays in the structured audit
+        // record; stderr and stdout records need not arrive in order.
         const namedKeys = [...secretKeys].map(k => `"${sanitizeMessage(k)}"`).join(', ');
-        console.error(`[${formatTimestamp()}] ERROR: logger.audit received sensitive key(s) [${namedKeys}] in event=${sanitizeMessage(event)}; value(s) redacted in emitted payload — caller must remove from meta`);
+        console.error(`[${formatTimestamp()}] ERROR: logger.audit received sensitive key(s) [${namedKeys}]; value(s) redacted in emitted payload — caller must remove from meta`);
       }
       // Spread cleaned meta first, then pin event + agent last so a
       // caller passing `agent` or `event` in meta cannot overwrite the
@@ -261,8 +261,8 @@ const logger = {
       // Two-tier degradation: emit a minimal audit line with a fixed
       // synthetic event so CloudWatch metric filters can pattern-match
       // `{ $.audit.event = "audit_serialization_failed" }` and surface
-      // the gap. The fallback payload only contains primitive strings
-      // — no caller meta — so it cannot itself trip JSON.stringify.
+      // the gap. Omit all caller data, including the event: coercion hooks
+      // can throw and event values are not safe failure diagnostics.
       // If even this throws (effectively impossible), fall through to
       // a plain error log so an operator still sees something.
       try {
@@ -270,13 +270,12 @@ const logger = {
           audit: {
             event: 'audit_serialization_failed',
             agent: 'discord',
-            original_event: String(event),
             reason: 'metadata_serialization_failed',
           },
           ts: formatTimestamp(),
         }));
       } catch {
-        console.error(`[${formatTimestamp()}] ERROR: logger.audit serialization failed event=${sanitizeMessage(event)} reason=metadata_serialization_failed fallback_reason=serialization_failed`);
+        console.error(`[${formatTimestamp()}] ERROR: logger.audit serialization failed reason=metadata_serialization_failed fallback_reason=serialization_failed`);
       }
     }
   },

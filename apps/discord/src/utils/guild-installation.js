@@ -4,7 +4,11 @@ function canonicalJoinedAt(value) {
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(value);
   const time = match && Date.parse(value);
   if (!Number.isFinite(time) || time < 0) return null;
-  return `${new Date(time).toISOString().slice(0, 19)}.${(match[2] || '').padEnd(9, '0')}Z`;
+  const instant = new Date(time);
+  const [year, month, day, hour, minute, second] = match[1].split(/\D/).map(Number);
+  if (new Date(Date.UTC(year, month - 1, day, hour, minute, second)).toISOString().slice(0, 19) !== match[1]
+      || instant.getUTCFullYear() > 9999) return null;
+  return `${instant.toISOString().slice(0, 19)}.${(match[2] || '').padEnd(9, '0')}Z`;
 }
 
 function isCurrentGuildInstallation(row) {
