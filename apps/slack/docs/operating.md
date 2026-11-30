@@ -736,7 +736,6 @@ workspace key outside Slack. Cleanup after a failed install or OAuth mint logs
 an explicit failure if the returned ID is invalid.
 
 Normal-uninstall log lines under the `/qurl uninstall:` prefix report the outcome; the
-
 terminal `/qurl uninstall: disconnected workspace Slack commands` line carries
 `upstream_revoked` so a single query separates the rare real revoke from the
 expected local-only disconnect:
