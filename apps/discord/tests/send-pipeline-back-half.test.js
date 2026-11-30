@@ -2618,8 +2618,8 @@ describe('executeSendPipeline — orphaned qURL log safety', () => {
     });
     expect(logger.audit.mock.calls.filter(([event]) => event === 'persist_failed')).toHaveLength(1);
     expect(failureLog[1].orphanedResources).toEqual([
-      { resourceId: 'resource-public-id', qurlId: 'q_orphaned_link_one' },
-      { resourceId: 'resource-public-id', qurlId: 'q_orphaned_link_two' },
+      { resource_ref: require('../src/utils/resource-id').resourceIdLogRef('resource-public-id'), qurlId: 'q_orphaned_link_one' },
+      { resource_ref: require('../src/utils/resource-id').resourceIdLogRef('resource-public-id'), qurlId: 'q_orphaned_link_two' },
     ]);
     expect(failureLog[1]).toEqual(expect.objectContaining({
       errorName: 'ValidationException',
@@ -4801,7 +4801,7 @@ describe('executeSendPipeline — channel notification on @everyone / voice mode
   });
 });
 
-test('slot-claim capacity rejection emits the count-only audit signal', async () => {
+test('slot-claim capacity rejection emits one actor and stage audit signal', async () => {
   const originalActive = _test.getActiveFileSends();
   try {
     _test.setActiveFileSends(5);
@@ -4811,8 +4811,9 @@ test('slot-claim capacity rejection emits the count-only audit signal', async ()
       content: 'The bot is processing too many file sends right now. Please try again in a moment.',
       components: [],
     });
+    expect(logger.audit.mock.calls.filter(([event]) => event === 'upload_rejected_capacity')).toHaveLength(1);
     expect(logger.audit).toHaveBeenCalledWith('upload_rejected_capacity', {
-      active_file_sends: 5, max_concurrent: 5,
+      user_id: interaction.user.id, stage: 'slot_claim', active_file_sends: 5, max_concurrent: 5,
     });
     expect(_test.getActiveFileSends()).toBe(5);
   } finally {
@@ -5464,5 +5465,22 @@ describe('Add Recipients retries saved failed links', () => {
     await handleAddRecipients('send-1', makeUsersCollection([{ id: 'u1', username: 'Alice' }]), makeInteraction(), 'apikey');
     expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
     expect(mockSendDM).not.toHaveBeenCalled();
+  });
+});
+
+describe('guild history identity preflight', () => {
+  test.each([undefined, null, '', 123])('initial send rejects invalid sender %p before minting', async (id) => {
+    const interaction = makeInteraction({ guildId: 'guild', user: { id } });
+    await expect(executeSendPipeline(interaction, makePipelineParams())).rejects.toThrow('sender ID');
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
+  });
+
+  test.each([undefined, null, '', 123])('Add Recipients rejects invalid sender %p before minting', async (id) => {
+    const interaction = makeInteraction({ guildId: 'guild', user: { id } });
+    const result = await handleAddRecipients('send', new Map(), interaction, 'key');
+    expect(result).toMatchObject({ delivered: 0, newLinks: [], msg: expect.stringContaining('sender identity is invalid') });
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
   });
 });
