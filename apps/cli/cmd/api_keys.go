@@ -26,7 +26,7 @@ func apiKeysCmd(opts *globalOpts) *cobra.Command {
 	command.PersistentFlags().StringVar(&owner, "owner", "", "account resource owner (required when the account has several owners)")
 	var limit int
 	var cursor, status string
-	list := &cobra.Command{Use: "list", Short: "List one page of account credentials without secrets", Args: noArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	list := &cobra.Command{Use: listCommandName, Short: "List one page of account credentials without secrets", Args: noArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if err := qurlapi.ValidateAccountKeyListOptions(qurlapi.APIKeyListOptions{Limit: limit, Cursor: cursor, Status: status}); err != nil {
 			return exitcode.UsageError(err)
 		}
