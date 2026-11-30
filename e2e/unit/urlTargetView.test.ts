@@ -90,3 +90,8 @@ test('URL-target navigation refuses a missing or malformed private tunnel pin', 
     expect(isUrlTargetNavigation(`https://q-${'a'.repeat(52)}.qurl.site.sandbox.example.test/`)).toBe(false);
   }
 });
+
+test('URL-target navigation refuses a production tunnel even with a matching configured suffix', () => {
+  process.env.QURL_SANDBOX_TUNNEL_SUFFIX = '.qurl.site';
+  expect(isUrlTargetNavigation(`https://q-${'a'.repeat(52)}.qurl.site/`)).toBe(false);
+});

@@ -34,7 +34,8 @@ export function sandboxOrigins(): { api: string; link: string; tunnelSuffix: str
         value.href !== `${value.origin}/`) throw new Error('Explicit Sandbox HTTPS origins required');
   }
   const tunnelSuffix = process.env.QURL_SANDBOX_TUNNEL_SUFFIX ?? '';
-  if (api.hostname === 'api.layerv.ai' || link.hostname === 'qurl.link' ||
+  if (api.hostname === 'api.layerv.ai' || link.hostname === 'qurl.link' || link.hostname.endsWith('.qurl.link') ||
+      tunnelSuffix === '.qurl.site' ||
       !/^\.[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(tunnelSuffix) ||
       process.env.MINT_API_URL !== `${api.origin}/v1/qurls` ||
       process.env.QURL_PUBLIC_CONFIG_URL !== `${link.origin}/`) throw new Error('Sandbox fixture profile mismatch');

@@ -10,7 +10,7 @@ export function isUrlTargetNavigation(value: string): boolean {
     const url = new URL(value);
     const suffix = process.env.QURL_SANDBOX_TUNNEL_SUFFIX ?? '';
     return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
-      /^\.[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(suffix) && url.hostname.endsWith(suffix) &&
+      suffix !== '.qurl.site' && /^\.[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(suffix) && url.hostname.endsWith(suffix) &&
       /^q-[a-z2-7]{52}$/.test(url.hostname.slice(0, -suffix.length)) &&
       url.pathname === '/' && !url.search && !url.hash;
   } catch { return false; }

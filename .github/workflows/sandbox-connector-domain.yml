@@ -46,11 +46,15 @@ jobs:
           import os, re
           from urllib.parse import urlsplit
           endpoint = urlsplit(os.environ['QURL_ENDPOINT'])
-          assert endpoint.scheme == 'https' and endpoint.hostname and endpoint.hostname != 'api.layerv.ai'
-          assert not endpoint.username and not endpoint.password and not endpoint.port
-          assert endpoint.path in ('', '/') and not endpoint.query and not endpoint.fragment
+          if not (endpoint.scheme == 'https' and endpoint.hostname and endpoint.hostname != 'api.layerv.ai'):
+              raise SystemExit('Explicit non-production HTTPS API origin required')
+          if endpoint.username or endpoint.password or endpoint.port:
+              raise SystemExit('API origin must not contain credentials or a port')
+          if endpoint.path not in ('', '/') or endpoint.query or endpoint.fragment:
+              raise SystemExit('API origin must not contain a path, query or fragment')
           domain = os.environ['QURL_SANDBOX_CONNECTOR_DOMAIN']
-          assert len(domain) <= 253 and re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+', domain)
+          if not (len(domain) <= 253 and re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+', domain)):
+              raise SystemExit('Explicit Sandbox Connector DNS name required')
           PYPROFILE
           QURL_ENDPOINT="${QURL_ENDPOINT%/}"
           umask 077

@@ -219,7 +219,7 @@ func TestPublicSourceNamesNoPrivateLayerVMaterial(t *testing.T) {
 	t.Parallel()
 
 	repoRoot := filepath.Clean(filepath.Join("..", ".."))
-	self := filepath.Join("internal", "ciworkflows", "public_source_sanitization_test.go")
+	self := "internal/ciworkflows/public_source_sanitization_test.go"
 
 	sourcePaths := sanitizePublicSourcePaths(repoRoot)
 	err := filepath.WalkDir(repoRoot, func(path string, entry fs.DirEntry, err error) error {
@@ -230,6 +230,7 @@ func TestPublicSourceNamesNoPrivateLayerVMaterial(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		rel = filepath.ToSlash(rel)
 		if entry.IsDir() {
 			switch filepath.Base(rel) {
 			// .worktrees holds other sessions' checkouts of this repository;

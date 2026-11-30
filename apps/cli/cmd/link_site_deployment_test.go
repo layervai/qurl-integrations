@@ -12,6 +12,7 @@ func TestDefaultLinkSiteRequiresTheSelectedDeployment(t *testing.T) {
 	settings.RelayAllowlist = []string{"requests.example.test"}
 	settings.CRIDLink = &qurl.DeploymentCRIDLink{RelayURL: "https://requests.example.test", LinkOrigin: "https://links.sandbox.example.test"}
 	profile := writeTestDeployment(t, settings)
+	withoutLink := writeTestDeployment(t, shippedShapeDeployment(t))
 	empty := func(string) (string, bool) { return "", false }
 	for _, tc := range []struct {
 		endpoint string
@@ -20,6 +21,7 @@ func TestDefaultLinkSiteRequiresTheSelectedDeployment(t *testing.T) {
 	}{
 		{"https://api.layerv.ai", empty, "https://qurl.link/qfixture"},
 		{"https://api.sandbox.example.test", empty, ""},
+		{"https://api.sandbox.example.test", withoutLink, ""},
 		{"https://api.sandbox.example.test", profile, "https://links.sandbox.example.test/qfixture"},
 	} {
 		opts := &globalOpts{resolvedEndpoint: tc.endpoint, lookupEnv: tc.lookup}

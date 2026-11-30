@@ -212,11 +212,15 @@ test('transport, malformed, absent and successful admissions cannot substitute f
       ['QURL_SANDBOX_API_ORIGIN', 'https://api.sandbox.example.test/path'],
       ['QURL_SANDBOX_API_ORIGIN', 'https://user@api.sandbox.example.test'],
       ['QURL_SANDBOX_LINK_ORIGIN', 'https://qurl.link'],
+      ['QURL_SANDBOX_LINK_ORIGIN', 'https://get.qurl.link'],
+      ['QURL_SANDBOX_TUNNEL_SUFFIX', '.qurl.site'],
       ['QURL_SANDBOX_TUNNEL_SUFFIX', ''], ['QURL_SANDBOX_TUNNEL_SUFFIX', 'example.test'],
       ['MINT_API_URL', 'https://other.example.test/v1/qurls'],
       ['QURL_PUBLIC_CONFIG_URL', 'https://other.example.test/'],
     ]) {
       Object.assign(process.env, profile, { [key]: value });
+      if (key === 'QURL_SANDBOX_API_ORIGIN') process.env.MINT_API_URL = `${value}/v1/qurls`;
+      if (key === 'QURL_SANDBOX_LINK_ORIGIN') process.env.QURL_PUBLIC_CONFIG_URL = `${value}/`;
       expect(() => sandboxOrigins()).toThrow();
     }
   } finally { process.env = old; }
