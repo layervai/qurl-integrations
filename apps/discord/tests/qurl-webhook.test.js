@@ -1,6 +1,7 @@
 
 const crypto = require('crypto');
 const express = require('express');
+const { AUDIT_EVENTS } = require('../src/constants');
 
 jest.mock('../src/discord', () => ({
   assignContributorRole: jest.fn(),
@@ -289,8 +290,8 @@ describe('POST /webhooks/qurl — payload handling', () => {
     expect(mockRecordQurlView).not.toHaveBeenCalled();
   });
 
-  it('returns 200 invalid-payload when qurl_id missing (no retry — payload is malformed, not transient)', async () => {
-    const payload = { id: 'evt-1', type: 'qurl.accessed', owner_id: 'usr_test', data: { access_count: 1 } };
+  it.each(['qurl.accessed', 'qurl.expired'])('%s with missing qurl_id logs only a resource reference and does not retry', async (type) => {
+    const payload = { id: 'evt-1', type, owner_id: 'usr_test', data: { access_count: 1, resource_id: 'private-resource-fixture' } };
     const raw = JSON.stringify(payload);
     const res = await request(app)
       .post('/webhooks/qurl')
@@ -300,6 +301,12 @@ describe('POST /webhooks/qurl — payload handling', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'invalid-payload' });
     expect(mockRecordQurlView).not.toHaveBeenCalled();
+    const logger = require('../src/logger');
+    const warning = logger.warn.mock.calls.find(([message]) => message === `qURL webhook ${type} missing qurl_id`);
+    expect(warning).toBeDefined();
+    expect(warning[1].resource_ref).toBe(require('../src/utils/resource-id').resourceIdLogRef('private-resource-fixture'));
+    expect(warning[1]).not.toHaveProperty('resource_id');
+    expect(JSON.stringify(warning)).not.toContain('private-resource-fixture');
   });
 
   it('returns 200 invalid-payload when access_count is negative', async () => {
@@ -508,6 +515,43 @@ describe('POST /webhooks/qurl — unknown-owner limiter (looser threshold)', () 
 
 });
 
+describe('POST /webhooks/qurl — unknown-owner capacity preservation', () => {
+  beforeAll(() => {
+    jest.resetModules();
+  });
+
+  afterAll(() => require('../src/routes/qurl-webhook').stopIntervals());
+
+  it('keeps exhausted owner counters at capacity while admitting a valid known owner', async () => {
+    const hardening = jest.requireActual('../src/utils/webhook-hardening');
+    const createLimiter = hardening.createBadSigLimiter;
+    const factory = jest.spyOn(hardening, 'createBadSigLimiter').mockImplementation((options = {}) =>
+      createLimiter({ ...options, globalCap: options.preserveAtCapacity ? 2 : options.globalCap }));
+    let isolatedApp;
+    try {
+      // eslint-disable-next-line global-require
+      isolatedApp = require('../src/server').app;
+    } finally {
+      factory.mockRestore();
+    }
+    const send = (ownerId) => {
+      const raw = JSON.stringify({ ...VALID_PAYLOAD, owner_id: ownerId });
+      return request(isolatedApp).post('/webhooks/qurl')
+        .set('Content-Type', 'application/json').set('QURL-Signature', signBody(raw)).send(raw);
+    };
+    for (let i = 0; i < 150; i++) {
+      // eslint-disable-next-line no-await-in-loop
+      expect((await send('usr_drifted')).status).toBe(401);
+    }
+    expect((await send('usr_second')).status).toBe(401);
+    expect((await send('usr_rotated')).status).toBe(429);
+    expect(jest.requireMock('../src/logger').audit)
+      .toHaveBeenCalledWith(AUDIT_EVENTS.QURL_WEBHOOK_RATE_LIMITED, {});
+    expect((await send('usr_drifted')).status).toBe(429);
+    expect((await send('usr_test')).status).toBe(200);
+  });
+});
+
 describe('POST /webhooks/qurl — bad-sig limiter scope (only HMAC failures count)', () => {
   beforeAll(() => {
     jest.resetModules();
@@ -695,7 +739,8 @@ describe('POST /webhooks/qurl — bad-signature rate limit', () => {
   });
   it('returns 429 once an IP crosses BAD_SIG_MAX failed-signature attempts', async () => {
     // HTTP scheduling under full-suite load must not age attempts out of the window.
-    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+    let now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
     try {
       const raw = JSON.stringify(VALID_PAYLOAD);
       for (let i = 0; i < 30; i++) {
@@ -713,6 +758,14 @@ describe('POST /webhooks/qurl — bad-signature rate limit', () => {
         .set('QURL-Signature', signBody(raw))
         .send(raw);
       expect(res.status).toBe(429);
+      expect(res.body.error).toBe('Too many invalid webhook attempts');
+      now += 60_001;
+      await request(isolatedApp)
+        .post('/webhooks/qurl')
+        .set('Content-Type', 'application/json')
+        .set('QURL-Signature', signBody(raw))
+        .send(raw)
+        .expect(200);
     } finally {
       clock.mockRestore();
     }

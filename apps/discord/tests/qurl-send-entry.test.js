@@ -1,5 +1,5 @@
 const {
-  SENDER_ID,
+  SENDER_ID, RECIPIENT_MODE_EVERYONE, RECIPIENT_MODE_PICKER,
   SEND_FLOW_TTL_SECONDS,
   SEND_STAGE_AWAITING_CONFIRM,
   VALID_ATTACHMENT,
@@ -16,6 +16,8 @@ const {
   sendCooldowns,
   setActiveFileSends,
 } = require('./helpers/qurl-send-fixtures');
+const { VOICE_CHANNEL_TYPE, MAX_INPUT_LENGTH } = require('../src/recipient-parser');
+const { readFlowRecipients } = require('../src/flow-recipient-payload');
 
 describe('handleQurlSend — slash entry', () => {
   test('rejects in DM context', async () => {
@@ -41,7 +43,7 @@ describe('handleQurlSend — slash entry', () => {
         flags: 64,
       }));
       expect(logger.audit).toHaveBeenCalledWith('upload_rejected_capacity', {
-        active_file_sends: 99, max_concurrent: 5,
+        user_id: SENDER_ID, stage: 'entry', active_file_sends: 99, max_concurrent: 5,
       });
       expect(isOnCooldown(SENDER_ID)).toBe(false);
       expect(mockSupersedeOrCreate).not.toHaveBeenCalled();
@@ -102,13 +104,13 @@ describe('handleQurlSend — slash entry', () => {
     }));
     const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
     expect(payload.resourceType).toBe('file');
-    expect(payload.recipientIds.sort()).toEqual([u1, u2]);
+    expect(payload.recipients.map(recipient => recipient.id).sort()).toEqual([u1, u2]);
     expect(payload.expiresIn).toBe('24h');
     expect(payload.selfDestructSeconds).toBeNull();
     expect(payload.personalMessage).toBeNull();
-    expect(payload.recipientAliases).toEqual(
-      expect.objectContaining({ [u1]: expect.any(String), [u2]: expect.any(String) })
-    );
+    expect(payload.recipients).toEqual(expect.arrayContaining([u1, u2].map(id => ({ id, alias: expect.any(String) }))));
+    expect(payload).not.toHaveProperty('recipientIds');
+    expect(payload).not.toHaveProperty('recipientAliases');
     expect(payload).toHaveProperty('warningsBlock');
     expect(int.editReply).toHaveBeenCalled();
     const reply = int.editReply.mock.calls[int.editReply.mock.calls.length - 1][0];
@@ -131,9 +133,7 @@ describe('handleQurlSend — slash entry', () => {
     expect(mockSupersedeOrCreate).toHaveBeenCalled();
     const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
     expect(payload.resourceType).toBe('maps');
-    expect(payload.recipientAliases).toEqual(
-      expect.objectContaining({ [u1]: expect.any(String) })
-    );
+    expect(payload.recipients).toEqual([{ id: u1, alias: expect.any(String) }]);
   });
 
   test('warm over-cap server explains disabled everyone button through the slash handler', async () => {
@@ -184,7 +184,7 @@ describe('handleQurlSend — slash entry', () => {
     expect(reply.content).not.toMatch(/No valid recipients/);
     const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
     expect(payload.selfIncluded).toBe(true);
-    expect(payload.recipientIds).toEqual([SENDER_ID]);
+    expect(payload.recipients.map(recipient => recipient.id)).toEqual([SENDER_ID]);
   });
 
   test('DM context (no guild) suppresses the @everyone permission warning', async () => {
@@ -199,6 +199,41 @@ describe('handleQurlSend — slash entry', () => {
     }
   });
 
+  test.each([
+    ['@everyone', false, 'mass_mention_denied', null],
+    ['@everyone', true, 'mass_mention_allowed', 2],
+    ['<@&123456789012345678>', false, 'mass_mention_denied', null],
+    ['<@&123456789012345678>', true, 'mass_mention_allowed', 2],
+    ['<@100000000000000051>', true, null, null],
+    ['<@100000000000000052> @everyone', true, 'mass_mention_allowed', 2],
+  ])('typed mention audit: %s allowed=%s', async (recipients, allowed, event, expandedCount) => {
+    const int = makeInteraction({
+      guildId: '123456789012345678',
+      options: { attachment: VALID_ATTACHMENT, recipients },
+      guildMembers: { '100000000000000051': {}, [SENDER_ID]: {} },
+    });
+    int.memberPermissions = { has: jest.fn(() => allowed) };
+    await handleQurlSend(int);
+    const events = logger.audit.mock.calls.filter(([name]) => name === 'mass_mention_allowed' || name === 'mass_mention_denied');
+    if (!event) {
+      expect(events).toEqual([]);
+    } else {
+      expect(events).toEqual([[event, {
+        user_id: SENDER_ID,
+        guild_id: int.guildId,
+        channel_id: int.channelId,
+        ...(allowed ? { expanded_count: expandedCount } : {}),
+      }]]);
+    }
+  });
+
+  test.each([{}, { '100000000000000051': { bot: true } }])('allowed mass mention with no human candidates has no audit event: %j', async guildMembers => {
+    const int = makeInteraction({ options: { attachment: VALID_ATTACHMENT, recipients: '@everyone' }, guildMembers });
+    int.memberPermissions = { has: jest.fn(() => true) };
+    await handleQurlSend(int);
+    expect(logger.audit.mock.calls.filter(([name]) => name.startsWith('mass_mention_'))).toEqual([]);
+  });
+
   test('guild context + no MENTION_EVERYONE → @everyone warning renders + Alice still parses', async () => {
     const aliceId = '400000000000000001';
     const int = makeInteraction({
@@ -210,7 +245,7 @@ describe('handleQurlSend — slash entry', () => {
     const lastEdit = int.editReply.mock.calls[int.editReply.mock.calls.length - 1][0];
     expect(lastEdit.content).toMatch(/Mention Everyone\b/);
     const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
-    expect(payload.recipientIds).toEqual([aliceId]);
+    expect(payload.recipients.map(recipient => recipient.id)).toEqual([aliceId]);
   });
 
   test('text path: <@&roleId> for non-mentionable role WITHOUT MENTION_EVERYONE → warning with role name, no expansion', async () => {
@@ -229,7 +264,7 @@ describe('handleQurlSend — slash entry', () => {
     await handleQurlSend(int);
     expect(mockSupersedeOrCreate).toHaveBeenCalled();
     const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
-    expect(payload.recipientIds).toEqual([aliceId]);
+    expect(payload.recipients.map(recipient => recipient.id)).toEqual([aliceId]);
     const lastEdit = int.editReply.mock.calls[int.editReply.mock.calls.length - 1][0];
     expect(lastEdit.content).toMatch(/@admin-team/);
     expect(lastEdit.content).toMatch(/Mention Everyone/);
@@ -286,7 +321,7 @@ describe('handleQurlSend — slash entry', () => {
     await handleQurlSend(int);
     expect(mockSupersedeOrCreate).toHaveBeenCalled();
     const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
-    expect(payload.recipientIds.sort()).toEqual([aliceId, bobId].sort());
+    expect(payload.recipients.map(recipient => recipient.id).sort()).toEqual([aliceId, bobId].sort());
     const lastEdit = int.editReply.mock.calls[int.editReply.mock.calls.length - 1][0];
     expect(lastEdit.content).not.toMatch(/role\.mentionable/);
   });
@@ -304,7 +339,7 @@ describe('handleQurlSend — slash entry', () => {
     const lastEdit = int.editReply.mock.calls[int.editReply.mock.calls.length - 1][0];
     expect(lastEdit.content).not.toMatch(/Mention Everyone permission/);
     const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
-    expect(payload.recipientIds.sort()).toEqual([aliceId, bobId].sort());
+    expect(payload.recipients.map(recipient => recipient.id).sort()).toEqual([aliceId, bobId].sort());
   });
 
   test('all mentioned recipients hit transient lookup failure → retry copy, not "no valid recipients"', async () => {
@@ -333,7 +368,7 @@ describe('handleQurlSend — slash entry', () => {
     await handleQurlSend(int);
     expect(mockSupersedeOrCreate).toHaveBeenCalled();
     const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
-    expect(payload.recipientIds).toEqual([known]);
+    expect(payload.recipients.map(recipient => recipient.id)).toEqual([known]);
     const reply = int.editReply.mock.calls[int.editReply.mock.calls.length - 1][0];
     expect(reply.content).toMatch(/no longer in this server/);
   });
@@ -396,24 +431,142 @@ describe('handleQurlSend — slash entry', () => {
     expect(reply.content).toMatch(/Unrecognized expiry/);
   });
 
-  test('all-bots cap-skew: cache-miss bots eat cap, real users get squeezed out', async () => {
+  test('cache-miss bots do not push a real recipient past the cap', async () => {
     const mkId = (n) => '1000000000000' + String(n).padStart(6, '0');
-    const realUser = mkId(25);  // beyond the cap
+    const realUser = mkId(25);  // after 25 uncached bots
     const bots = Array.from({ length: 25 }, (_, i) => mkId(i));
     const mentions = [...bots, realUser].map((id) => `<@${id}>`).join(' ');
     const fetchByID = {};
     for (const id of bots) fetchByID[id] = makeUser(id, { bot: true });
-    fetchByID[realUser] = makeUser(realUser);  // resolves cleanly, but past cap
+    fetchByID[realUser] = makeUser(realUser);  // must survive bot filtering
     const int = makeInteraction({
       options: { attachment: VALID_ATTACHMENT, recipients: mentions },
       guildMembers: {},  // ALL cache-miss
       guildFetchByID: fetchByID,
     });
     await handleQurlSend(int);
-    expect(mockSupersedeOrCreate).not.toHaveBeenCalled();
-    const reply = int.editReply.mock.calls[int.editReply.mock.calls.length - 1][0];
-    expect(reply.content).toMatch(/No valid recipients/);
-    expect(reply.content).toMatch(/bot/);
+    expect(mockSupersedeOrCreate).toHaveBeenCalledTimes(1);
+    const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
+    expect(readFlowRecipients(payload).map(recipient => recipient.id)).toEqual([realUser]);
+    expect(payload.warningsBlock).toContain('25 bot(s)');
+    expect(payload.warningsBlock).not.toMatch(/Capped|No valid recipients/);
+  });
+
+  test('uncached direct mentions retain priority over later cached recipients at the cap', async () => {
+    const ids = Array.from({ length: 26 }, (_, i) => `1000000000000${String(i).padStart(6, '0')}`);
+    const int = makeInteraction({
+      options: { attachment: VALID_ATTACHMENT, recipients: ids.map(id => `<@${id}>`).join(' ') },
+      guildMembers: Object.fromEntries(ids.slice(1).map(id => [id, {}])),
+      guildFetchByID: { [ids[0]]: makeUser(ids[0]) },
+    });
+    await handleQurlSend(int);
+    const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
+    expect(readFlowRecipients(payload).map(recipient => recipient.id)).toEqual(ids.slice(0, 25));
+    expect(payload.warningsBlock).toMatch(/1 recipient\(s\) past the cap/);
+  });
+
+  test('post-filter overflow counts humans rather than uncached bots', async () => {
+    const ids = Array.from({ length: 51 }, (_, i) => `1000000000000${String(i).padStart(6, '0')}`);
+    const int = makeInteraction({
+      options: { attachment: VALID_ATTACHMENT, recipients: ids.map(id => `<@${id}>`).join(' ') },
+      guildMembers: {},
+      guildFetchByID: Object.fromEntries(ids.map((id, index) => [id, makeUser(id, { bot: index < 25 })])),
+    });
+    await handleQurlSend(int);
+    const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
+    expect(readFlowRecipients(payload).map(recipient => recipient.id)).toEqual(ids.slice(25, 50));
+    expect(payload.warningsBlock).toContain('25 bot(s)');
+    expect(payload.warningsBlock).toContain('1 recipient(s) past the cap');
+  });
+
+  test('a sender beyond the cap does not get an includes-yourself notice', async () => {
+    const ids = [...Array.from({ length: 25 }, (_, i) => `1000000000000${String(i).padStart(6, '0')}`), SENDER_ID];
+    const int = makeInteraction({
+      options: { attachment: VALID_ATTACHMENT, recipients: ids.map(id => `<@${id}>`).join(' ') },
+      guildMembers: Object.fromEntries(ids.map(id => [id, {}])),
+    });
+    await handleQurlSend(int);
+    const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
+    expect(readFlowRecipients(payload).map(recipient => recipient.id)).toEqual(ids.slice(0, 25));
+    expect(payload.selfIncluded).toBe(false);
+  });
+
+  test.each([26, 50, 51])('post-filter cap counts and logs %s eligible humans', async (count) => {
+    const ids = Array.from({ length: count }, (_, i) => `1000000000000${String(i).padStart(6, '0')}`);
+    const int = makeInteraction({
+      options: { attachment: VALID_ATTACHMENT, recipients: ids.map(id => `<@${id}>`).join(' ') },
+      guildMembers: Object.fromEntries(ids.map(id => [id, {}])),
+    });
+    await handleQurlSend(int);
+    const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
+    expect(readFlowRecipients(payload).map(recipient => recipient.id)).toEqual(ids.slice(0, 25));
+    expect(payload.warningsBlock).toContain(`${count - 25} recipient(s) past the cap`);
+    const log = count > 50 ? logger.warn : logger.debug;
+    expect(log).toHaveBeenCalledWith('qurl send/map: capping resolved recipient list', {
+      uniqueCount: count, cap: 25, cappedCount: count - 25,
+    });
+  });
+
+  test('raw input length bounds uncached direct lookups without an earlier recipient cap', async () => {
+    const ids = Array.from({ length: 1000 }, (_, i) => `1000000000000${String(i).padStart(6, '0')}`);
+    const completeMentions = Math.floor(MAX_INPUT_LENGTH / (ids[0].length + 4));
+    const int = makeInteraction({
+      options: { attachment: VALID_ATTACHMENT, recipients: ids.map(id => `<@${id}>`).join(' ') },
+      guildFetchByID: Object.fromEntries(ids.map(id => [id, makeUser(id)])),
+    });
+    await handleQurlSend(int);
+    expect(int.guild.members.fetch.mock.calls.map(([id]) => id)).toEqual(ids.slice(0, completeMentions));
+    const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
+    expect(readFlowRecipients(payload).map(recipient => recipient.id)).toEqual(ids.slice(0, 25));
+    expect(payload.warningsBlock).toContain(`${completeMentions - 25} recipient(s) past the cap`);
+  });
+
+  test.each(['everyone', 'role', 'voice'])('large %s expansion keeps exact capped recipients without cap warning logs', async (kind) => {
+    const count = 1000;
+    const ids = Array.from({ length: count }, (_, i) => `1000000000000${String(i).padStart(6, '0')}`);
+    const token = kind === 'everyone' ? '@everyone' : kind === 'role' ? '<@&7000>' : '<#500>';
+    const int = makeInteraction({
+      options: { attachment: VALID_ATTACHMENT, recipients: token },
+      guildMembers: Object.fromEntries(ids.map(id => [id, {}])),
+    });
+    int.guild.memberCount = count;
+    int.memberPermissions = { has: jest.fn(() => true) };
+    int.guild.roles.cache.set('7000', { id: '7000', mentionable: true, members: int.guild.members.cache });
+    int.guild.channels.cache.set('500', { type: VOICE_CHANNEL_TYPE, members: int.guild.members.cache, permissionsFor: () => ({ has: () => true }) });
+    await handleQurlSend(int);
+    expect(mockSupersedeOrCreate).toHaveBeenCalledTimes(1);
+    const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
+    expect(readFlowRecipients(payload).map(recipient => recipient.id)).toEqual(ids.slice(0, 25));
+    expect(payload.warningsBlock).toContain('975 recipient(s) past the cap');
+    expect(int.editReply.mock.calls.at(-1)[0].content).toContain('975 recipient(s) past the cap');
+    expect(payload.recipientMode).toBe(kind === 'everyone' ? RECIPIENT_MODE_EVERYONE : RECIPIENT_MODE_PICKER);
+    if (kind === 'everyone') expect(logger.audit).toHaveBeenCalledWith('mass_mention_allowed', {
+      user_id: SENDER_ID, guild_id: int.guildId, channel_id: int.channelId, expanded_count: 25,
+    });
+    expect(int.guild.members.fetch).not.toHaveBeenCalled();
+    expect(int.guild.members.list).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalledWith('qurl send/map: capping resolved recipient list', expect.anything());
+    expect(logger.debug).toHaveBeenCalledWith('qurl send/map: capping resolved recipient list', { uniqueCount: count, cap: 25, cappedCount: count - 25 });
+  });
+
+  test('mixed everyone and a large direct list keeps direct priority with one selected-count audit', async () => {
+    const ids = Array.from({ length: 100 }, (_, i) => `1000000000000${String(i).padStart(6, '0')}`);
+    const int = makeInteraction({
+      options: { attachment: VALID_ATTACHMENT, recipients: ids.slice(0, 60).map(id => `<@${id}>`).join(' ') + ' @everyone' },
+      guildMembers: Object.fromEntries(ids.map(id => [id, {}])),
+    });
+    int.guild.memberCount = ids.length;
+    int.memberPermissions = { has: jest.fn(() => true) };
+    await handleQurlSend(int);
+    expect(mockSupersedeOrCreate).toHaveBeenCalledTimes(1);
+    const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
+    expect(readFlowRecipients(payload).map(recipient => recipient.id)).toEqual(ids.slice(0, 25));
+    expect(payload.recipientMode).toBe(RECIPIENT_MODE_EVERYONE);
+    expect(payload.warningsBlock).toContain('75 recipient(s) past the cap');
+    expect(logger.debug).toHaveBeenCalledWith('qurl send/map: capping resolved recipient list', { uniqueCount: 100, cap: 25, cappedCount: 75 });
+    expect(logger.warn).not.toHaveBeenCalledWith('qurl send/map: capping resolved recipient list', expect.anything());
+    const audits = logger.audit.mock.calls.filter(([event]) => event === 'mass_mention_allowed');
+    expect(audits).toEqual([['mass_mention_allowed', { user_id: SENDER_ID, guild_id: int.guildId, channel_id: int.channelId, expanded_count: 25 }]]);
   });
 
   test('inner catch on supersedeOrCreate throw clears cooldown + surfaces specific error', async () => {
@@ -519,8 +672,8 @@ describe('handleQurlSend — slash entry', () => {
       await handleQurlSend(int);
       const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
       expect(payload.recipientMode).toBe('voice');
-      expect(payload.recipientIds.sort()).toEqual([u1, u2].sort());
-      expect(payload.recipientIds).not.toContain(SENDER_ID);
+      expect(payload.recipients.map(recipient => recipient.id).sort()).toEqual([u1, u2].sort());
+      expect(payload.recipients.map(recipient => recipient.id)).not.toContain(SENDER_ID);
       expect(payload.selfIncluded).toBe(false);
     });
 
@@ -532,8 +685,8 @@ describe('handleQurlSend — slash entry', () => {
       await handleQurlSend(int);
       const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
       expect(payload.recipientMode).toBe('voice');
-      expect(payload.recipientIds.sort()).toEqual([u1, u2].sort());
-      expect(payload.recipientIds).not.toContain(bot);
+      expect(payload.recipients.map(recipient => recipient.id).sort()).toEqual([u1, u2].sort());
+      expect(payload.recipients.map(recipient => recipient.id)).not.toContain(bot);
     });
 
     test('bots-only voice → picker fallback WITH bot-drop banner (not silent)', async () => {
@@ -544,7 +697,7 @@ describe('handleQurlSend — slash entry', () => {
       await handleQurlSend(int);
       const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
       expect(payload.recipientMode).toBe('picker');
-      expect(payload.recipientIds).toEqual([]);
+      expect(payload.recipients.map(recipient => recipient.id)).toEqual([]);
       expect(payload.warningsBlock).toMatch(/bot/i);
     });
 
@@ -553,7 +706,7 @@ describe('handleQurlSend — slash entry', () => {
       await handleQurlSend(int);
       const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
       expect(payload.recipientMode).toBe('picker');
-      expect(payload.recipientIds).toEqual([]);
+      expect(payload.recipients.map(recipient => recipient.id)).toEqual([]);
     });
 
     test('empty voice channel → falls back to picker-mode', async () => {
@@ -561,7 +714,7 @@ describe('handleQurlSend — slash entry', () => {
       await handleQurlSend(int);
       const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
       expect(payload.recipientMode).toBe('picker');
-      expect(payload.recipientIds).toEqual([]);
+      expect(payload.recipients.map(recipient => recipient.id)).toEqual([]);
     });
 
     test('over-cap voice → falls back to picker-mode WITH banner explaining why', async () => {
@@ -573,7 +726,7 @@ describe('handleQurlSend — slash entry', () => {
         await handleQurlSend(int);
         const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
         expect(payload.recipientMode).toBe('picker');
-        expect(payload.recipientIds).toEqual([]);
+        expect(payload.recipients.map(recipient => recipient.id)).toEqual([]);
         expect(payload.warningsBlock).toMatch(/Voice channel has 2 eligible recipients/);
         expect(payload.warningsBlock).toMatch(/max 1/);
       } finally {
@@ -598,7 +751,7 @@ describe('handleQurlSend — slash entry', () => {
       await handleQurlSend(int);
       const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
       expect(payload.recipientMode).toBe('picker');
-      expect(payload.recipientIds).toEqual([u1]);
+      expect(payload.recipients.map(recipient => recipient.id)).toEqual([u1]);
     });
 
     test('text `@everyone` in recipients → EVERYONE mode (picker hidden, no auto-fill)', async () => {
@@ -616,7 +769,7 @@ describe('handleQurlSend — slash entry', () => {
       const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
       expect(payload.recipientMode).toBe('everyone');
       expect(payload.selfIncluded).toBe(true);
-      expect(payload.recipientIds.length).toBeGreaterThanOrEqual(2);
+      expect(payload.recipients.map(recipient => recipient.id).length).toBeGreaterThanOrEqual(2);
     });
 
     test('text `@everyone` with sender MISSING from members.cache post-prewarm → selfIncluded:false (documented divergence from button-click path)', async () => {
@@ -633,7 +786,7 @@ describe('handleQurlSend — slash entry', () => {
       const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
       expect(payload.recipientMode).toBe('everyone');
       expect(payload.selfIncluded).toBe(false);
-      expect(payload.recipientIds).not.toContain(SENDER_ID);
+      expect(payload.recipients.map(recipient => recipient.id)).not.toContain(SENDER_ID);
     });
 
     test('text `@everyone` WITHOUT MENTION_EVERYONE → stays PICKER (parser denied expansion)', async () => {
@@ -1084,7 +1237,7 @@ test('slash-text @everyone shows the dropped-recipient warning before confirmati
   await handleQurlSend(interaction);
   expect(mockSupersedeOrCreate).toHaveBeenCalledTimes(1);
   const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
-  expect(payload.recipientIds).toHaveLength(25);
+  expect(payload.recipients.map(recipient => recipient.id)).toHaveLength(25);
   expect(payload.warningsBlock).toContain('Capped at 25 — 1 recipient(s) past the cap were dropped.');
   expect(interaction.editReply.mock.calls.at(-1)[0].content).toContain(payload.warningsBlock);
 });
@@ -1118,5 +1271,39 @@ describe('send-confirm open audit', () => {
       recipient_count: 1, needs_picker: false, has_self_destruct: true,
     }));
   });
+
+});
+
+describe('partial member-cache warnings for typed recipients', () => {
+    test('DM everyone does not show a guild-cache warning', async () => {
+      const int = makeInteraction({ guildId: null, options: { attachment: VALID_ATTACHMENT, recipients: '@everyone' } });
+      await handleQurlSend(int);
+      const replies = [...int.reply.mock.calls, ...int.editReply.mock.calls];
+      expect(replies.length).toBeGreaterThan(0);
+      expect(replies.every(([reply]) => !reply.content?.includes('members were cached'))).toBe(true);
+    });
+
+    test('empty typed everyone shows zero cached counts in the rejection', async () => {
+      const int = makeInteraction({ options: { attachment: VALID_ATTACHMENT, recipients: '@everyone' } });
+      int.memberPermissions = { has: jest.fn(() => true) };
+      int.guild.memberCount = 10;
+      await handleQurlSend(int);
+      expect(mockSupersedeOrCreate).not.toHaveBeenCalled();
+      expect(int.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Only 0 of 10 members') }));
+      expect(int.editReply.mock.calls.some(([reply]) => reply.content?.includes('Member cache not yet ready'))).toBe(false);
+    });
+
+    test.each([3, 10])('typed everyone shows partial counts only when needed (total=%s)', async (total) => {
+      const int = makeInteraction({
+        options: { attachment: VALID_ATTACHMENT, recipients: '@everyone' },
+        guildMembers: { [SENDER_ID]: {}, '100000000000000051': {}, '100000000000000052': {} },
+      });
+      int.memberPermissions = { has: jest.fn(() => true) };
+      int.guild.memberCount = total;
+      await handleQurlSend(int);
+      const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
+      expect(payload.warningsBlock.includes('Only 3 of 10 members')).toBe(total === 10);
+      if (total === 10) expect(int.editReply.mock.calls.some(([reply]) => reply.content?.includes('Only 3 of 10 members'))).toBe(true);
+    });
 
 });

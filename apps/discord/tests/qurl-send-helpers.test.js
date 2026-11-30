@@ -962,6 +962,19 @@ describe('resolveRecipientUsers', () => {
     );
   });
 
+  test('failed early lookups leave later cached and fetched humans in parsed order', async () => {
+    const ids = Array.from({ length: 5 }, (_, i) => `10000000000000000${i}`);
+    const int = makeInteraction({
+      guildMembers: { [ids[1]]: {}, [ids[4]]: {} },
+      guildFetchByID: { [ids[0]]: 'ratelimit', [ids[2]]: 'unknown', [ids[3]]: makeUser(ids[3]) },
+    });
+    const result = await resolveRecipientUsers(int, ids);
+    expect(result.users.map(user => user.id)).toEqual([ids[1], ids[3], ids[4]]);
+    expect(result.transientFailureIds).toEqual([ids[0]]);
+    expect(result.unresolvedIds).toEqual([ids[2]]);
+    expect(int.guild.members.fetch).toHaveBeenCalledTimes(3);
+  });
+
   test('no guild → everything unresolved', async () => {
     const int = makeInteraction({ guildId: null });
     const r = await resolveRecipientUsers(int, ['100000000000000001', '100000000000000002']);
@@ -1487,7 +1500,7 @@ describe('renderConfirmCardRows', () => {
     }
   });
 
-  test('pre-resolved defaults beyond the per-pick cap truncate to the first 25 via addDefaultUsers, but the full set persists in payload.recipientIds', async () => {
+  test('pre-resolved defaults beyond the per-pick cap truncate to the first 25 via addDefaultUsers, but the full set persists in the canonical payload', async () => {
     const config = require('../src/config');
     const origCap = config.QURL_SEND_MAX_RECIPIENTS;
     config.QURL_SEND_MAX_RECIPIENTS = 30;
@@ -1506,7 +1519,7 @@ describe('renderConfirmCardRows', () => {
       expect(builder.setMaxValues).toHaveBeenCalledWith(25);
       expect(builder.addDefaultUsers).toHaveBeenCalledWith(...ids.slice(0, 25));
       const persistedPayload = mockSupersedeOrCreate.mock.calls[0][0].payload;
-      expect(persistedPayload.recipientIds.sort()).toEqual([...ids].sort());
+      expect(persistedPayload.recipients.map(recipient => recipient.id).sort()).toEqual([...ids].sort());
     } finally {
       config.QURL_SEND_MAX_RECIPIENTS = origCap;
     }

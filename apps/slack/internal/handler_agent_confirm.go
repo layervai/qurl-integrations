@@ -817,14 +817,6 @@ func isDirectMessageChannel(channelID string) bool {
 	return strings.HasPrefix(channelID, "D")
 }
 
-// isGPrefixedConversation reports whether a snapshot-less block_actions channel id is
-// Slack's shared G-prefix family. Current cards snapshot Slack's authoritative
-// channel_type at proposal time, so this prefix check is only a legacy/fallback
-// prefilter before paying for conversations.info.
-func isGPrefixedConversation(channelID string) bool {
-	return strings.HasPrefix(channelID, "G")
-}
-
 // isKnownNonMPIMChannelType reports Events API surfaces where a get can skip a
 // conversations.info mpim check. See deliverConfirmPrivate for the per-surface
 // delivery semantics that keep each returned type single-user safe.
@@ -845,7 +837,7 @@ func isKnownNonMPIMChannelType(channelType string) bool {
 // Current agent cards snapshot the Events API channel_type, so a proposal from an mpim
 // refuses without a Slack API lookup and a proposal from any other known surface
 // proceeds normally. Snapshot-less pending actions fall back to conversations.info for
-// G-prefixed ids (private channel vs mpim); missing metadata preserves the existing
+// snapshot-less conversation IDs (channel vs mpim); missing metadata preserves the existing
 // ephemeral path rather than breaking private-channel approvals in installs without
 // mpim:read.
 func (h *Handler) getDeliverySurfaceUnsupported(ctx context.Context, log *slog.Logger, pa *pendingAction, payload *interactionPayload) bool {
@@ -862,29 +854,7 @@ func (h *Handler) getDeliverySurfaceUnsupported(ctx context.Context, log *slog.L
 	if pa.ChannelType != "" {
 		log.Warn("agent confirm: unknown snapshotted channel_type for get surface; consulting fallback surface rules", "channel_type", pa.ChannelType)
 	}
-	if !isGPrefixedConversation(pa.ChannelID) {
-		// Slack's current private-channel/mpim ambiguity lives in the G-prefix
-		// family; unknown non-G surfaces proceed after the warning above.
-		return false
-	}
-	if h.cfg.ResolveConversationInfo == nil {
-		log.Warn("agent confirm: cannot classify G-prefixed get surface; proceeding with ephemeral delivery")
-		return false
-	}
-	// Keep confirm classification uncached: it is a one-time safety decision for a
-	// pending click, not a per-turn readability lookup.
-	rctx, cancel := context.WithTimeout(ctx, conversationsInfoResolveTimeout)
-	defer cancel()
-	info, err := h.cfg.ResolveConversationInfo(rctx, payload.Team.ID, payload.Enterprise.ID, pa.ChannelID)
-	if err != nil {
-		log.Warn("agent confirm: conversations.info failed for G-prefixed get surface; mpim boundary degraded; proceeding with ephemeral delivery", "error", err)
-		return false
-	}
-	if info.IsMPIM {
-		log.Info("agent confirm: refused get in resolved mpim before minting")
-		return true
-	}
-	return false
+	return h.getConversationUnsupported(ctx, log, payload.Team.ID, payload.Enterprise.ID, pa.ChannelID)
 }
 
 // deliverConfirmPrivate delivers a get's sensitive output (the one-time link on success,

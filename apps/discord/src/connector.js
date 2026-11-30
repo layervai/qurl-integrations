@@ -164,8 +164,13 @@ async function throwConnectorError(label, response) {
   try {
     bodyText = await response.text();
   } catch { /* network read failed, fall through with empty body */ }
-  const { apiCode, apiDetail } = parseConnectorBody(bodyText);
-  throwConnectorErrorFromBody(label, response, { bodyText, apiCode, apiDetail });
+  const { parsed, apiCode, apiDetail } = parseConnectorBody(bodyText);
+  // TODO(upstream-contract): /api/upload returns 400 + this fixed size error.
+  const uploadTooLarge = response.status === 400 && parsed?.success === false
+    && typeof parsed.error === 'string' && /^File too large(?:, max \d+MB)?$/.test(parsed.error);
+  throwConnectorErrorFromBody(label, response, {
+    bodyText, apiCode: uploadTooLarge ? 'upload_too_large' : apiCode, apiDetail,
+  });
 }
 
 // The connector answers `/api/upload` with HTTP 200 + `success: true` but no
@@ -916,24 +921,15 @@ const DETECT_LINK_EXPIRES_IN = '5m';
 const DETECT_RESOURCE_LIST_LIMIT = 100;
 const DETECT_RESOURCE_FAILURE_BACKOFF_MS = 30 * 1000;
 // TODO(upstream-contract): keep these suffixes in lockstep with qurl-service /
-// qURL tunnel infra hostnames for production, sandbox, and staging.
+// qURL tunnel infra production hostname; other suffixes come from deployment inputs.
 const DETECT_TUNNEL_PROD_HOST_SUFFIX = '.qurl.site';
-const DETECT_TUNNEL_NON_PROD_HOST_SUFFIXES = [
-  '.qurl.site.layerv.xyz',
-  '.qurl.site.layerv.ai',
-];
-// Extended (built-ins ∪ extras) via config.DETECT_EXTRA_NON_PROD_QURL_ENDPOINT_HOSTS
-// — env-injected by the private infra repo so real sandbox/staging hostnames
-// never need to be committed to this public repo. `|| []` keeps every mock of
-// ../src/config in the test suite that omits the field working unchanged
-// (empty extra set == today's behavior). See config.js for the parsing +
-// fail-fast shape validation of both DETECT_EXTRA_NON_PROD_* env vars.
+// Deployment configuration supplies non-production API hosts and tunnel suffixes.
+// Local API fixtures remain useful without naming any real environment.
 const DETECT_TUNNEL_NON_PROD_QURL_ENDPOINT_HOSTS = new Set([
   'localhost',
   '127.0.0.1',
   '[::1]',
   'api.test.local',
-  'api.staging.layerv.ai',
   ...(config.DETECT_EXTRA_NON_PROD_QURL_ENDPOINT_HOSTS || []),
 ]);
 
@@ -949,7 +945,6 @@ function detectTunnelHostSuffixesForEndpoint(endpoint) {
   if (DETECT_TUNNEL_NON_PROD_QURL_ENDPOINT_HOSTS.has(host)) {
     return [
       DETECT_TUNNEL_PROD_HOST_SUFFIX,
-      ...DETECT_TUNNEL_NON_PROD_HOST_SUFFIXES,
       ...(config.DETECT_EXTRA_NON_PROD_HOST_SUFFIXES || []),
     ];
   }

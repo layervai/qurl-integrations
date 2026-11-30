@@ -74,7 +74,7 @@ const { AUDIT_EVENTS } = require('./constants');
 const { parseFlowId } = require('./flow-id');
 const { randomUUID } = require('node:crypto');
 const { gzipSync, gunzipSync } = require('node:zlib');
-const { RECIPIENT_SET_FIELD, readFlowRecipients } = require('./flow-recipient-payload');
+const { RECIPIENT_SET_FIELD, readFlowRecipients, withFlowRecipients } = require('./flow-recipient-payload');
 
 // Module-load validations. Same fail-fast pattern as ddb-store.js
 // (DDB_TABLE_PREFIX + AWS_REGION). flow-state intentionally
@@ -194,6 +194,11 @@ async function writeRecipientChunks(items, signal) {
 async function encryptPayload(payload, expiresAt) {
   if (payload == null) return null;
   if (Object.hasOwn(payload, RECIPIENT_SET_FIELD)) throw new TypeError('Flow recipients must be hydrated before writing');
+  if (!Object.hasOwn(payload, 'recipients') && Array.isArray(payload.recipientIds)) {
+    payload = withFlowRecipients(payload, readFlowRecipients(payload).map(({ id, alias }) => ({
+      id, alias: typeof alias === 'string' ? alias : '',
+    })));
+  }
   if (Object.hasOwn(payload, 'recipients')) {
     readFlowRecipients(payload);
     payload = { ...payload };
@@ -636,19 +641,35 @@ async function transitionFlow(flow_id, expectedVersion, { stage_to, payload, ter
   let extended = false;
   let priorItem = null;
   // Chunk TTL renewal and canonical writes need the parent snapshot; ordinary transitions do not.
-  if ((payload === undefined && set_expires_at !== undefined)
-      || (payload && Object.hasOwn(payload, 'recipients'))) {
+  const needsPriorPayload = (payload === undefined && set_expires_at !== undefined)
+    || (payload && (Object.hasOwn(payload, 'recipients') || Array.isArray(payload.recipientIds)));
+  if (needsPriorPayload) {
     const got = await ddb.send(new GetCommand({
       TableName: TABLE_NAME, Key: { flow_id },
-      ProjectionExpression: 'stage, expires_at, payload', ConsistentRead: true,
+      ProjectionExpression: 'stage, expires_at, payload, #v',
+      ExpressionAttributeNames: { '#v': 'version' }, ConsistentRead: true,
     }));
     priorItem = got?.Item;
+  }
+
+  // Avoid staging known-stale recipient sets; the final conditional write still fences races.
+  if (needsPriorPayload) {
+    const expired = !priorItem || !Number.isSafeInteger(priorItem.expires_at) || priorItem.expires_at < nowEpochSeconds();
+    const stale = priorItem && ((Number.isInteger(priorItem.version) && priorItem.version !== expectedVersion)
+      || (expectedPayload !== undefined && priorItem.payload !== expectedPayload));
+    if (expired || stale) {
+      const result = expired ? 'not_found' : 'conflict';
+      logger.audit(AUDIT_EVENTS.FLOW_TRANSITION, {
+        flow_id, stage_from: priorItem?.stage ?? null, stage_to, result, terminal: false, extended, version: expectedVersion,
+      });
+      return { result, version: null };
+    }
   }
 
   let nextPayload = payload;
   if (nextPayload === undefined && set_expires_at !== undefined && priorItem?.payload) {
     const priorPayload = decryptPayload(priorItem.payload);
-    if (priorPayload && Object.hasOwn(priorPayload, RECIPIENT_SET_FIELD)) {
+    if (priorPayload && (Object.hasOwn(priorPayload, RECIPIENT_SET_FIELD) || Array.isArray(priorPayload.recipientIds))) {
       nextPayload = await expandRecipientPayload(priorPayload);
     }
   }
@@ -688,7 +709,7 @@ async function transitionFlow(flow_id, expectedVersion, { stage_to, payload, ter
   }
 
   const snapshot = expectedPayload !== undefined ? expectedPayload
-    : (nextPayload && Object.hasOwn(nextPayload, 'recipients') ? priorItem?.payload : undefined);
+    : (nextPayload && (Object.hasOwn(nextPayload, 'recipients') || Array.isArray(nextPayload.recipientIds)) ? priorItem?.payload : undefined);
   if (snapshot !== undefined) {
     exprNames['#p'] = 'payload';
     exprValues[':expected_payload'] = snapshot;

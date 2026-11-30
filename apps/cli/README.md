@@ -853,7 +853,7 @@ curl --unix-socket "$STATE_DIR/daemon.sock" -X POST http://localhost/reload
 
 All daemon routes verify the tunnel server certificate with the system trust
 store and the hostname from authenticated NHP admission. The hosted deployment
-uses `connect.layerv.ai` in production and `connect.layerv.xyz` in sandbox.
+uses `connect.layerv.ai` in production and the host from your deployment profile in Sandbox.
 Certificate and key renewal does not require client updates. Runtime origin
 headers are now available on the default per-user daemon without a CA file.
 
@@ -1089,8 +1089,8 @@ To charge pilot credits for a private URL, sign in with a publisher account in
 the environment that serves the CRID. For Sandbox, run:
 
 ```sh
-qurl --endpoint https://api.layerv.xyz publish https://example.com/reports --name "Reports" --credit-price 2
-qurl --endpoint https://api.layerv.xyz access configure "$CRID" --credit-price 2
+qurl --endpoint https://api.sandbox.example.test publish https://example.com/reports --name "Reports" --credit-price 2
+qurl --endpoint https://api.sandbox.example.test access configure "$CRID" --credit-price 2
 ```
 
 Set a whole number from 1 to 10 for one hour of access. The configure command
@@ -1189,7 +1189,7 @@ credential or making a network request.
 
 | Flag | Description |
 |------|-------------|
-| `--name` | Public name recipients see, up to 100 characters. Sandbox HTTPS URLs default to the homepage title or hostname. Local apps default to the Connector ID or directory name |
+| `--name` | Public name recipients see, up to 100 characters. Configured non-production HTTPS profiles can use the homepage title or hostname. Local apps default to the Connector ID or directory name |
 | `--public` | Let anyone who has the CRID open the resource. Without it the resource is private |
 | `--allow-device-key <public-key>` | Allow a recipient's device to open the private resource (repeatable) |
 | `--allow-requests` | Let people ask you for access to the private resource, also when the target is already published; you approve each person by a code they give you |
@@ -2314,19 +2314,19 @@ setup reached serving but link creation failed; that valid publication remains.
 
 In an environment that offers signed identity, you can require it for your own
 private URL or Connector resource. No per-resource operator enablement is needed.
-Production is not enabled yet. The Sandbox endpoint is `https://api.layerv.xyz`.
+Production is not enabled yet. The Sandbox endpoint is `https://api.sandbox.example.test`.
 
 First make your HTTPS origin refuse requests without your secret origin header,
 and verify `X-QURL-Identity` on every request. Then publish with email access:
 
 ```sh
-qurl --endpoint https://api.layerv.xyz publish https://your-app.example.com \
+qurl --endpoint https://api.sandbox.example.test publish https://your-app.example.com \
   --name "My app" --access email_capture --origin-header X-Origin-Secret
 # Enter the origin secret at the hidden prompt. Save the returned CRID.
 CRID='your-crid'
-qurl --endpoint https://api.layerv.xyz identity enable "$CRID"
-qurl --endpoint https://api.layerv.xyz identity status "$CRID"
-printf 'https://qurl.link.layerv.xyz/%s\n' "$CRID"
+qurl --endpoint https://api.sandbox.example.test identity enable "$CRID"
+qurl --endpoint https://api.sandbox.example.test identity status "$CRID"
+printf 'https://link.sandbox.example.test/%s\n' "$CRID"
 ```
 
 Share the printed CRID address. It opens the existing email-access page;
@@ -2335,9 +2335,9 @@ The visitor opens the address and completes email verification. qURL sends a fre
 short-lived signed JWT on each authorized app request, including static assets.
 Email is included only with verified mailbox control and disclosure consent.
 
-Pin the Sandbox issuer `https://qurl.link.layerv.xyz`, your CRID as both audience
+Pin the Sandbox issuer `https://link.sandbox.example.test`, your CRID as both audience
 and `crid`, and your resource owner ID as `tenant_id`. Use public keys from
-`https://api.layerv.xyz/.well-known/jwks.json`. Require `alg=Ed25519` (not legacy
+`https://api.sandbox.example.test/.well-known/jwks.json`. Require `alg=Ed25519` (not legacy
 `EdDSA`) and `typ=qurl-identity+jwt`; verify the signature, required claims and
 `iat`/`nbf`/`exp`. Lifetime is at most 60 seconds, with at most 15 seconds of clock
 leeway. Check `auth_time` against your app's authentication-age requirement.
@@ -2353,7 +2353,7 @@ qURL path; an assertion is a bearer credential until expiry, not a single-use to
 To stop new assertions:
 
 ```sh
-qurl --endpoint https://api.layerv.xyz identity disable "$CRID"
+qurl --endpoint https://api.sandbox.example.test identity disable "$CRID"
 ```
 
 Your app will refuse requests while it still requires signed identity. Disabling
@@ -2361,3 +2361,20 @@ does not revoke already-issued assertions before their short expiry. Setting
 identity does not change grants or login state; an older session may need fresh
 email verification. CLI settings are confirmed by the API; an older service that
 ignores the field is reported as an error, never as successful enablement.
+
+
+The protected anonymous Sandbox journey also needs `QURL_SANDBOX_CRID_CELL_HOST`
+and `QURL_SANDBOX_CRID_LINK_ORIGIN` from its deployment profile. CI reads these
+from `QURL_JOURNEY_CELL0_HOST` and `QURL_JOURNEY_LINK_ORIGIN` in the protected
+environment. Set them before adopting the source change; the journey fails
+before its public-resource creation if either is absent. Keep the existing
+pinned cell key and relay allowlist.
+
+The homepage-title capability requires `QURL_HOMEPAGE_TITLE_API_ORIGIN` to match
+the selected non-production HTTPS API origin. Missing metadata keeps the normal
+name flow. Production and an explicit `--name` never use this opt-in. The protected
+CLI journey supplies this value from its existing endpoint setting.
+
+The custom-domain Sandbox workflow also requires `QURL_JOURNEY_CONNECTOR_DOMAIN`
+in the protected environment. Its test reads `QURL_SANDBOX_CONNECTOR_DOMAIN`
+before it creates a resource; there is no compiled test hostname.

@@ -36,8 +36,10 @@ can lag. Expired parent cleanup does not require child items to survive.
 
 ## Writer and compatibility removal
 
-After reader deployment is confirmed, a separate writer change can create and
-convert flows to the canonical list. Keep that change held until fleet evidence
+After reader deployment is confirmed, the writer change creates canonical flows
+and converts legacy recipients on payload writes and lifetime-only extensions.
+Persisted aliases are retained; absent legacy aliases stay empty so the renderer
+can use its existing cache or ID fallback. Keep that change held until fleet evidence
 is available. Check real create, repick, menu, modal, cancel, restart and confirm
 journeys across worker boundaries before removing the legacy reader.
 
@@ -45,6 +47,13 @@ Remove legacy compatibility only after all old writers have stopped and the last
 legacy flow's renewable lifetime and configured grace have elapsed. Do not infer
 fleet adoption from merged source or green CI. No deployment or release is part
 of the reader change.
+
+After canonical writes begin, rollback images must retain the canonical reader.
+If atomic recipient counters are active, rollback images must also retain the
+counter-aware writer; a reader-only image is not a safe rollback. Reconcile
+counters through the controlled cutover procedure before using an older writer.
+Malformed legacy recipient IDs fail closed during conversion; they are not
+silently discarded.
 
 ## Local proof
 
