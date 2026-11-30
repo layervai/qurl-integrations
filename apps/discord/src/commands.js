@@ -333,6 +333,7 @@ async function handleRevoke(interaction, apiKey) {
   }
 
   let recentSends;
+  let legacyRetry = false;
   if (!sendId) {
     try {
       recentSends = history
@@ -387,6 +388,23 @@ async function handleRevoke(interaction, apiKey) {
     }
     if (state.revoked_at || (!state.revoking_at && !state.revoke_acknowledged_at)) {
       return interaction.editReply({ content: 'This send has no unconfirmed revocation to retry.' });
+    }
+    if (config.isMultiTenant) {
+      let items;
+      try {
+        items = await db.getSendItems(sendId);
+      } catch (err) {
+        logger.warn('Could not verify retry server', { errorName: err?.name });
+        return interaction.editReply({ content: "Could not verify this send's server. Try action retry again." });
+      }
+      if (!Array.isArray(items) || items.length === 0 || items.some(row => !row || typeof row !== 'object')) {
+        return interaction.editReply({ content: 'No recipient records are available to verify this send. Use action inspect or contact your operator.' });
+      }
+      const scoped = items.filter(row => row.guild_id !== undefined && row.guild_id !== null && row.guild_id !== '');
+      if (scoped.some(row => row.guild_id !== interaction.guildId)) {
+        return interaction.editReply({ content: 'Retry this send from its original server. No deletion was attempted.' });
+      }
+      legacyRetry = scoped.length !== items.length;
     }
     recentSends = [{ send_id: sendId }];
   }
@@ -477,8 +495,10 @@ async function handleRevoke(interaction, apiKey) {
     }));
 
   const row = new ActionRowBuilder().addComponents(select);
+  const legacyWarning = legacyRetry
+    ? ' Some recipient records have no stored server. Continue only if this server uses the original qURL key. A not-found response will not confirm deletion.' : '';
   await interaction.editReply({
-    content: sendId ? `Retry deletion for send \`${sendId}\`? Select it below to confirm. Links may still allow access.` : 'Select a send to revoke all its links:',
+    content: sendId ? `Retry deletion for send \`${sendId}\`? Select it below to confirm. Links may still allow access.${legacyWarning}` : 'Select a send to revoke all its links:',
     components: [row],
   });
 }

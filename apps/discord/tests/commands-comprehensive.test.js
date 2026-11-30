@@ -2174,4 +2174,48 @@ describe('owner-only unconfirmed revoke recovery', () => {
     expect(_test.renderRevokeMsg(sendId, [], 1, false, 0).content).toContain(sendId);
   });
 
+  it.each([
+    ['original server', [{ guild_id: 'guild-1' }], true],
+    ['different server', [{ guild_id: 'guild-other' }], false],
+    ['mixed servers', [{ guild_id: 'guild-1' }, { guild_id: 'guild-other' }], false],
+    ['malformed server', [{ guild_id: 123 }], false],
+    ['no records', [], false],
+    ['legacy record', [{}], true],
+  ])('checks the original guild before a direct retry: %s', async (name, items, allowed) => {
+    const config = require('../src/config');
+    const previous = config.isMultiTenant;
+    config.isMultiTenant = true;
+    mockDb.getSendRevocationState.mockResolvedValueOnce({ revoking_at: 'pending' });
+    mockDb.getSendItems.mockResolvedValueOnce(items);
+    const interaction = recovery('retry');
+    try {
+      await _test.handleRevoke(interaction, 'test-key');
+      expect(mockDb.getSendItems).toHaveBeenCalledWith(sendId);
+      if (allowed) {
+        expect(mockSupersedeOrCreate).toHaveBeenCalled();
+        if (name === 'legacy record') expect(interaction.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('original qURL key') }));
+      } else {
+        expect(mockSupersedeOrCreate).not.toHaveBeenCalled();
+        expect(interaction.editReply).toHaveBeenCalled();
+      }
+      expect(mockRevokeMintedLinks).not.toHaveBeenCalled();
+      expect(mockDb.markSendRevoking).not.toHaveBeenCalled();
+    } finally { config.isMultiTenant = previous; }
+  });
+
+  it('keeps a direct retry closed if its guild lookup fails', async () => {
+    const config = require('../src/config');
+    const previous = config.isMultiTenant;
+    config.isMultiTenant = true;
+    mockDb.getSendRevocationState.mockResolvedValueOnce({ revoking_at: 'pending' });
+    mockDb.getSendItems.mockRejectedValueOnce(new Error('read unavailable'));
+    const interaction = recovery('retry');
+    try {
+      await _test.handleRevoke(interaction, 'test-key');
+      expect(interaction.editReply).toHaveBeenCalledWith({ content: expect.stringContaining('Could not verify') });
+      expect(mockSupersedeOrCreate).not.toHaveBeenCalled();
+      expect(mockRevokeMintedLinks).not.toHaveBeenCalled();
+    } finally { config.isMultiTenant = previous; }
+  });
+
 });
