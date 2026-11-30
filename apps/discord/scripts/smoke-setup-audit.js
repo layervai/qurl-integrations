@@ -33,6 +33,7 @@ async function main() {
       AttributeDefinitions: [{ AttributeName: 'guild_id', AttributeType: 'S' }],
     }));
     created.push(table);
+    await waitUntilTableExists({ client, maxWaitTime: 60 }, { TableName: table });
     await client.send(new CreateTableCommand({
       TableName: lifecycleTable, BillingMode: 'PAY_PER_REQUEST',
       KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }, { AttributeName: 'sk', KeyType: 'RANGE' }],
@@ -40,20 +41,25 @@ async function main() {
     }));
     created.push(lifecycleTable);
     await waitUntilTableExists({ client, maxWaitTime: 60 }, { TableName: lifecycleTable });
-    await waitUntilTableExists({ client, maxWaitTime: 60 }, { TableName: table });
     console.log = (line) => lines.push(line);
     const read = async () => (await ddb.send(new GetCommand({
       TableName: table, Key: { guild_id: 'smoke-guild' }, ConsistentRead: true,
     }))).Item;
     await store.setGuildApiKey('smoke-guild', 'smoke-key-one', 'admin-one', 'oauth');
     const first = await read();
-    await store.setGuildApiKey('smoke-guild', 'smoke-key-two', 'admin-one', 'oauth', { ownerId: 'synthetic-owner', expectedApiKey: 'smoke-key-one', keyId: 'key-two', keyKind: 'dedicated' });
+    assert.equal(lines.length, 0, 'First setup must not emit replacement history');
+    await store.setGuildApiKey('smoke-guild', 'smoke-key-two', 'admin-one', 'paste', { ownerId: 'synthetic-owner', expectedApiKey: 'smoke-key-one' });
     const prior = await read();
-    assert.equal(lines.length, 0, 'First setup and same-admin re-key must be silent');
+    assert.equal(lines.length, 1, 'Same-admin re-key must emit replacement history');
+    assert.deepEqual(JSON.parse(lines[0]).audit, {
+      event: 'qurl_setup_key_rotated', agent: 'discord', guild_id: 'smoke-guild',
+      configured_by: 'admin-one', via: 'paste',
+      prior_configured_at: first.configured_at, prior_updated_at: first.updated_at,
+    });
     assert.equal(prior.configured_at, first.configured_at);
     await store.setGuildApiKey('smoke-guild', 'smoke-key-three', 'admin-two', 'oauth', { ownerId: 'synthetic-owner', expectedApiKey: 'smoke-key-two', keyId: 'key-three', keyKind: 'dedicated' }, 'smoke-session-three');
-    assert.equal(lines.length, 1, 'Admin change must emit exactly one audit');
-    assert.deepEqual(JSON.parse(lines[0]).audit, {
+    assert.equal(lines.length, 3, 'Admin change emits a page event and replacement history');
+    assert.deepEqual(JSON.parse(lines[1]).audit, {
       event: 'qurl_setup_admin_changed', agent: 'discord', guild_id: 'smoke-guild',
       old_admin_id: 'admin-one', new_admin_id: 'admin-two', prior_had_key: true,
       via: 'oauth', setup_session_id: 'smoke-session-three', prior_configured_at: first.configured_at, prior_updated_at: prior.updated_at,
@@ -86,8 +92,8 @@ async function main() {
     assert.deepEqual(jobs.map(job => decrypt(job.qurl_api_key)).sort(),
       ['smoke-key-one', 'smoke-key-two', 'smoke-key-three'].sort());
     assert(jobs.every(job => job.cleanup_state === 'pending' && !('expires_at' in job)));
-    assert.equal(jobs.filter(job => job.qurl_key_kind === 'shared').length, 1);
-    assert.deepEqual(jobs.filter(job => job.qurl_key_kind === 'dedicated').map(job => job.qurl_key_id).sort(), ['key-three', 'key-two']);
+    assert.equal(jobs.filter(job => job.qurl_key_kind === 'shared').length, 2);
+    assert.deepEqual(jobs.filter(job => job.qurl_key_kind === 'dedicated').map(job => job.qurl_key_id).sort(), ['key-three']);
     await store.enqueueGuildWebhookCleanup({
       guildId: 'smoke-guild', apiKey: 'still-active-shared-key', webhookId: 'synthetic-webhook',
       webhookOwnerId: 'synthetic-owner', webhookSecret: 'synthetic-current-secret',
@@ -109,7 +115,19 @@ async function main() {
     assert.equal((await read()).qurl_api_key, winner.qurl_api_key, 'Failed job persistence must preserve the saved credential');
     await assert.rejects(store.setGuildApiKey('smoke-guild', 'unverified-key', 'admin-two', 'paste'),
       { code: 'GUILD_SETUP_CHANGED' });
-    assert(!lines[0].includes('smoke-key'));
+    const beforeDelete = lines.length;
+    assert.equal(await store._removeGuildApiKeyRaw('smoke-guild'), true);
+    assert.deepEqual(JSON.parse(lines[beforeDelete]).audit, {
+      event: 'qurl_setup_config_deleted', agent: 'discord', guild_id: 'smoke-guild', configured_by: 'admin-two',
+    });
+    assert.equal(await read(), undefined);
+    assert.equal(await store._removeGuildApiKeyRaw('smoke-guild'), false);
+    assert.equal(lines.length, beforeDelete + 1, 'Absent deletion emits no event');
+    await store.setGuildApiKey('smoke-guild', 'smoke-key-four', 'admin-three', 'paste');
+    assert.equal(lines.length, beforeDelete + 1, 'First setup after deletion emits no replacement history');
+    for (const line of lines) {
+      for (const secret of ['smoke-key', 'race-one', 'race-two', 'wrong-owner-key', 'unverified-key']) assert(!line.includes(secret));
+    }
   } finally {
     console.log = log;
     try {
