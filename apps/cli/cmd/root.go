@@ -435,7 +435,19 @@ func (o *globalOpts) applyLinkDefaults() {
 		o.readDeviceKey = o.readDeviceStaticPrivateKey
 	}
 	if o.linkSite == nil {
-		o.linkSite = opener.LinkSite
+		o.linkSite = func() string {
+			if o.resolvedEndpoint != "" && !o.productionEndpoint() {
+				lookup := o.lookupEnv
+				if lookup == nil {
+					lookup = os.LookupEnv
+				}
+				path, _ := lookup(qurl.EnvDeploymentPath)
+				if strings.TrimSpace(path) == "" {
+					return ""
+				}
+			}
+			return opener.LinkSite()
+		}
 	}
 }
 

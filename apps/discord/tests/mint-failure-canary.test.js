@@ -16,10 +16,12 @@ afterEach(() => {
 
 test('disabled default and non-sandbox endpoints never emit or schedule', () => {
   for (const options of [
-    {}, { enabled: false, endpoint: 'https://api.layerv.xyz' },
+    {}, { enabled: false, endpoint: 'https://api.sandbox.example.test' },
     { enabled: true, endpoint: 'https://api.layerv.ai' },
-    { enabled: true, endpoint: 'https://api.layerv.xyz.evil.example' },
+    { enabled: true, endpoint: 'https://api.sandbox.example.test.evil.example' },
     { enabled: true, endpoint: 'invalid' },
+    { enabled: true, endpoint: 'https://api.sandbox.example.test' },
+    { enabled: true, endpoint: 'https://api.layerv.ai', allowedEndpointHosts: ['api.layerv.ai'] },
   ]) {
     expect(startMintFailureCanary(options)).toBeNull();
   }
@@ -28,7 +30,7 @@ test('disabled default and non-sandbox endpoints never emit or schedule', () => 
 });
 
 test('the real audit emitter labels one startup and hourly sample, and its timer stops', () => {
-  const timer = startMintFailureCanary({ enabled: true, endpoint: 'https://api.layerv.xyz' });
+  const timer = startMintFailureCanary({ enabled: true, endpoint: 'https://api.sandbox.example.test', allowedEndpointHosts: ['api.sandbox.example.test'] });
   const sample = JSON.parse(output.mock.calls[0][0]);
   expect(sample.audit).toEqual({
     event: 'qurl_send_create_link_failure', agent: 'discord',
@@ -63,7 +65,7 @@ test('audit and warning failures cannot stop startup or later samples', () => {
   const warning = jest.spyOn(logger, 'warn').mockImplementationOnce(() => { throw new Error('warning detail'); });
   jest.spyOn(logger, 'audit').mockImplementationOnce(() => { throw new Error('untrusted detail'); });
   let timer;
-  expect(() => { timer = startMintFailureCanary({ enabled: true, endpoint: 'https://api.layerv.xyz' }); }).not.toThrow();
+  expect(() => { timer = startMintFailureCanary({ enabled: true, endpoint: 'https://api.sandbox.example.test', allowedEndpointHosts: ['api.sandbox.example.test'] }); }).not.toThrow();
   expect(output).not.toHaveBeenCalled();
   expect(warning).toHaveBeenCalledWith('TEST canary: mint-failure audit sample could not be emitted');
   expect(JSON.stringify(warning.mock.calls)).not.toContain('untrusted detail');

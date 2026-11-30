@@ -12,17 +12,20 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
 
-const sandboxConnectorProofDomain = "connector-domain-ci-proof.layerv.xyz"
-
 func TestSandboxConnectorCustomDomain(t *testing.T) {
 	if os.Getenv("QURL_CLI_SANDBOX_CONNECTOR_DOMAIN") != "enabled" {
 		t.Skip("Sandbox Connector domain test is disarmed")
+	}
+	sandboxConnectorProofDomain := os.Getenv("QURL_SANDBOX_CONNECTOR_DOMAIN")
+	if len(sandboxConnectorProofDomain) > 253 || !regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`).MatchString(sandboxConnectorProofDomain) {
+		t.Fatal("the protected profile must supply QURL_SANDBOX_CONNECTOR_DOMAIN")
 	}
 	fixture := startSandboxLocalPublish(t, "smoke")
 	defer fixture.interruptAndValidate(t)

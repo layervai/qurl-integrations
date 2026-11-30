@@ -60,7 +60,7 @@ receipt_dir=$(mktemp -d)
 go build -o "$receipt_dir/verify-ownership" ./e2e/cmd/verify-ownership
 export QURL_OWNERSHIP_VERIFIER="$receipt_dir/verify-ownership"
 export QURL_OWNERSHIP_RECEIPTS="$receipt_dir/owned-admissions.jsonl"
-export QURL_PUBLIC_CONFIG_URL=https://qurl.link.layerv.xyz/
+export QURL_PUBLIC_CONFIG_URL=https://qurl.link.example.layerv.xyz/
 ```
 
 The suite checks public issuer configuration and authenticated `/v1/me`
@@ -226,3 +226,12 @@ assertions. There is one POST attempt. Preserve the journal on every outcome;
 an ambiguous create or unconfirmed target binding requires owner recovery.
 The test revokes only the nonce-bound child/source it verified. Native CLOSED,
 authenticated no-admission, and API cleanup remain separate receipts.
+
+Native cleanup and URL-target acceptance require an explicit private Sandbox
+profile: `QURL_SANDBOX_API_ORIGIN`, `QURL_SANDBOX_LINK_ORIGIN`, and
+`QURL_SANDBOX_TUNNEL_SUFFIX`. The API and link values must be bare HTTPS origins
+and must match `MINT_API_URL` and `QURL_PUBLIC_CONFIG_URL`. Production origins,
+credentials in URLs, paths and missing metadata are refused before fixture
+creation. The tunnel suffix pins the exact suffix after the `q-` hostname label;
+it grants no additional navigation path. The private deployment workflow supplies
+these values; public fixtures use example hosts.
