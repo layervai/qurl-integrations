@@ -41,6 +41,7 @@ const {
 
 const { encryptOrPlaintext, encrypt, decrypt } = require('../utils/crypto');
 const logger = require('../logger');
+const { guildSenderKey } = require('../utils/guild-sender-key');
 const {
   DM_STATUS,
   AUDIT_EVENTS,
@@ -242,6 +243,7 @@ async function recordQURLSend(send) {
   }));
 }
 
+// Callers must validate guildSenderKey before minting links for these history rows.
 function qurlSendBatchItem(s, createdAt) {
   // qurl_id is sparsely written so an empty/missing value (e.g.
   // a future emit path that doesn't surface it) doesn't pollute
@@ -274,6 +276,7 @@ function qurlSendBatchItem(s, createdAt) {
     // TODO(upstream-contract): qurl_sends retains history; this field must not be a TTL.
     Item.expires_at = s.expiresAt;
   }
+  Item.guild_sender_id = guildSenderKey(s.guildId === '' ? null : s.guildId ?? null, s.senderDiscordId);
   return Item;
 }
 
