@@ -103,6 +103,17 @@ test('retained verified owner binding avoids a frozen-account identity dependenc
   expect(remote.callQurlService).toHaveBeenCalledTimes(1);
 });
 
+test('a referenced failed-link secret remains available for operator repair', async () => {
+  db.claimWebhookCleanup.mockResolvedValue('referenced');
+  const job = { ...base, reason: 'unlinked_webhook', revoke_key: false,
+    webhook_id: 'wh', webhook_owner_id: 'owner', webhook_secret: 'encrypted:rotated-secret' };
+  await worker.processJob(job);
+  expect(db.finishCredentialCleanup).toHaveBeenCalledWith(job, 'manual', 'shared_webhook_reconciliation');
+  expect(remote.deleteSubscription).not.toHaveBeenCalled();
+  expect(remote.callQurlService).not.toHaveBeenCalled();
+});
+
+
 test('unused uncertain setup stays manual even after a strong read', async () => {
   await worker.processJob({ ...base, reason: 'uncertain_setup' });
   expect(db.finishCredentialCleanup).toHaveBeenCalledWith(expect.anything(), 'manual', 'setup_outcome_unknown');

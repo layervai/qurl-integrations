@@ -133,7 +133,7 @@ async function main() {
     await ddb.send(new UpdateCommand({
       TableName: `${process.env.DDB_TABLE_PREFIX}guild-configs`, Key: { guild_id: 'previously-unconfigured' },
       UpdateExpression: 'SET webhook_id = :id, webhook_secret = :secret, webhook_owner_id = :owner',
-      ExpressionAttributeValues: { ':id': 'legacy-wh', ':secret': require('../src/utils/crypto').encryptStrict('legacy-secret'), ':owner': 'owner-b' },
+      ExpressionAttributeValues: { ':id': 'legacy-wh', ':secret': require('../src/utils/crypto').encrypt('legacy-secret'), ':owner': 'owner-b' },
     }));
     await store.setGuildApiKey('previously-unconfigured', 'rotated-key', 'admin-b', 'oauth', {
       ownerId: 'owner-b', expectedApiKey: 'current-key', installationJoinedAt: joinB,
@@ -161,7 +161,7 @@ async function main() {
     await ddb.send(new UpdateCommand({
       TableName: `${process.env.DDB_TABLE_PREFIX}guild-configs`, Key: { guild_id: 'default' },
       UpdateExpression: 'SET webhook_id = :id, webhook_secret = :secret',
-      ExpressionAttributeValues: { ':id': 'legacy-global-wh', ':secret': require('../src/utils/crypto').encryptStrict('global-secret') },
+      ExpressionAttributeValues: { ':id': 'legacy-global-wh', ':secret': require('../src/utils/crypto').encrypt('global-secret') },
     }));
     await store.setGuildDefaultWebhookOwner('default', { webhookOwnerId: 'owner-d',
       expectedApiKey: 'global-key', expectedDefaultWebhookSecret: 'global-secret' });
@@ -213,6 +213,18 @@ async function main() {
     assert.equal(await store.claimWebhookCleanup(webhookJob, 'local-fleet'), 'deleted', 'Lost completion reply is recoverable');
     assert.equal(await store.finishCredentialCleanup(reclaimed, 'complete', 'test_done'), 'complete');
     assert.equal((await lifecycleRows()).find(row => row.pk === reclaimed.pk).qurl_api_key, undefined);
+    const exhaustedKey = { pk: 'JOB#exhausted', sk: 'META' };
+    await ddb.send(new (require('@aws-sdk/lib-dynamodb').PutCommand)({
+      TableName: `${process.env.DDB_TABLE_PREFIX}credential-lifecycle`,
+      Item: { ...exhaustedKey, job_id: 'exhausted', cleanup_state: 'pending', attempts: 7,
+        due_bucket: '15', due_at: 0, qurl_api_key: require('../src/utils/crypto').encrypt('retained-secret') },
+    }));
+    const exhausted = await store.claimCredentialCleanup('15', 1);
+    assert.equal(exhausted?.job_id, 'exhausted', 'A crash on the last attempt must remain reclaimable for manual review');
+    assert.equal(await store.finishCredentialCleanup(exhausted, 'manual', 'retry_limit'), 'manual');
+    const manual = (await lifecycleRows()).find(row => row.pk === exhaustedKey.pk);
+    assert.equal(require('../src/utils/crypto').decrypt(manual.qurl_api_key), 'retained-secret');
+    assert.equal(manual.due_bucket, undefined);
     // Real HTTP transport plus real DynamoDB; only Discord membership is stubbed.
     const requests = [];
     const server = require('node:http').createServer((req, res) => {
@@ -273,7 +285,7 @@ async function main() {
     assert(!JSON.stringify(auditResults).includes('worker-key'));
     assert(!JSON.stringify(auditResults).includes('uncertain-key'));
     const dryRun = require('node:child_process').execFileSync(process.execPath,
-      ['scripts/backfill-credential-references.js'], { env: process.env, encoding: 'utf8' });
+      [require.resolve('./backfill-credential-references')], { env: process.env, encoding: 'utf8' });
     const receipt = dryRun.split('\n').filter(line => line.startsWith('{"audit":'))
       .map(line => JSON.parse(line).audit).find(record => record.stage === 'dry-run');
     assert(receipt && receipt.references >= 2 && receipt.manual_jobs >= 1);

@@ -23,6 +23,7 @@
 const db = require('./store');
 const config = require('./config');
 const crypto = require('crypto');
+const scrypt = require('node:util').promisify(crypto.scrypt);
 const { setTimeout: sleep } = require('node:timers/promises');
 const logger = require('./logger');
 const { AUDIT_EVENTS, LOG_EVENTS } = require('./constants');
@@ -39,6 +40,8 @@ const LINK_OWNER_DISCOVERY_JOIN_MS = 3_000;
 const QURL_PER_REQUEST_TIMEOUT_MS = 10_000;
 // Node/undici network error codes that are transient despite carrying a code.
 const TRANSIENT_NETWORK_CODE_RE = /^(E(CONNRESET|CONNREFUSED|TIMEDOUT|NOTFOUND|AI_AGAIN|PIPE)|UND_ERR_)/;
+// A process-local salt keeps diagnostic key fingerprints unlinkable across restarts.
+const pageBudgetFingerprintSalt = crypto.randomBytes(32);
 const pageBudgetWarned = new Set();
 // Every error_code produced by the discovery walk, enumerable for runbooks and
 // alarms (resolution config codes and store codes are documented separately).
@@ -255,7 +258,7 @@ function removeGuild({ guildId, ownerId, expectedRevision }) {
 // passes its bridge URL so "reuse the default subscription" is never claimed
 // for a subscription that delivers somewhere else (a shared qURL account
 // across environments).
-async function discoverOwnerId(apiKey, { subject = 'DEFAULT', skipMalformedRows = false, requiredUrl = null } = {}) {
+async function discoverOwnerId(apiKey, { subject = 'DEFAULT', requiredUrl = null, requiredWebhookId = null } = {}) {
   if (!apiKey || !config.QURL_ENDPOINT) return null;
   // Walk the same bounded surface the registrar can select from. Validating
   // only page 1 would let it mutate a malformed default subscription on a
@@ -281,10 +284,10 @@ async function discoverOwnerId(apiKey, { subject = 'DEFAULT', skipMalformedRows 
     // *_PAGE_CAP failure (orphaned subscriptions only accumulate; see #1380).
     // Once per subject+key per process: the refresh tick would otherwise
     // repeat it, while other guild keys keep their own early warning.
-    // Keyed by a short key digest (never the raw key) so empty early pages
+    // Keyed by a process-local key fingerprint (never the raw key) so empty early pages
     // (no owner yet) still warn once per distinct key.
     const budgetKey = page === OWNER_DISCOVERY_WARN_PAGE
-      ? `${subject}:${crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 16)}`
+      ? `${subject}:${(await scrypt(apiKey, pageBudgetFingerprintSalt, 8)).toString('hex')}`
       : null;
     if (budgetKey && !pageBudgetWarned.has(budgetKey)) {
       // Coarse bound: forgets all entries at 1000 distinct subject+key pairs.
@@ -321,9 +324,6 @@ async function discoverOwnerId(apiKey, { subject = 'DEFAULT', skipMalformedRows 
       // Strict per row: skipping a malformed subscription could let the
       // registrar rotate that row using an owner inferred from a valid sibling.
       if (typeof webhook?.owner_id !== 'string' || !webhook.owner_id.length) {
-        // Receiver priming performs no mutation; a valid sibling may still
-        // identify the default owner. Linking must reject every malformed row.
-        if (skipMalformedRows) continue;
         const err = new Error('discoverOwnerId: non-empty qurl-service response omitted owner_id');
         err.code = ownerErrorCode(subject, 'CONTRACT');
         throw err;
@@ -334,7 +334,8 @@ async function discoverOwnerId(apiKey, { subject = 'DEFAULT', skipMalformedRows 
         throw err;
       }
       ownerId = webhook.owner_id;
-      if (targetUrl && canonicalUrl(webhook.url) === targetUrl) targetFound = true;
+      if (targetUrl && canonicalUrl(webhook.url) === targetUrl
+          && (!requiredWebhookId || webhook.webhook_id === requiredWebhookId)) targetFound = true;
     }
     // TODO(upstream-contract): qurl-service paginates GET /v1/webhooks via
     // `meta.next_cursor` (same shape findExistingSubscriptions walks).
@@ -376,6 +377,30 @@ function discoverDefaultOwnerForLink(bridgeUrl) {
   return discovery.promise;
 }
 
+async function persistDefaultGuildOwner(ownerId) {
+  try {
+    await db.setDefaultGuildOwner(ownerId);
+  } catch (cause) {
+    const err = new Error('Default qURL owner binding is unavailable', { cause });
+    err.code = cause?.name === 'ConditionalCheckFailedException'
+      ? 'DEFAULT_WEBHOOK_OWNER_MARKER_CONFLICT' : 'DEFAULT_WEBHOOK_OWNER_MARKER_UNAVAILABLE';
+    throw err;
+  }
+}
+
+
+function recordDefaultDiscoveryFailure(message, fields) {
+  discoveryConsecutiveFailures += 1;
+  const level = discoveryConsecutiveFailures >= REFRESH_FAIL_ESCALATE_AT ? 'error' : 'warn';
+  logger[level](message, { ...fields, consecutiveFailures: discoveryConsecutiveFailures });
+  if (discoveryConsecutiveFailures === REFRESH_FAIL_ESCALATE_AT) {
+    logger.audit(AUDIT_EVENTS.QURL_WEBHOOK_DEFAULT_DISCOVERY_FAIL, {
+      consecutive_failures: discoveryConsecutiveFailures,
+      ...(fields.error_code ? { error_code: fields.error_code } : {}),
+    });
+  }
+}
+
 // Resolve whether a guild API key belongs to the bot's default owner. This is
 // lazy because gateway-only processes and the one-shot backfill never start
 // the HTTP receiver's registry scan. When a default subscription is expected
@@ -395,6 +420,7 @@ function discoverDefaultOwnerForLink(bridgeUrl) {
 // targets it — the BYOK path gets the same guarantee from the registrar's
 // URL match, and skipping it here would report `reused` for a subscription
 // that delivers to another deployment.
+
 async function resolveDefaultOwnerForApiKey(apiKey, { bridgeUrl } = {}) {
   const defaultApiKey = config.QURL_API_KEY;
   if (!config.QURL_WEBHOOK_SECRET) {
@@ -423,12 +449,31 @@ async function resolveDefaultOwnerForApiKey(apiKey, { bridgeUrl } = {}) {
   // counter to the tick so link traffic cannot defer its escalation. A scan
   // already in flight with failed discovery can overwrite the follow-up cache
   // entry; the next tick restores it (bounded, self-healing).
+  await persistDefaultGuildOwner(ownerId);
   defaultOwnerId = ownerId;
 
   const candidateOwnerId = apiKey === defaultApiKey
     ? ownerId
     : await discoverOwnerId(apiKey, { subject: 'CANDIDATE' });
   return candidateOwnerId === ownerId ? ownerId : null;
+}
+
+// Only GET the protected subscription; alias keys must never rotate its secret.
+async function resolveConnectorOwnerForApiKey(guildId, apiKey, bridgeUrl) {
+  const binding = await db.getConnectorWebhookBinding();
+  if (!binding) return null;
+  const guild = await db.getGuildConfigWithApiKey(guildId);
+  if (!guild || guild.qurl_api_key !== apiKey || !guild.qurl_owner_id) {
+    throw new Error('Verified guild key binding is required');
+  }
+  if (guild.qurl_owner_id !== binding.ownerId) return null;
+  const owner = await discoverOwnerId(apiKey, { subject: 'CONNECTOR', requiredUrl: bridgeUrl, requiredWebhookId: binding.webhookId });
+  if (owner !== binding.ownerId) throw new Error('Connector webhook owner could not be verified');
+  const cached = subscriptions.get(owner);
+  if (cached && cached.webhookSecret !== binding.webhookSecret) {
+    throw new Error('Connector webhook secret conflicts with receiver cache');
+  }
+  return binding;
 }
 
 // One refresh pass. Rebuilds the per-owner map from `guild_configs`
@@ -480,7 +525,7 @@ async function scanOnce() {
     // retries); BYOK guilds resolve from the DDB rows normally.
     const needsDefaultDiscovery = !!config.QURL_WEBHOOK_SECRET && !defaultOwnerId;
     const discoveryPromise = needsDefaultDiscovery
-      ? discoverDefaultOwnerId({ skipMalformedRows: true }).then(
+      ? discoverDefaultOwnerId().then(
         (owner) => ({ ok: true, owner, fired: true }),
         (err) => ({ ok: false, error: err, fired: true }),
       )
@@ -492,30 +537,13 @@ async function scanOnce() {
     let discoveredOwner;
     if (discoveryResult.ok) {
       discoveredOwner = discoveryResult.owner;
-      // Only reset the failure counter when a discovery attempt
-      // actually fired AND succeeded. A no-op tick (defaultOwnerId
-      // already cached) must NOT reset — otherwise a future hot-
-      // reload of QURL_API_KEY that invalidates defaultOwnerId would
-      // lose any prior-discovery-failure escalation on the next no-op
-      // tick. Currently no such hot-reload path exists, but the
-      // semantic should match the variable's name.
-      if (discoveryResult.fired) discoveryConsecutiveFailures = 0;
+      // An empty successful discovery also ends the previous outage burst.
+      if (discoveryResult.fired && !discoveredOwner) discoveryConsecutiveFailures = 0;
     } else {
-      discoveredOwner = defaultOwnerId; // keep prior value (likely null pre-first-success)
-      discoveryConsecutiveFailures += 1;
-      const level = discoveryConsecutiveFailures >= REFRESH_FAIL_ESCALATE_AT ? 'error' : 'warn';
-      logger[level]('default-key discovery failed (BYOK path unaffected)', {
+      discoveredOwner = defaultOwnerId;
+      recordDefaultDiscoveryFailure('default-key discovery failed (BYOK path unaffected)', {
         error: discoveryResult.error.message,
-        consecutiveFailures: discoveryConsecutiveFailures,
       });
-      if (discoveryConsecutiveFailures === REFRESH_FAIL_ESCALATE_AT) {
-        // Alarm-once at threshold so CloudWatch metric filters fire
-        // a single page per outage burst, not on every subsequent
-        // failed tick. Reset on success above.
-        logger.audit(AUDIT_EVENTS.QURL_WEBHOOK_DEFAULT_DISCOVERY_FAIL, {
-          consecutive_failures: discoveryConsecutiveFailures,
-        });
-      }
     }
 
     // Tiebreaker: when sibling rows for one owner disagree on
@@ -540,14 +568,23 @@ async function scanOnce() {
     }
 
     if (discoveredOwner) {
-      defaultOwnerId = discoveredOwner;
+      if (discoveryResult.ok && discoveryResult.fired) {
+        try {
+          await persistDefaultGuildOwner(discoveredOwner);
+          discoveryConsecutiveFailures = 0;
+        } catch (err) {
+          recordDefaultDiscoveryFailure('default-key owner marker unavailable (BYOK path unaffected)', { error_code: err.code });
+          discoveredOwner = defaultOwnerId;
+        }
+      }
+      if (discoveredOwner) defaultOwnerId = discoveredOwner;
       // Collision case: a BYOK guild that linked using the bot's OWN
       // default API key has webhook_owner_id === discoveredOwner. The
       // BYOK row already populated `next`; don't clobber its guildIds
       // / webhookId with the synthetic default-key shape. A legacy row's
       // secret may be the only value matching qurl-service after the old
       // link path rotated it, so the complete DDB entry remains authoritative.
-      if (config.QURL_WEBHOOK_SECRET && !next.has(discoveredOwner)) {
+      if (discoveredOwner && config.QURL_WEBHOOK_SECRET && !next.has(discoveredOwner)) {
         // String sentinel — receiver only reads webhookSecret, never
         // compares webhookId. Bracketed underscores can't collide
         // with `wh_...` qurl-service IDs or decimal Discord
@@ -711,6 +748,7 @@ module.exports = {
   stop,
   getSecretForOwner,
   resolveDefaultOwnerForApiKey,
+  resolveConnectorOwnerForApiKey,
   isPrimed,
   isWithinSiblingLagWindow,
   upsertGuild,

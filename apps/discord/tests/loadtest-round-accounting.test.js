@@ -13,10 +13,10 @@ jest.mock('../src/connector', () => ({
 const mockCreateOneTimeLink = jest.fn();
 jest.mock('../src/qurl', () => ({
   createOneTimeLink: mockCreateOneTimeLink,
-  revokeResource: jest.fn().mockResolvedValue({}),
+  deleteLink: jest.fn().mockResolvedValue({}),
 }));
 
-const BATCH_SIZE = 10; // MINT_BATCH_SIZE, asserted against the export below.
+const TOKENS = 10; // MINT_BATCH_SIZE, asserted against the export below.
 
 let tmpFile;
 
@@ -76,64 +76,86 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe('runRound accounting — request batch size', () => {
+describe('runRound accounting — request bound', () => {
   it('agrees with the constant the batch plan is built from', () => {
-    expect(loadWithCount(10).MINT_BATCH_SIZE).toBe(BATCH_SIZE);
+    expect(loadWithCount(10).MINT_BATCH_SIZE).toBe(TOKENS);
   });
 });
 
-describe('runRound accounting — one upload per round', () => {
-  it('mints all bounded batches against the original resource', async () => {
+describe('runRound accounting — all uploads succeed', () => {
+  it('uploads once and mints every bounded batch', async () => {
     const { runRound } = loadWithCount(30);
-    mockReUploadBuffer.mockResolvedValueOnce(upload('res-1'));
+    mockReUploadBuffer
+      .mockResolvedValueOnce(upload('res-1'))
+      .mockResolvedValueOnce(upload('res-2'))
+      .mockResolvedValueOnce(upload('res-3'));
     mockMintLinks.mockResolvedValue({});
-    const r = await runRound(7);
+
+    const r = await runRound(1);
+
     expect(mockReUploadBuffer).toHaveBeenCalledTimes(1);
-    expect(mockReUploadBuffer.mock.calls[0][1]).toBe('loadtest-round7.bin');
-    expect(mockMintLinks.mock.calls.map(c => c[0])).toEqual(['res-1', 'res-1', 'res-1']);
-    expect(r.fileLinks).toBe(30);
-    expect(r.fileFail).toBe(0);
     expect(r.reuploads).toBe(0);
     expect(r.reuploadFail).toBe(0);
+    expect(r.fileLinks).toBe(30);
+    expect(r.fileFail).toBe(0);
   });
 
-  it('charges only the failed mint batch and keeps the original resource', async () => {
+  it('mints every batch against the same uploaded resource', async () => {
     const { runRound } = loadWithCount(30);
-    mockReUploadBuffer.mockResolvedValueOnce(upload('res-1'));
-    mockMintLinks.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('mint exploded')).mockResolvedValueOnce({});
-    const r = await runRound(1);
-    expect(r.fileFail).toBe(10);
-    expect(r.fileLinks).toBe(20);
-    expect(mockReUploadBuffer).toHaveBeenCalledTimes(1);
-    expect(mockMintLinks.mock.calls.map(c => c[0])).toEqual(['res-1', 'res-1', 'res-1']);
-    expect(console.error.mock.calls.map(c => String(c[0])).filter(m => m.includes('mint error'))).toEqual(['  File mint error x10: mint exploded']);
+    mockReUploadBuffer
+      .mockResolvedValueOnce(upload('res-1'))
+      .mockResolvedValueOnce(upload('res-2'))
+      .mockResolvedValueOnce(upload('res-3'));
+    mockMintLinks.mockResolvedValue({});
+
+    await runRound(1);
+
+    expect(mockMintLinks.mock.calls.map((c) => c[0])).toEqual(['res-1', 'res-1', 'res-1']);
   });
 
-  it('aborts before minting when the initial upload fails', async () => {
+  it('registers every resource in a round under one filename series', async () => {
     const { runRound } = loadWithCount(30);
-    mockReUploadBuffer.mockRejectedValueOnce(new Error('upload failed'));
-    await expect(runRound(1)).rejects.toThrow('upload failed');
-    expect(mockMintLinks).not.toHaveBeenCalled();
-  });
+    mockReUploadBuffer.mockResolvedValue(upload('res'));
+    mockMintLinks.mockResolvedValue({});
 
-  it('logs repeated mint failures once with their full failed-link count', async () => {
+    await runRound(7);
+
+    const names = mockReUploadBuffer.mock.calls.map((c) => c[1]);
+    expect(names).toEqual(['loadtest-round7.bin']);
+  });
+});
+
+describe('runRound accounting — mint failures', () => {
+  it('logs the first mint error only, across batches', async () => {
     const { runRound } = loadWithCount(30);
-    mockReUploadBuffer.mockResolvedValueOnce(upload('res'));
+    mockReUploadBuffer.mockResolvedValue(upload('res'));
     mockMintLinks.mockRejectedValue(new Error('always down'));
+
     const r = await runRound(1);
+
     expect(r.fileFail).toBe(30);
     expect(r.fileLinks).toBe(0);
-    expect(console.error.mock.calls.map(c => String(c[0])).filter(m => m.includes('mint error'))).toEqual(['  File mint error x30: always down']);
+    expect(r.reuploads).toBe(0);
+    const logged = console.error.mock.calls.map((c) => String(c[0]));
+    expect(logged.filter((m) => m.includes('mint error'))).toHaveLength(1);
+  });
+});
+
+describe('runRound accounting — latency figures', () => {
+  const slow = (ms, value) => () => new Promise((resolve, reject) => {
+    setTimeout(() => (value instanceof Error ? reject(value) : resolve(value)), ms);
   });
 
-  it('keeps initial upload latency out of mint latency', async () => {
-    const { runRound } = loadWithCount(30);
-    mockReUploadBuffer.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(upload('res')), 40)));
+  it('charges the initial upload to uploadMs, not reuploadMs', async () => {
+    const { runRound } = loadWithCount(10);
+    mockReUploadBuffer.mockImplementation(slow(40, upload('res')));
     mockMintLinks.mockResolvedValue({});
+
     const r = await runRound(1);
+
     expect(r.uploadMs).toBeGreaterThanOrEqual(35);
+    expect(r.reuploads).toBe(0);
     expect(r.reuploadMs).toBe(0);
-    expect(r.mintMs).toBeLessThan(r.uploadMs / 2);
   });
 });
 

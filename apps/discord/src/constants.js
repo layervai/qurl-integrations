@@ -94,6 +94,8 @@ const MINT_BATCH_SIZE = 10;
 // TODO(upstream-contract): shared SDK/connector child-revoke request cap.
 // Connector revoke chunks must never exceed this SDK cap.
 const REVOKE_BATCH_MAX_IDS = 10;
+// TODO(upstream-contract): Connector POST /api/revoke_links accepts 10 ids.
+const REVOKE_CHILD_BATCH_SIZE = 10;
 // Over-minted children beyond the requested count that mint-failure
 // compensation still revokes (commands.js 2xx path and connector.js non-2xx
 // partial path); further overflow ids are only logged for reconciliation.
@@ -156,20 +158,24 @@ const LOG_EVENTS = Object.freeze({
 // Justin's review comment on infra repo #309.
 //
 // SECRETS CONTRACT: callers SHOULD pass only non-sensitive meta values
-// from a small, pre-vetted vocabulary: `send_id`, `kind`, `count`,
+// from a small, pre-vetted vocabulary: `send_id`, `kind`, `count`, `operation`,
 // `expires_in`, `api_code`, `success`, `total`, `active_file_sends`,
 // `max_concurrent`. logger.audit()
 // defends in two layers if a caller still slips a secret-shaped key
 // in (top-level OR nested):
 //   1. The value is redacted to '[REDACTED]' in the emitted payload.
 //   2. A CloudWatch-visible `console.error` line names the offending
-//      key so the call site is grep-able from the dashboard.
+//      keys without copying the caller event or values. Event metadata
+//      remains in the structured audit record; cross-stream order is not guaranteed.
 // Sibling keys are unaffected, so legitimate dimensions still flow.
 // Detection uses an EXACT-MATCH set (AUDIT_SECRET_KEYS in logger.js),
 // not the top-level logger's substring-based REDACT_SUBSTRINGS — that
 // way `tokens_minted` / `token_count` / similar legitimate dimensions
 // don't trigger false-positive redactions. The substring approach
 // would have made the redaction unsafe; exact-match makes it safe.
+// Event names must be primitive strings. The logger reserves invalid_audit_event
+// and audit_serialization_failed for faults; query $.audit.event for these
+// records. Neither fault record copies the original event or exception text.
 const AUDIT_EVENTS = {
   CREDENTIAL_CLEANUP_FAILED: 'credential_cleanup_failed',
   CREDENTIAL_CLEANUP_RESULT: 'credential_cleanup_result',
@@ -195,8 +201,16 @@ const AUDIT_EVENTS = {
   SEND_CONFIRM_OPENED: 'send_confirm_opened',
   SEND_CONFIRM_CANCELLED: 'send_confirm_cancelled',
   SEND_CONFIRM_PICKED: 'send_confirm_picked',
+  // Failed pre-DM record writes; link_count counts attempts, not confirmed orphans.
+  // TODO(upstream-contract): SendPersistFailed filters this exact event/agent pair.
+  PERSIST_FAILED: 'persist_failed',
+  // TODO(upstream-contract): ConnectorNoResourceId matches this event/agent after producer rollout.
+  CONNECTOR_NO_RESOURCE_ID: 'connector_no_resource_id',
   DISPATCH_SENT: 'dispatch_sent',
   DISPATCH_FAILED: 'dispatch_failed',
+  // One rejected batch before upload/DM work; multiple invalid fields count once.
+  // TODO(upstream-contract): DispatchBlocked matches this exact event/agent pair.
+  DISPATCH_BLOCKED: 'dispatch_blocked',
   // DISPATCH_SENT_NO_REFS fires when sendDM resolved ok:true but the
   // channelId / messageId came back missing — the audit-vs-DDB
   // divergence persistDispatchResult records as `failed`. Distinct
@@ -212,11 +226,11 @@ const AUDIT_EVENTS = {
   // a canary for an oncall-relevant DDB issue separate from the
   // dispatch-success-rate signal — should always read zero.
   DISPATCH_PERSIST_FAILED: 'dispatch_persist_failed',
-  // REVOKE_SUCCESS fires when at least one per-link delete succeeded;
-  // REVOKE_FAILED fires when every per-link delete threw (success === 0
-  // && total > 0). When total === 0 (nothing to revoke — already-revoked
-  // or unknown sendId) neither event fires. Splitting the two stops a
-  // dashboard from counting all-failed revokes as successes.
+  // REVOKE_SUCCESS requires every recorded child to be confirmed revoked.
+  // REVOKE_FAILED includes partial failures and unresolvable recipient rows.
+  // Counts are per resource: a shared resource succeeds only if all its
+  // bounded child groups succeed. Recipient outcomes remain separate.
+  // An empty send emits neither event; partial revokes stay retryable.
   REVOKE_SUCCESS: 'revoke_success',
   REVOKE_FAILED: 'revoke_failed',
 
@@ -410,7 +424,7 @@ const AUDIT_EVENTS = {
   //                   posture as FLOW_CREATED.
   FLOW_TRANSITION: 'flow_transition',
 
-  // Emitted on every explicit deleteFlow() call — flow numerator for
+  // Emitted on ordinary explicit deleteFlow() calls — flow numerator for
   // the "Flow continuity" SLI (completed_flows). TTL-reaped flows do
   // NOT emit this event; the SLI math relies on that asymmetry to
   // identify silent drops (FLOW_CREATED count minus FLOW_DELETED
@@ -430,6 +444,10 @@ const AUDIT_EVENTS = {
   //               sustained 'abort' rate indicates a UX problem.
   //   - `flow_id`: HIGH-cardinality. Forensic-query ONLY.
   FLOW_DELETED: 'flow_deleted',
+
+  // Expired-only recovery removes a row without marking its abandoned flow complete.
+  // Same payload as FLOW_DELETED; native DynamoDB TTL deletion emits no audit.
+  FLOW_REAPED: 'flow_reaped',
 
   // Emitted when a request to a dependency returns 401 or 403 — catches
   // rotation drift (qurl-service API key, GitHub App token, etc.) that
@@ -735,6 +753,7 @@ module.exports = {
   MAX_FILE_SIZE,
   MINT_BATCH_SIZE,
   REVOKE_BATCH_MAX_IDS,
+  REVOKE_CHILD_BATCH_SIZE,
   MAX_OVERFLOW_REVOKE_IDS,
   MAX_CONCURRENT_MONITORS,
   DISCORD_MEMBERS_PAGE_SIZE,
