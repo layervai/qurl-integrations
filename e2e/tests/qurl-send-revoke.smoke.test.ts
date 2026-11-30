@@ -26,7 +26,7 @@ describe('qURL send revoke confirmation format (smoke)', () => {
     const r = renderRevokeContent({ names: [], total: 5, showAll: false, success: 0 });
     expect(r.content).toMatch(/^Revoked 0\/5 users\./);
     expect(r.content).toContain('Could not confirm revocation for 5 users.');
-    expect(r.content).toContain('run `/qurl setup` and reconnect');
+    expect(r.content).toContain('run `/qurl-admin setup` and reconnect');
     expect(r.content).not.toContain('Revoked for:');
   });
 
