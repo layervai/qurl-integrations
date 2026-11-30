@@ -1922,10 +1922,10 @@ describe('Maps is retired even with the legacy flag enabled', () => {
     expect(interaction.respond).toHaveBeenCalledWith([]);
   });
 
-  it('contains an expired cached autocomplete acknowledgement', async () => {
+  it.each([Object.assign(new Error('Unknown interaction'), { code: 10062 }), null, undefined])('contains a rejected cached autocomplete acknowledgement (%p)', async error => {
     const interaction = makeInteraction({
       isAutocomplete: jest.fn(() => true),
-      respond: jest.fn().mockRejectedValue(Object.assign(new Error('Unknown interaction'), { code: 10062 })),
+      respond: jest.fn().mockRejectedValue(error),
     });
     await expect(handleCommand(interaction)).resolves.toBeUndefined();
     expect(interaction.respond).toHaveBeenCalledWith([]);

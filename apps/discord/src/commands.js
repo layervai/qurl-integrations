@@ -2099,7 +2099,7 @@ function isAckTimeoutError(err) {
 
 // Cached Maps definitions may still send autocomplete requests.
 async function handleAutocomplete(interaction) {
-  if (interaction.isAutocomplete()) return interaction.respond([]).catch(error => logger.debug('Retired Maps autocomplete acknowledgement failed', { error: error.message }));
+  if (interaction.isAutocomplete()) return interaction.respond([]).catch(error => logger.debug('Autocomplete acknowledgement failed', { error: error?.message }));
 }
 
 async function handleCommand(interaction) {
