@@ -299,10 +299,7 @@ func commitPolicyUpdate(ctx context.Context, client policyTransactionClient, req
 		{Delete: &ddbtypes.Delete{TableName: update.TableName, Key: update.Key, ConditionExpression: aws.String(rowCondition), ExpressionAttributeNames: map[string]string{exprPolicyInstallation: attrPolicyInstallation}, ExpressionAttributeValues: rowValues}},
 	}})
 	if cleanupErr != nil {
-		if errors.As(cleanupErr, &canceled) {
-			return policyWorkspaceChanged()
-		}
-		return cleanupErr
+		return policyTransactionError(cleanupErr, authorization)
 	}
 	request.ClientRequestToken = aws.String(rand.Text())
 	_, err = client.TransactWriteItems(ctx, request)

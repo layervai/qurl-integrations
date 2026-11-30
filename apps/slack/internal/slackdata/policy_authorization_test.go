@@ -368,3 +368,35 @@ func TestTransferRequiresCapturedOwnerRole(t *testing.T) {
 	}
 	assertPolicyStatus(t, store.TransferOwnership(authorization.Context(context.Background()), "T1", testOwnerSlackID, testOtherSlackID), http.StatusConflict)
 }
+
+func TestPolicyRetiredCleanupCancellationPreservesCause(t *testing.T) {
+	for _, failedItem := range []int{0, 1} {
+		t.Run(fmt.Sprintf("item_%d", failedItem), func(t *testing.T) {
+			calls := 0
+			client := &policyTestDDB{stubDDB: &stubDDB{}, transact: func(*dynamodb.TransactWriteItemsInput) error {
+				calls++
+				reasons := []ddbtypes.CancellationReason{{Code: aws.String("None")}, {Code: aws.String(policyConditionFailed), Item: map[string]ddbtypes.AttributeValue{attrPolicyInstallation: stringAttr("retired")}}}
+				if calls == 2 {
+					reasons = []ddbtypes.CancellationReason{{Code: aws.String("None")}, {Code: aws.String("None")}}
+					reasons[failedItem].Code = aws.String(policyConditionFailed)
+				}
+				return &ddbtypes.TransactionCanceledException{CancellationReasons: reasons}
+			}}
+			store := newStore(client)
+			authorization := PolicyAuthorization{store: store, teamID: "T1", userID: testCallerSlackID, ownerID: testOwnerSlackID, generation: "current", installation: "current"}
+			err := store.ExposeResourceToChannel(authorization.Context(context.Background()), "T1", "C1", "r_requested")
+			var changed *Error
+			var condition *ddbtypes.ConditionalCheckFailedException
+			if failedItem == 0 {
+				if !errors.As(err, &changed) || changed.Code != ErrCodePolicyWorkspaceChanged {
+					t.Fatalf("workspace conflict lost: %v", err)
+				}
+			} else if !errors.As(err, &condition) || errors.As(err, &changed) && changed.Code == ErrCodePolicyWorkspaceChanged {
+				t.Fatalf("row conflict misreported as authorization change: %v", err)
+			}
+			if calls != 2 {
+				t.Fatalf("unexpected retry: %d calls", calls)
+			}
+		})
+	}
+}
