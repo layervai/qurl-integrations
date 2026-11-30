@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -33,11 +34,11 @@ import (
 // one-time enrollment token itself: no account key is read from anywhere, and
 // the namespace is labeled externally supervised as part of the enrollment.
 func loginCmd(opts *globalOpts) *cobra.Command {
-	var enrollmentTokenFile string
+	var enrollmentTokenFile, recoveryTokenFile string
 	var anonymous bool
 	cmd := &cobra.Command{
 		Use:   "login",
-		Short: "Enroll this machine with a qURL account key, enrollment token, or anonymously",
+		Short: "Enroll this machine or repair its device credential",
 		Long: `Enroll this machine for future qURL commands.
 
 The key is read from standard input when piped, or typed at a hidden prompt
@@ -63,13 +64,24 @@ wrapping key on the inherited LAYERV_LOCAL_KEY_FD descriptor.
 A supervising app without a signed-in account can instead pass --anonymous
 under --supervision external with the same sealed key provider. qurl enrolls
 an account-free device and refuses account key configuration. An existing
-external identity is reopened, never replaced.`,
+external identity is reopened, never replaced.
+
+To repair a revoked credential in that same namespace, use --recovery-token-file
+with a fresh same-owner sign-in capability. Recovery preserves the device identity
+and requires an existing external namespace.`,
 		Example: `  qurl login
   op read op://team/qurl/key | qurl login
   qurl login --enrollment-token-file /path/to/enrollment-token --supervision external
-  qurl login --anonymous --supervision external -o json`,
+  qurl login --anonymous --supervision external -o json
+  qurl login --recovery-token-file /path/to/capability --supervision external`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("recovery-token-file") {
+				if anonymous || cmd.Flags().Changed("enrollment-token-file") {
+					return exitcode.UsageError(errors.New("--recovery-token-file cannot be combined with --anonymous or --enrollment-token-file"))
+				}
+				return runExternalRecovery(cmd.Context(), opts, recoveryTokenFile)
+			}
 			if anonymous {
 				if cmd.Flags().Changed("enrollment-token-file") {
 					return exitcode.UsageError(errors.New("--anonymous cannot be combined with --enrollment-token-file"))
@@ -118,6 +130,7 @@ external identity is reopened, never replaced.`,
 	}
 	cmd.Flags().BoolVar(&anonymous, "anonymous", false, "enroll without an account in a sealed externally supervised namespace")
 	cmd.Flags().StringVar(&enrollmentTokenFile, "enrollment-token-file", "", "enroll from a one-time enrollment token file written by a supervising app (requires --supervision external)")
+	cmd.Flags().StringVar(&recoveryTokenFile, "recovery-token-file", "", "repair this device credential using a fresh sign-in recovery capability (requires --supervision external)")
 	return cmd
 }
 
@@ -305,4 +318,49 @@ func runAnonymousExternalLogin(ctx context.Context, opts *globalOpts) error {
 		printer.Notef("%s", msgAnonymousSupervisedDevice)
 	}
 	return printer.Login(identity)
+}
+
+// runExternalRecovery is an intentional supervisor operation. It never grants
+// enrollment authority or initializes a missing device namespace.
+func runExternalRecovery(ctx context.Context, opts *globalOpts, tokenPath string) error {
+	if opts.resolvedSupervision != connectorstate.RuntimeSupervisionExternal {
+		return exitcode.UsageError(errors.New("--recovery-token-file requires --supervision external"))
+	}
+	// Windows enrollment supports token files; this recovery handoff is Unix-only.
+	if runtime.GOOS == "windows" {
+		return exitcode.UsageError(errors.New("--recovery-token-file is unsupported on this platform"))
+	}
+	if err := auth.ValidateExternalEnrollmentTokenPath(tokenPath); err != nil {
+		return exitcode.UsageError(fmt.Errorf("--recovery-token-file: %w", err))
+	}
+	if accountKeyConfigured(opts.lookupEnv) {
+		return exitcode.UsageError(errors.New("--recovery-token-file cannot be combined with an account API key"))
+	}
+	if err := requireLocalKeyProvider(opts.lookupEnv, "--recovery-token-file"); err != nil {
+		return exitcode.UsageError(err)
+	}
+	dir, err := opts.resolveShareStateDir("")
+	if err != nil {
+		return err
+	}
+	if err := connectorstate.RequireRuntimeSupervision(dir, connectorstate.RuntimeSupervisionExternal); err != nil {
+		return err
+	}
+	// TODO(upstream-contract): the connector caches the inherited wrapping key
+	// after this completeness check consumes its descriptor; runtime open reuses it.
+	if _, err := readLocalDeviceIdentity(ctx, dir); err != nil {
+		return err
+	}
+	// TODO(upstream-contract): the connector resumes pending recovery during
+	// runtime open, before the owner and credential guards read Handoff.
+	provider := oneShotEnrollmentToken(tokenPath)
+	recovery := func(ctx context.Context) (string, error) {
+		return provider(ctx, qurl.AgentEnrollmentCredentialRequest{})
+	}
+	client, identity, err := opts.openNativeExternalRegisteredClient(ctx, dir, nil, recovery)
+	if err != nil {
+		return err
+	}
+	opts.registeredClient, opts.registeredIdentity = client, identity
+	return opts.printer().Recovered(identity)
 }

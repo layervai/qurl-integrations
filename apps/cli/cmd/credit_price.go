@@ -17,7 +17,7 @@ func validateCreditPriceFlags(cmd *cobra.Command, price int64, conflicting ...st
 	if !qurlapi.ValidCreditPrice(price) {
 		return exitcode.UsageError(fmt.Errorf("--%s must be a whole number from 1 to 10", creditPriceFlag))
 	}
-	for _, name := range append(conflicting, consumerContract, consumerEmailDomainFlag, ruleFlag, ruleFileFlag, stripeAccountFlag, stripePriceFlag, paymentAccessSecondsFlag) {
+	for _, name := range append(conflicting, requirePasskeyFlag, consumerContract, consumerEmailDomainFlag, ruleFlag, ruleFileFlag, stripeAccountFlag, stripePriceFlag, paymentAccessSecondsFlag) {
 		if cmd.Flags().Changed(name) {
 			return exitcode.UsageError(fmt.Errorf("--%s cannot be combined with --%s", creditPriceFlag, name))
 		}

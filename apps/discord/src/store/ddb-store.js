@@ -1,3 +1,4 @@
+const { nowEpochSeconds } = require('../utils/time');
 // store/ddb-store — DynamoDB data layer
 //
 // Table naming: tables carry the env in their name
@@ -38,8 +39,9 @@ const {
   TransactWriteCommand,
 } = require('@aws-sdk/lib-dynamodb');
 
-const { encrypt, encryptStrict, decrypt } = require('../utils/crypto');
+const { encryptOrPlaintext, encrypt, decrypt } = require('../utils/crypto');
 const logger = require('../logger');
+const { guildSenderKey } = require('../utils/guild-sender-key');
 const {
   DM_STATUS,
   AUDIT_EVENTS,
@@ -65,7 +67,7 @@ class SendConfigRevokedError extends Error {
 
 function transactionGuardConditionFailed(err, guardCount) {
   // CancellationReasons are positional. recordQURLSendBatch builds guarded
-  // transactions with all ConditionCheck items first, so only the first
+  // transactions with all config guard items first, so only the first
   // guardCount reasons may represent revoked/deleted/sender-mismatch state.
   return err?.name === 'TransactionCanceledException'
     && Array.isArray(err.CancellationReasons)
@@ -151,7 +153,8 @@ const nowIso = () => new Date().toISOString();
 // Aggregate counters for the token-gated /metrics endpoint. Both are
 // full-table Scans, which is why /health uses healthCheck() instead —
 // see the note there. /metrics is rate-limited and bearer-gated, so the
-// scan cost is bounded to deliberate operator scrapes.
+// legacy totals are for deliberate operator scrapes. The consumer-only view
+// skips these scans for routine worker-pressure collection.
 async function getStats() {
   const [configuredGuilds, totalSends] = await Promise.all([
     countAll(TABLES.guild_configs),
@@ -170,7 +173,10 @@ async function countAll(TableName) {
   let total = 0;
   let ExclusiveStartKey;
   do {
-    const res = await ddb.send(new ScanCommand({ TableName, Select: 'COUNT', ExclusiveStartKey }));
+    const res = await ddb.send(new ScanCommand({ TableName, Select: 'COUNT', ExclusiveStartKey,
+      // Owner metadata and health sentinels are not configured Discord servers.
+      ...(TableName === TABLES.guild_configs ? { FilterExpression: 'attribute_exists(qurl_api_key)' } : {}),
+    }));
     total += res.Count || 0;
     ExclusiveStartKey = res.LastEvaluatedKey;
   } while (ExclusiveStartKey);
@@ -188,11 +194,12 @@ async function countAll(TableName) {
 // for you. Don't hand it a Limit unless you also want the per-page
 // cap (we use it on the GSI hot path in getRecentSends; the per-
 // send recipient queries below intentionally don't set one).
-async function queryAll(input) {
+async function queryAll(input, { signal } = {}) {
   const items = [];
   let ExclusiveStartKey;
   do {
-    const res = await ddb.send(new QueryCommand({ ...input, ExclusiveStartKey }));
+    signal?.throwIfAborted();
+    const res = await ddb.send(new QueryCommand({ ...input, ExclusiveStartKey }), ...(signal ? [{ abortSignal: signal }] : []));
     items.push(...(res.Items || []));
     ExclusiveStartKey = res.LastEvaluatedKey;
   } while (ExclusiveStartKey);
@@ -222,52 +229,25 @@ async function scanAll(TableName, { consistentRead = false } = {}) {
 
 // ── Badges ──
 
-async function recordQURLSend({
-  sendId, senderDiscordId, recipientDiscordId, resourceId, resourceType,
-  qurlLink, qurlId, expiresIn, channelId, targetType, guildId,
-}) {
-  // qurl_id is the GSI hash key on qurl_id-index, used by the
-  // qurl.expired webhook handler to locate the recipient row for DM
-  // editing. Sparse GSI: omit the attribute when empty so the row stays
-  // out of the index (qurl-service returns "" for resources that don't
-  // surface a qurl_id, and indexing those would clutter the GSI without
-  // a lookup path that could use them).
-  const Item = {
-    send_id: sendId,
-    recipient_discord_id: recipientDiscordId,
-    sender_discord_id: senderDiscordId,
-    resource_id: resourceId,
-    resource_type: resourceType,
-    qurl_link: qurlLink,
-    expires_in: expiresIn,
-    channel_id: channelId,
-    target_type: targetType,
-    dm_status: 'pending',
-    created_at: nowIso(),
-  };
-  if (typeof qurlId === 'string' && qurlId.length > 0) {
-    Item.qurl_id = qurlId;
+function validateSendExpiry(expiry) {
+  if (expiry !== undefined && (!Number.isSafeInteger(expiry) || expiry <= 0)) {
+    throw new TypeError('Link expiry must be positive integer epoch seconds');
   }
-  // guild_id is a NON-KEY, non-indexed attribute — DynamoDB is schemaless
-  // for non-key attrs, so the qurl-bot-ddb table needs no Terraform change
-  // to carry it. It scopes watermark attribution to the minting guild
-  // (#1101); the /qurl detect read filters sends on it (a write-time
-  // invariant + a defense-in-depth filter at read time). Sparse like
-  // qurl_id: a legacy/non-guild send omits it rather than writing an empty
-  // string. It rides the `qurl_id-index` GSI for free (projection = ALL).
-  if (typeof guildId === 'string' && guildId.length > 0) {
-    Item.guild_id = guildId;
-  }
+}
+
+async function recordQURLSend(send) {
+  validateSendExpiry(send.expiresAt);
   await ddb.send(new PutCommand({
     TableName: TABLES.qurl_sends,
-    Item,
+    Item: qurlSendBatchItem(send, nowIso()),
   }));
 }
 
+// Callers must validate guildSenderKey before minting links for these history rows.
 function qurlSendBatchItem(s, createdAt) {
   // qurl_id is sparsely written so an empty/missing value (e.g.
   // a future emit path that doesn't surface it) doesn't pollute
-  // the qurl_id-index GSI. See recordQURLSend for the same gate.
+  // the qurl_id-index GSI.
   const Item = {
     send_id: s.sendId,
     recipient_discord_id: s.recipientDiscordId,
@@ -288,15 +268,82 @@ function qurlSendBatchItem(s, createdAt) {
   // the minting guild (#1101). Sparse like qurl_id — a legacy /
   // non-guild send omits it. No Terraform change needed (schemaless
   // non-key attr); rides the qurl_id-index GSI for the /qurl detect
-  // read (projection = ALL). See recordQURLSend for the full why.
+  // read (projection = ALL).
   if (typeof s.guildId === 'string' && s.guildId.length > 0) {
     Item.guild_id = s.guildId;
   }
+  if (s.expiresAt !== undefined) {
+    // TODO(upstream-contract): qurl_sends retains history; this field must not be a TTL.
+    Item.expires_at = s.expiresAt;
+  }
+  Item.guild_sender_id = guildSenderKey(s.guildId === '' ? null : s.guildId ?? null, s.senderDiscordId);
   return Item;
+}
+
+class SendRecipientLimitError extends Error {
+  constructor(sendId, limit, count) {
+    super('This send has reached its recipient capacity');
+    this.name = 'SendRecipientLimitError';
+    this.code = 'SEND_RECIPIENT_LIMIT';
+    this.sendId = sendId;
+    this.remaining = Math.max(0, limit - count);
+  }
+}
+
+async function readSendRecipientCount(sendId, sender, signal) {
+  const { Item: row } = await ddb.send(new GetCommand({
+    TableName: TABLES.qurl_send_configs, Key: { send_id: sendId }, ConsistentRead: true,
+    ProjectionExpression: 'sender_discord_id, recipient_count, revoking_at, revoked_at',
+  }), { abortSignal: signal });
+  if (!row || row.sender_discord_id !== sender || Object.hasOwn(row, 'revoking_at') || Object.hasOwn(row, 'revoked_at')) {
+    throw new SendConfigRevokedError(sendId);
+  }
+  if (!Object.hasOwn(row, 'recipient_count')) return undefined;
+  if (!Number.isSafeInteger(row.recipient_count) || row.recipient_count < 0) {
+    throw new Error('Send recipient capacity is invalid');
+  }
+  return row.recipient_count;
+}
+
+async function ensureSendRecipientCount(sendId, sender, limit) {
+  const signal = AbortSignal.timeout(10_000);
+  const existing = await readSendRecipientCount(sendId, sender, signal);
+  if (existing !== undefined) return existing;
+  let count = 0;
+  let key;
+  // Legacy rows need one strong count, not a retained array of recipient data.
+  // shortcut: stop after 100 pages; migrate larger legacy sends offline.
+  for (let page = 0; page < 100; page++) {
+    const result = await ddb.send(new QueryCommand({
+      TableName: TABLES.qurl_sends, ConsistentRead: true, Select: 'COUNT',
+      KeyConditionExpression: 'send_id = :sid', ExpressionAttributeValues: { ':sid': sendId },
+      Limit: Math.min(1000, limit - count + 1), ...(key ? { ExclusiveStartKey: key } : {}),
+    }), { abortSignal: signal });
+    if (!Number.isSafeInteger(result.Count) || result.Count < 0) throw new Error('Send recipient count could not be confirmed');
+    count += result.Count;
+    key = result.LastEvaluatedKey && Object.keys(result.LastEvaluatedKey).length ? result.LastEvaluatedKey : undefined;
+    if (!key || count > limit) break;
+  }
+  if (key && count <= limit) throw new Error('Legacy send recipient count exceeded its read budget');
+  try {
+    await ddb.send(new UpdateCommand({
+      TableName: TABLES.qurl_send_configs, Key: { send_id: sendId },
+      UpdateExpression: 'SET recipient_count = :count',
+      ConditionExpression: 'sender_discord_id = :sender AND attribute_not_exists(revoking_at) AND attribute_not_exists(revoked_at) AND attribute_not_exists(recipient_count)',
+      ExpressionAttributeValues: { ':sender': sender, ':count': count },
+    }), { abortSignal: signal });
+    return count;
+  } catch (err) {
+    if (err?.name !== 'ConditionalCheckFailedException') throw err;
+    const current = await readSendRecipientCount(sendId, sender, signal);
+    if (current === undefined) throw new Error('Send recipient capacity could not be initialized');
+    return current;
+  }
 }
 
 async function recordQURLSendBatch(sends, options = {}) {
   if (!sends || sends.length === 0) return;
+  for (const send of sends) validateSendExpiry(send.expiresAt);
   const MAX_RETRIES = 5;
   // Single `now` shared across every batch chunk / guarded transaction of this
   // batch. INTENTIONAL parity with SQLite's transactional insert —
@@ -309,6 +356,10 @@ async function recordQURLSendBatch(sends, options = {}) {
   // look like several distinct events to consumers.
   const now = nowIso();
   const requireSendConfigUnrevoked = options.requireSendConfigUnrevoked === true;
+  const maxRecipients = options.maxRecipients;
+  if (maxRecipients !== undefined && (!requireSendConfigUnrevoked || !Number.isSafeInteger(maxRecipients) || maxRecipients < 1)) {
+    throw new Error('maxRecipients requires a positive safe integer and a guarded send');
+  }
 
   if (!requireSendConfigUnrevoked) {
     // Default path for initial sends: keep the cheaper BatchWriteItem flow.
@@ -364,25 +415,36 @@ async function recordQURLSendBatch(sends, options = {}) {
   }
 
   const sendIds = [...senderMap.keys()];
-  // Keep ConditionChecks before Puts. The cancellation-reason parser above
+  const recipientAdds = new Map(sendIds.map(id => [id, sends.filter(row => row.sendId === id).length]));
+  if (maxRecipients !== undefined) {
+    for (const sendId of sendIds) {
+      const count = await ensureSendRecipientCount(sendId, senderMap.get(sendId), maxRecipients);
+      if (count > maxRecipients - recipientAdds.get(sendId)) throw new SendRecipientLimitError(sendId, maxRecipients, count);
+    }
+  }
+  // Keep config guards before Puts. The cancellation-reason parser above
   // relies on this guard-first order to map ConditionalCheckFailed reasons
   // back to the send ids that lost the revoke/delete/sender-mismatch race.
   const TransactItems = [
-    ...sendIds.map(sendId => ({
-      ConditionCheck: {
-        TableName: TABLES.qurl_send_configs,
-        Key: { send_id: sendId },
-        // Missing config rows, revoking/revoked rows, and sender mismatches all
-        // fail closed here. Add Recipients already read the config row; if
-        // it disappears before persistence, do not create recipient rows.
+    ...sendIds.map(sendId => {
+      const guard = {
+        TableName: TABLES.qurl_send_configs, Key: { send_id: sendId },
         ConditionExpression: 'sender_discord_id = :sender AND attribute_not_exists(revoking_at) AND attribute_not_exists(revoked_at)',
         ExpressionAttributeValues: { ':sender': senderMap.get(sendId) },
-      },
-    })),
+      };
+      if (maxRecipients === undefined) return { ConditionCheck: guard };
+      return { Update: {
+        ...guard, UpdateExpression: 'ADD recipient_count :adding',
+        ConditionExpression: 'sender_discord_id = :sender AND attribute_not_exists(revoking_at) AND attribute_not_exists(revoked_at) AND recipient_count <= :remaining',
+        ExpressionAttributeValues: { ...guard.ExpressionAttributeValues,
+          ':adding': recipientAdds.get(sendId), ':remaining': maxRecipients - recipientAdds.get(sendId) },
+      } };
+    }),
     ...sends.map(s => ({
       Put: {
         TableName: TABLES.qurl_sends,
         Item: qurlSendBatchItem(s, now),
+        ...(maxRecipients === undefined ? {} : { ConditionExpression: 'attribute_not_exists(recipient_discord_id)' }),
       },
     })),
   ];
@@ -396,7 +458,19 @@ async function recordQURLSendBatch(sends, options = {}) {
       // the config guard means revoked/deleted/sender-mismatch state won the
       // race, even if other transaction items also report transient reasons.
       if (transactionGuardConditionFailed(err, sendIds.length)) {
-        throw new SendConfigRevokedError(transactionConditionFailedSendIds(err, sendIds));
+        const failed = transactionConditionFailedSendIds(err, sendIds);
+        if (maxRecipients !== undefined) {
+          for (const sendId of failed) {
+            const count = await readSendRecipientCount(sendId, senderMap.get(sendId), AbortSignal.timeout(3000));
+            if (count === undefined) throw new Error('Send recipient capacity could not be confirmed');
+            if (count > maxRecipients - recipientAdds.get(sendId)) throw new SendRecipientLimitError(sendId, maxRecipients, count);
+          }
+        }
+        throw new SendConfigRevokedError(failed);
+      }
+      if (maxRecipients !== undefined && err?.name === 'TransactionCanceledException'
+          && err.CancellationReasons?.slice(sendIds.length).some(reason => reason?.Code === 'ConditionalCheckFailed')) {
+        throw Object.assign(new Error('A selected recipient already belongs to this send'), { code: 'SEND_RECIPIENT_EXISTS' });
       }
       if (attempt < MAX_RETRIES && transactionWriteRetryable(err)) {
         await new Promise(resolve => setTimeout(resolve, 50 * Math.pow(2, attempt)));
@@ -407,7 +481,7 @@ async function recordQURLSendBatch(sends, options = {}) {
   }
 }
 
-// ── QURL views (webhook-fed view counter for /qurl send + /qurl map) ──
+// ── qURL views (webhook-fed view counter for /qurl send + /qurl map) ──
 
 // 30d TTL on `expires_at` (peer attribute name across every TTL table
 // in qurl-bot-ddb), refreshed on every write. Safely past the longest
@@ -493,14 +567,16 @@ async function recordQurlView({
 // 20000), so a full send is up to ⌈N/100⌉ = 200 sequential BatchGets.
 // The sender-counter fast-path now renders from fanout-scaled sharded
 // counters in this same table, so this BatchGet-all path is not on the
-// normal sub-second render path. It remains the monitor poll reader and a
-// legacy fallback for live rows created before the aggregate existed.
-async function getQurlViews(qurlIds) {
+// normal sub-second render path. Periodic monitor reconciliation and legacy
+// or incomplete-aggregate fallbacks still read these source facts.
+async function getQurlViews(qurlIds, { consistentRead = false } = {}) {
   if (!Array.isArray(qurlIds) || qurlIds.length === 0) return new Map();
   // Drop empties defensively — an empty qurl_id is a collision attractor.
   const keys = [...new Set(qurlIds.filter(Boolean))].map(id => ({ qurl_id: id }));
   if (keys.length === 0) return new Map();
   const CHUNK = 100;
+  const MAX_RETRIES = 3;
+  let unprocessedKeys = 0;
   const out = new Map();
   const collect = (res) => {
     for (const item of (res.Responses && res.Responses[TABLES.qurl_views]) || []) {
@@ -511,39 +587,60 @@ async function getQurlViews(qurlIds) {
     }
   };
   for (let i = 0; i < keys.length; i += CHUNK) {
-    const slice = keys.slice(i, i + CHUNK);
-    const res = await ddb.send(new BatchGetCommand({
-      RequestItems: { [TABLES.qurl_views]: { Keys: slice } },
-    }));
-    collect(res);
-    // Single retry on UnprocessedKeys — persistent throttle is an oncall
-    // signal, not a per-call retry loop.
-    const unprocessed = res.UnprocessedKeys && res.UnprocessedKeys[TABLES.qurl_views];
-    if (unprocessed && unprocessed.Keys && unprocessed.Keys.length > 0) {
-      collect(await ddb.send(new BatchGetCommand({ RequestItems: { [TABLES.qurl_views]: unprocessed } })));
+    let request = { Keys: keys.slice(i, i + CHUNK), ConsistentRead: consistentRead };
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      const res = await ddb.send(new BatchGetCommand({
+        RequestItems: { [TABLES.qurl_views]: request },
+      }));
+      collect(res);
+      const unprocessed = res.UnprocessedKeys && res.UnprocessedKeys[TABLES.qurl_views];
+      if (!unprocessed?.Keys?.length) break;
+      if (attempt === MAX_RETRIES) {
+        unprocessedKeys += unprocessed.Keys.length;
+        break;
+      }
+      // Retry only unfinished keys; bounded 50/100/200ms waits per chunk.
+      await new Promise(resolve => setTimeout(resolve, 50 * Math.pow(2, attempt)));
+      request = { ...unprocessed, ConsistentRead: consistentRead };
     }
+  }
+  if (unprocessedKeys > 0) {
+    logger.warn('qurl view read retries exhausted', { unprocessed_keys: unprocessedKeys });
+    throw new Error('qurl view read incomplete after retries');
   }
   return out;
 }
 
 async function updateSendDMStatus(sendId, recipientDiscordId, status) {
-  await ddb.send(new UpdateCommand({
-    TableName: TABLES.qurl_sends,
-    Key: { send_id: sendId, recipient_discord_id: recipientDiscordId },
-    UpdateExpression: 'SET dm_status = :s',
-    ExpressionAttributeValues: { ':s': status },
-  }));
+  try {
+    await ddb.send(new UpdateCommand({
+      TableName: TABLES.qurl_sends,
+      Key: { send_id: sendId, recipient_discord_id: recipientDiscordId },
+      ConditionExpression: 'attribute_exists(send_id)',
+      UpdateExpression: 'SET dm_status = :s',
+      ExpressionAttributeValues: { ':s': status },
+    }));
+  } catch (err) {
+    if (err?.name !== 'ConditionalCheckFailedException') throw err;
+    logger.debug('updateSendDMStatus: recipient row no longer exists');
+  }
 }
 
 // Coalesces dm_status + DM channel/message refs into one Update so the
 // hot dispatch path stays at one DDB write per successful recipient.
 async function markSendDMDelivered(sendId, recipientDiscordId, channelId, messageId) {
-  await ddb.send(new UpdateCommand({
-    TableName: TABLES.qurl_sends,
-    Key: { send_id: sendId, recipient_discord_id: recipientDiscordId },
-    UpdateExpression: 'SET dm_status = :s, dm_channel_id = :c, dm_message_id = :m',
-    ExpressionAttributeValues: { ':s': DM_STATUS.SENT, ':c': channelId, ':m': messageId },
-  }));
+  try {
+    await ddb.send(new UpdateCommand({
+      TableName: TABLES.qurl_sends,
+      Key: { send_id: sendId, recipient_discord_id: recipientDiscordId },
+      ConditionExpression: 'attribute_exists(send_id)',
+      UpdateExpression: 'SET dm_status = :s, dm_channel_id = :c, dm_message_id = :m',
+      ExpressionAttributeValues: { ':s': DM_STATUS.SENT, ':c': channelId, ':m': messageId },
+    }));
+  } catch (err) {
+    if (err?.name !== 'ConditionalCheckFailedException') throw err;
+    logger.debug('markSendDMDelivered: recipient row no longer exists');
+  }
 }
 
 // qurl_id-index GSI lookup for the qurl.expired webhook handler.
@@ -706,9 +803,12 @@ async function isSendRevoked(sendId) {
   return Boolean(res.Item?.revoked_at);
 }
 
-async function getRecentSends(senderDiscordId, limit = 10) {
+async function getRecentSends(senderDiscordId, limit = 10, guildId) {
   if (!Number.isInteger(limit) || limit <= 0) {
     throw new TypeError('getRecentSends: limit must be a positive integer');
+  }
+  if (guildId !== undefined && (typeof guildId !== 'string' || guildId.length === 0)) {
+    throw new TypeError('getRecentSends: guildId must be a non-empty string');
   }
   // This is the revoke-menu query (handleRevoke is its only production
   // caller). Its result deliberately prioritizes retryable revocations over
@@ -730,7 +830,7 @@ async function getRecentSends(senderDiscordId, limit = 10) {
   // starvation. Capped at 10 pagination rounds to bound worst-case
   // cost when a sender has hundreds of recent sends.
   // GSI projection requirement: this Query reads `resource_type`,
-  // `target_type`, `channel_id`, `expires_in`, `created_at` directly
+  // `target_type`, `channel_id`, `guild_id`, `expires_in`, `created_at` directly
   // off the returned rows (see metaBySendId usage below). That only
   // works because `sender_discord_id-created_at-index` is declared
   // with `projection_type = "ALL"` in the qurl-bot-ddb terraform
@@ -775,6 +875,9 @@ async function getRecentSends(senderDiscordId, limit = 10) {
     // ScanIndexForward to true, revisit this — first-seen would
     // become oldest-wins which isn't what we want.
     for (const row of sendsRes.Items || []) {
+      // Missing guild scope also stays hidden; never infer ownership for legacy rows.
+      // Filter before counting unique sends so other guilds cannot fill the menu.
+      if (guildId !== undefined && row.guild_id !== guildId) continue;
       if (!metaBySendId.has(row.send_id)) {
         sendIdOrder.push(row.send_id);
         metaBySendId.set(row.send_id, row);
@@ -861,7 +964,8 @@ function hasSenderIdentity(value) {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
-async function flipRevokedAt(sendId, senderDiscordId) {
+async function flipRevokedAt(sendId, senderDiscordId, { signal } = {}) {
+  signal?.throwIfAborted();
   // Sets revoked_at on an existing config row, owner-scoped, with
   // idempotent CCFE swallow. Used by both the normal markSendRevoked
   // path AND the legacy-CCFE recovery path (when a non-revoke writer
@@ -876,7 +980,7 @@ async function flipRevokedAt(sendId, senderDiscordId) {
         ':s': senderDiscordId,
       },
       ConditionExpression: 'sender_discord_id = :s AND attribute_not_exists(revoked_at)',
-    }));
+    }), ...(signal ? [{ abortSignal: signal }] : []));
     return true;
   } catch (err) {
     if (err.name !== 'ConditionalCheckFailedException') throw err;
@@ -887,12 +991,13 @@ async function flipRevokedAt(sendId, senderDiscordId) {
       TableName: TABLES.qurl_send_configs,
       Key: { send_id: sendId },
       ConsistentRead: true,
-    }));
+    }), ...(signal ? [{ abortSignal: signal }] : []));
     return res.Item?.sender_discord_id === senderDiscordId && Boolean(res.Item.revoked_at);
   }
 }
 
-async function flipRevokingAt(sendId, senderDiscordId) {
+async function flipRevokingAt(sendId, senderDiscordId, { signal } = {}) {
+  signal?.throwIfAborted();
   try {
     await ddb.send(new UpdateCommand({
       TableName: TABLES.qurl_send_configs,
@@ -903,7 +1008,7 @@ async function flipRevokingAt(sendId, senderDiscordId) {
         ':s': senderDiscordId,
       },
       ConditionExpression: 'sender_discord_id = :s AND attribute_not_exists(revoked_at)',
-    }));
+    }), ...(signal ? [{ abortSignal: signal }] : []));
     return true;
   } catch (err) {
     if (err.name !== 'ConditionalCheckFailedException') throw err;
@@ -914,7 +1019,7 @@ async function flipRevokingAt(sendId, senderDiscordId) {
       TableName: TABLES.qurl_send_configs,
       Key: { send_id: sendId },
       ConsistentRead: true,
-    }));
+    }), ...(signal ? [{ abortSignal: signal }] : []));
     if (!res.Item) return false;
     return res.Item.sender_discord_id === senderDiscordId
       && Boolean(res.Item.revoking_at)
@@ -922,13 +1027,14 @@ async function flipRevokingAt(sendId, senderDiscordId) {
   }
 }
 
-async function markSendRevoking(sendId, senderDiscordId) {
+async function markSendRevoking(sendId, senderDiscordId, { signal } = {}) {
+  signal?.throwIfAborted();
   if (!hasSenderIdentity(senderDiscordId)) return false;
   const cfgRes = await ddb.send(new GetCommand({
     TableName: TABLES.qurl_send_configs,
     Key: { send_id: sendId },
     ConsistentRead: true,
-  }));
+  }), ...(signal ? [{ abortSignal: signal }] : []));
   if (cfgRes.Item) {
     if (!hasSenderIdentity(cfgRes.Item.sender_discord_id)) {
       logger.warn('markSendRevoking rejected config without sender identity', { sendId });
@@ -937,7 +1043,7 @@ async function markSendRevoking(sendId, senderDiscordId) {
     if (cfgRes.Item.sender_discord_id !== senderDiscordId) return false;
     if (cfgRes.Item.revoked_at) return false;
     if (cfgRes.Item.revoking_at) return true;
-    return flipRevokingAt(sendId, senderDiscordId);
+    return flipRevokingAt(sendId, senderDiscordId, { signal });
   }
 
   const legacyItems = await queryAll({
@@ -946,7 +1052,7 @@ async function markSendRevoking(sendId, senderDiscordId) {
     KeyConditionExpression: 'send_id = :sid',
     FilterExpression: 'sender_discord_id = :s',
     ExpressionAttributeValues: { ':sid': sendId, ':s': senderDiscordId },
-  });
+  }, { signal });
   if (legacyItems.length === 0) return false;
   const legacy = legacyItems[0];
   try {
@@ -964,15 +1070,16 @@ async function markSendRevoking(sendId, senderDiscordId) {
         created_at: legacy.created_at || nowIso(),
       },
       ConditionExpression: 'attribute_not_exists(send_id)',
-    }));
+    }), ...(signal ? [{ abortSignal: signal }] : []));
     return true;
   } catch (err) {
     if (err.name !== 'ConditionalCheckFailedException') throw err;
-    return flipRevokingAt(sendId, senderDiscordId);
+    return flipRevokingAt(sendId, senderDiscordId, { signal });
   }
 }
 
-async function markSendRevoked(sendId, senderDiscordId) {
+async function markSendRevoked(sendId, senderDiscordId, { signal } = {}) {
+  signal?.throwIfAborted();
   // Two-branch logic:
   // (a) Normal path: config row exists — flip revoked_at.
   // (b) Legacy path: config row doesn't exist — insert minimal row. Current
@@ -984,7 +1091,7 @@ async function markSendRevoked(sendId, senderDiscordId) {
     TableName: TABLES.qurl_send_configs,
     Key: { send_id: sendId },
     ConsistentRead: true,
-  }));
+  }), ...(signal ? [{ abortSignal: signal }] : []));
   if (cfgRes.Item) {
     if (!hasSenderIdentity(cfgRes.Item.sender_discord_id)) {
       logger.warn('markSendRevoked rejected config without sender identity', { sendId });
@@ -992,7 +1099,7 @@ async function markSendRevoked(sendId, senderDiscordId) {
     }
     if (cfgRes.Item.sender_discord_id !== senderDiscordId) return false; // ownership check
     if (cfgRes.Item.revoked_at) return true; // idempotent, durable state confirmed
-    return flipRevokedAt(sendId, senderDiscordId);
+    return flipRevokedAt(sendId, senderDiscordId, { signal });
   }
 
   // Legacy — look up qurl_sends row, insert minimal config with revoked_at.
@@ -1012,7 +1119,7 @@ async function markSendRevoked(sendId, senderDiscordId) {
     KeyConditionExpression: 'send_id = :sid',
     FilterExpression: 'sender_discord_id = :s',
     ExpressionAttributeValues: { ':sid': sendId, ':s': senderDiscordId },
-  });
+  }, { signal });
   if (legacyItems.length === 0) return false;
   const legacy = legacyItems[0];
   try {
@@ -1027,7 +1134,7 @@ async function markSendRevoked(sendId, senderDiscordId) {
         created_at: nowIso(),
       },
       ConditionExpression: 'attribute_not_exists(send_id)',
-    }));
+    }), ...(signal ? [{ abortSignal: signal }] : []));
     return true;
   } catch (err) {
     if (err.name !== 'ConditionalCheckFailedException') throw err;
@@ -1046,18 +1153,23 @@ async function markSendRevoked(sendId, senderDiscordId) {
     //   - A racing markSendRevoked AND a non-revoke writer
     //     interleave: flipRevokedAt's CCFE re-read confirms the
     //     "already revoked" case idempotently.
-    return flipRevokedAt(sendId, senderDiscordId);
+    return flipRevokedAt(sendId, senderDiscordId, { signal });
   }
 }
 
 async function saveSendConfig({
   sendId, senderDiscordId, resourceType, connectorResourceId, actualUrl,
   expiresIn, personalMessage, locationName, attachmentName,
-  attachmentContentType, attachmentUrl, selfDestructSeconds,
+  attachmentContentType, attachmentUrl, selfDestructSeconds, recipientCount,
 }) {
-  const encryptedUrl = attachmentUrl ? encrypt(attachmentUrl) : null;
+  if (recipientCount !== undefined && (!Number.isSafeInteger(recipientCount) || recipientCount < 0)) {
+    throw new Error('recipientCount must be a non-negative safe integer');
+  }
+  const encryptedUrl = attachmentUrl ? encryptOrPlaintext(attachmentUrl) : null;
   await ddb.send(new PutCommand({
     TableName: TABLES.qurl_send_configs,
+    // A replay must not reset capacity or remove a revoke barrier.
+    ConditionExpression: 'attribute_not_exists(send_id)',
     Item: {
       send_id: sendId,
       sender_discord_id: senderDiscordId,
@@ -1071,6 +1183,7 @@ async function saveSendConfig({
       attachment_content_type: attachmentContentType ?? null,
       attachment_url: encryptedUrl,
       self_destruct_seconds: selfDestructSeconds ?? null,
+      ...(recipientCount === undefined ? {} : { recipient_count: recipientCount }),
       // The view-counter render state (interaction_token, expected_count,
       // confirm_base_msg, confirm_expires_at, confirm_qurl_ids) is written
       // SEPARATELY by saveSendConfirmState AFTER the initial editReply —
@@ -1081,11 +1194,13 @@ async function saveSendConfig({
   }));
 }
 
-async function getSendConfig(sendId, senderDiscordId) {
+async function getSendConfig(sendId, senderDiscordId, { signal } = {}) {
   const res = await ddb.send(new GetCommand({
     TableName: TABLES.qurl_send_configs,
     Key: { send_id: sendId },
-  }));
+    // Sender-control reads must observe the current revoke fence.
+    ConsistentRead: true,
+  }), ...(signal ? [{ abortSignal: signal }] : []));
   const row = res.Item;
   if (!row) return row;
   if (row.sender_discord_id !== senderDiscordId) return undefined; // ownership check
@@ -1128,10 +1243,10 @@ async function getSendConfig(sendId, senderDiscordId) {
 // field remains the commit-after-edit floor: the sharded total can run
 // ahead when a view records but the Discord edit is coalesced or fails.
 //
-// `terminal` is derived (not stored as one flag): the display is dead
-// once the sender revoked (revoked_at) OR a window-close/expired path
-// set confirm_terminal — either way a late fast-path edit must NOT
-// resurrect a live-looking counter. `qurlIds` is an optional inline cache
+// `fastPathOff` disarms token edits after revoke, window close or add-degrade.
+// It does not describe display liveness: polling may still own a bare display.
+// shortcut: retain the legacy read until old rows migrate (#875); this table has no TTL.
+// `qurlIds` is an optional inline cache
 // of minted qurl_ids for small sends; large sends deliberately store []
 // so the row stays well below DDB's item limit and the rare fallback reads
 // recipient rows via getSendItems instead.
@@ -1157,7 +1272,7 @@ async function getSendRenderState(sendId) {
   // Past the confirm window the interaction token is dead (Discord
   // rejects it); treat the whole render state as absent so the fast-path
   // skips and the poll backstop is the sole renderer.
-  if (typeof row.confirm_expires_at === 'number' && Math.floor(Date.now() / 1000) > row.confirm_expires_at) {
+  if (typeof row.confirm_expires_at === 'number' && nowEpochSeconds() > row.confirm_expires_at) {
     return null;
   }
   return {
@@ -1181,13 +1296,13 @@ async function getSendRenderState(sendId) {
     qurlIds: Array.isArray(row.confirm_qurl_ids) ? row.confirm_qurl_ids : [],
     // revoking_at is intent, not completion: a failed DELETE may leave links
     // live, so view updates must continue until revoked_at is confirmed.
-    terminal: Boolean(row.revoked_at) || row.confirm_terminal === true,
+    fastPathOff: Boolean(row.revoked_at) || row.confirm_fast_path_off === true || row.confirm_terminal === true,
   };
 }
 
 const SEND_VIEW_COUNTER_MAX_SHARDS = 64;
-// Roughly half DynamoDB's ~1k WCU/s single-partition ceiling, leaving
-// burst headroom before the next power-of-two shard step kicks in.
+// Keep the existing shard layout across rolling workers. Transactional
+// increments use two write phases; this target is not a throughput guarantee.
 const SEND_VIEW_COUNTER_TARGET_WRITES_PER_SHARD = 500;
 const SEND_VIEW_COUNTER_PREFIX = '__send_view_count__';
 // Keep the optional inline qurl_id cache comfortably below DynamoDB's
@@ -1244,43 +1359,71 @@ async function incrementSendViewedCount(sendId, qurlId, expectedCount) {
   if (!qurlId) throw new Error('incrementSendViewedCount: qurlId is required');
   const shardCount = sendViewedCountShardCount(expectedCount);
   const shard = sendViewedCountShard(qurlId, shardCount);
-  await ddb.send(new UpdateCommand({
-    TableName: TABLES.qurl_views,
-    Key: { qurl_id: sendViewedCountKey(sendId, shard) },
-    UpdateExpression: 'SET send_id = :sid, counter_shard = :shard, expires_at = :exp ADD viewed_count :one',
-    ExpressionAttributeValues: {
-      ':sid': sendId,
-      ':shard': shard,
-      ':exp': Math.floor(Date.now() / 1000) + QURL_VIEW_TTL_SECONDS,
-      ':one': 1,
-    },
-  }));
+  const command = new TransactWriteCommand({
+    // One token per logical increment makes SDK retries safe after a lost response.
+    ClientRequestToken: crypto.randomUUID(),
+    TransactItems: [{
+      Update: {
+        TableName: TABLES.qurl_views,
+        Key: { qurl_id: sendViewedCountKey(sendId, shard) },
+        UpdateExpression: 'SET send_id = :sid, counter_shard = :shard, expires_at = :exp ADD viewed_count :one',
+        ExpressionAttributeValues: {
+          ':sid': sendId,
+          ':shard': shard,
+          ':exp': nowEpochSeconds() + QURL_VIEW_TTL_SECONDS,
+          ':one': 1,
+        },
+      },
+    }],
+  });
+  const signal = AbortSignal.timeout(3000);
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      await ddb.send(command, { abortSignal: signal });
+      return;
+    } catch (err) {
+      const conflict = err.name === 'TransactionConflictException'
+        || (err.name === 'TransactionCanceledException'
+          && err.CancellationReasons?.some(reason => reason.Code === 'TransactionConflict'));
+      if (!conflict || signal.aborted || attempt >= 6) throw err;
+      // Preserve the command/token through contention retries and ambiguous SDK responses.
+      await new Promise(resolve => setTimeout(resolve, Math.min(250, 25 * 2 ** attempt) * (0.5 + Math.random())));
+    }
+  }
 }
 
 async function getSendViewedCount(sendId, expectedCount) {
-  if (!sendId) return 0;
+  if (!sendId) throw new Error('getSendViewedCount: sendId is required');
   const keys = sendViewedCountKeys(sendId, sendViewedCountShardCount(expectedCount));
   const res = await ddb.send(new BatchGetCommand({
     RequestItems: { [TABLES.qurl_views]: { Keys: keys, ConsistentRead: true } },
   }));
   let total = 0;
+  let found = false;
   const collect = (batch) => {
     for (const item of (batch.Responses && batch.Responses[TABLES.qurl_views]) || []) {
-      if (typeof item.viewed_count === 'number' && item.viewed_count > 0) {
-        total += item.viewed_count;
+      if (!Number.isSafeInteger(item.viewed_count) || item.viewed_count < 0) {
+        throw new Error('send viewed count shard is invalid');
       }
+      found = true;
+      total += item.viewed_count;
     }
   };
   collect(res);
   const unprocessed = res.UnprocessedKeys && res.UnprocessedKeys[TABLES.qurl_views];
   if (unprocessed && unprocessed.Keys && unprocessed.Keys.length > 0) {
-    // Single retry by design: if sustained DDB throttling still leaves a
-    // partial sum, the next non-coalesced render and the poll backstop
-    // re-read from source-of-truth qurl_views rows and correct the count.
-    collect(await ddb.send(new BatchGetCommand({
+    // A partial retry is unavailable, never a complete count. Callers fall
+    // back to source facts when this bounded read fails.
+    const retry = await ddb.send(new BatchGetCommand({
       RequestItems: { [TABLES.qurl_views]: { ...unprocessed, ConsistentRead: true } },
-    })));
+    }));
+    collect(retry);
+    if (retry.UnprocessedKeys?.[TABLES.qurl_views]?.Keys?.length > 0) {
+      throw new Error('send viewed count read incomplete after retry');
+    }
   }
+  if (!found || !Number.isSafeInteger(total)) throw new Error('send viewed count aggregate unavailable');
   return total;
 }
 
@@ -1288,7 +1431,7 @@ async function getSendViewedCount(sendId, expectedCount) {
 // uses this to avoid rendering below a fast-path edit that already advanced
 // last_rendered_count on another replica.
 async function getSendRenderedCount(sendId) {
-  if (!sendId) return 0;
+  if (!sendId) return null;
   const res = await ddb.send(new GetCommand({
     TableName: TABLES.qurl_send_configs,
     Key: { send_id: sendId },
@@ -1296,7 +1439,7 @@ async function getSendRenderedCount(sendId) {
     ConsistentRead: true,
   }));
   const n = res.Item?.last_rendered_count;
-  return typeof n === 'number' && n > 0 ? n : 0;
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
 }
 
 // Monotonic AFTER-edit commit for the view counter (PR-B calls this
@@ -1375,13 +1518,13 @@ async function tryClaimRenderAttempt(sendId, staleBeforeMs) {
 // Sticky fast-path kill-switch. Revoke/window-close use it for frozen
 // displays; mid-life /qurl add degrade uses it for an alive-but-bare poll
 // display. New code that needs display liveness must add its own signal,
-// not infer it from confirm_terminal. Follow-up #875 renames this to the
-// mechanism it actually gates: confirm_fast_path_off.
-async function markConfirmTerminal(sendId) {
+// not infer it from confirm_fast_path_off.
+// shortcut: dual-write the legacy flag until every deployed replica reads the new flag (#875).
+async function markConfirmFastPathOff(sendId) {
   await ddb.send(new UpdateCommand({
     TableName: TABLES.qurl_send_configs,
     Key: { send_id: sendId },
-    UpdateExpression: 'SET confirm_terminal = :t',
+    UpdateExpression: 'SET confirm_fast_path_off = :t, confirm_terminal = :t',
     ExpressionAttributeValues: { ':t': true },
   }));
 }
@@ -1437,6 +1580,11 @@ async function saveSendConfirmState(sendId, {
     values[placeholder] = val;
     if (attr === 'expected_count') expectedCountPlaceholder = placeholder;
   }
+  // The caller has confirmed the initial zero-count Discord edit. Preserve any newer floor.
+  if (viewedCount === 0) {
+    sets.push('last_rendered_count = if_not_exists(last_rendered_count, :initial_floor)');
+    values[':initial_floor'] = 0;
+  }
   if (sets.length === 0) return;
   const update = {
     TableName: TABLES.qurl_send_configs,
@@ -1453,6 +1601,19 @@ async function saveSendConfirmState(sendId, {
   }
   try {
     await ddb.send(new UpdateCommand(update));
+    if (viewedCount === 0 && Number.isSafeInteger(expectedCount) && expectedCount > 100) {
+      try {
+        await ddb.send(new UpdateCommand({
+          TableName: TABLES.qurl_views,
+          Key: { qurl_id: sendViewedCountKey(sendId, 0) },
+          UpdateExpression: 'SET viewed_count = if_not_exists(viewed_count, :zero), send_id = :sid, counter_shard = :zero, expires_at = :exp',
+          ExpressionAttributeValues: { ':zero': 0, ':sid': sendId,
+            ':exp': nowEpochSeconds() + QURL_VIEW_TTL_SECONDS },
+        }));
+      } catch (err) {
+        logger.warn('Send aggregate initialization failed; poll uses source facts', { sendId, error: err.message });
+      }
+    }
     return true;
   } catch (err) {
     if (err.name === 'ConditionalCheckFailedException' && expectedCountPlaceholder) {
@@ -1484,7 +1645,7 @@ async function getSendResourceIds(sendId, senderDiscordId) {
 // recipient's DM to "closed the door". Legacy rows predating the
 // ref-capture wire-up have those fields unset — the revoke loop's
 // missing-refs guard skips the edit naturally.
-async function getSendItems(sendId, senderDiscordId, { consistentRead = false } = {}) {
+async function getSendItems(sendId, senderDiscordId, { consistentRead = false, signal } = {}) {
   const items = await queryAll({
     TableName: TABLES.qurl_sends,
     // Revoke opts into a strongly consistent base-table query after writing
@@ -1496,7 +1657,7 @@ async function getSendItems(sendId, senderDiscordId, { consistentRead = false } 
     KeyConditionExpression: 'send_id = :sid',
     FilterExpression: 'sender_discord_id = :s',
     ExpressionAttributeValues: { ':sid': sendId, ':s': senderDiscordId },
-  });
+  }, { signal });
   return items.map(item => ({
     resource_id: item.resource_id,
     recipient_discord_id: item.recipient_discord_id,
@@ -1536,7 +1697,7 @@ function bestEffortLog(emit) {
 // Emits qurl_setup_admin_changed when a landed setGuildApiKey write rebinds an
 // already-configured guild. `prior` holds only non-secret fields derived from
 // the write's UPDATED_OLD attributes. It never throws.
-function auditSetupAdminChange(prior, { guildId, configuredBy, door }) {
+function auditSetupAdminChange(prior, { guildId, configuredBy, door, setupSessionId }) {
   // The write has landed: nothing here may surface as a write failure (or
   // qurl-oauth.js would revoke the key it just stored), and any failure,
   // including an ID coercion, leaves an error line instead of vanishing.
@@ -1559,6 +1720,8 @@ function auditSetupAdminChange(prior, { guildId, configuredBy, door }) {
       // healthy rebind when old_admin_id or prior_configured_at is null.
       prior_had_key: priorHadKey,
       via: door,
+      // Paste interaction ID or OAuth minted key_id; correlation only, never a metric dimension.
+      setup_session_id: typeof setupSessionId === 'string' ? setupSessionId : null,
       // configured_at is the guild's stable first-setup time. updated_at is the
       // last write of any kind (webhook writes stamp it too), not the binding's
       // age; it is a control: always overwritten here, so non-null with a null
@@ -1573,13 +1736,36 @@ function auditSetupAdminChange(prior, { guildId, configuredBy, door }) {
   }
 }
 
-// `via` (a SETUP_VIA value) names the setup door for the admin-change audit.
-async function setGuildApiKey(guildId, apiKey, configuredBy, via) {
+// `via` names the setup door. `binding` carries the verified ownerId and the
+// prior plaintext expectedApiKey (or null), checked again before conditional write.
+async function setGuildApiKey(guildId, apiKey, configuredBy, via, binding, setupSessionId) {
+  if (['__default_owner__', '__connector_webhook__'].includes(guildId)) throw new Error('Reserved guild owner metadata key');
   const door = normalizeSetupVia(via);
   // Validate on every call so caller drift (including a forgotten argument)
   // shows up on first setups too; such doors audit as unknown.
   if (door === SETUP_VIA.UNKNOWN) {
     bestEffortLog(() => logger.warn('Unrecognized setup door; any admin-change audit for this write records via=unknown', { ...describeSetupVia(via), guildId }));
+  }
+  // Unbound writes can create a first setup only; rotations require a verified binding.
+  let condition = 'attribute_not_exists(qurl_api_key) AND attribute_not_exists(qurl_owner_id)';
+  const ownerValues = {};
+  if (binding) {
+    if (typeof binding.ownerId !== 'string' || !binding.ownerId.trim() || binding.ownerId.length > 512) {
+      throw new Error('Guild owner identity is required');
+    }
+    const snapshot = await ddb.send(new GetCommand({
+      TableName: TABLES.guild_configs, Key: { guild_id: guildId }, ConsistentRead: true,
+    }));
+    const storedKey = snapshot?.Item?.qurl_api_key;
+    if ((storedKey ? decrypt(storedKey) : null) !== binding.expectedApiKey) {
+      const error = new Error('Guild key changed during setup');
+      error.code = 'GUILD_SETUP_CHANGED';
+      throw error;
+    }
+    condition = '(attribute_not_exists(qurl_owner_id) OR qurl_owner_id = :owner) AND '
+      + (storedKey ? 'qurl_api_key = :prior' : 'attribute_not_exists(qurl_api_key)');
+    ownerValues[':owner'] = binding.ownerId;
+    if (storedKey) ownerValues[':prior'] = storedKey;
   }
   const now = nowIso();
   // SQLite's `ON CONFLICT(guild_id) DO UPDATE SET qurl_api_key=…,
@@ -1593,9 +1779,12 @@ async function setGuildApiKey(guildId, apiKey, configuredBy, via) {
   const res = await ddb.send(new UpdateCommand({
     TableName: TABLES.guild_configs,
     Key: { guild_id: guildId },
-    UpdateExpression: 'SET qurl_api_key = :k, configured_by = :b, updated_at = :u, configured_at = if_not_exists(configured_at, :u)',
+    UpdateExpression: 'SET qurl_api_key = :k, configured_by = :b, updated_at = :u, configured_at = if_not_exists(configured_at, :u)'
+      + (binding ? ', qurl_owner_id = :owner' : ''),
+    ConditionExpression: condition,
     ExpressionAttributeValues: {
-      ':k': encryptStrict(apiKey),
+      ...ownerValues,
+      ':k': encrypt(apiKey),
       ':b': configuredBy,
       ':u': now,
     },
@@ -1617,7 +1806,31 @@ async function setGuildApiKey(guildId, apiKey, configuredBy, via) {
     configuredAt: prior.configured_at,
     updatedAt: prior.updated_at,
     hadKey: 'qurl_api_key' in prior,
-  }, { guildId, configuredBy, door });
+  }, { guildId, configuredBy, door, setupSessionId });
+  if ('qurl_api_key' in prior) {
+    bestEffortLog(() => logger.audit(AUDIT_EVENTS.QURL_SETUP_KEY_ROTATED, {
+      guild_id: guildId,
+      configured_by: configuredBy ? String(configuredBy) : null,
+      via: door,
+      prior_configured_at: prior.configured_at ?? null,
+      prior_updated_at: prior.updated_at ?? null,
+    }));
+  }
+}
+
+async function setDefaultGuildOwner(verifiedOwnerId) {
+  // Subscription scans require webhook fields; stats require qurl_api_key, so this row is excluded.
+  if (typeof verifiedOwnerId !== 'string' || !verifiedOwnerId.length || verifiedOwnerId.length > 512) {
+    throw new Error('Invalid verified default qURL owner');
+  }
+  // An owner change needs the explicit credential cutover; old replicas cannot undo it.
+  await ddb.send(new UpdateCommand({
+    TableName: TABLES.guild_configs,
+    Key: { guild_id: '__default_owner__' },
+    UpdateExpression: 'SET qurl_owner_id = :owner',
+    ConditionExpression: 'attribute_not_exists(qurl_owner_id) OR qurl_owner_id = :owner',
+    ExpressionAttributeValues: { ':owner': verifiedOwnerId },
+  }));
 }
 
 // Raw delete. No qurl-service subscription teardown. Today there is no
@@ -1631,6 +1844,12 @@ async function _removeGuildApiKeyRaw(guildId) {
     Key: { guild_id: guildId },
     ReturnValues: 'ALL_OLD',
   }));
+  if (res.Attributes) {
+    bestEffortLog(() => logger.audit(AUDIT_EVENTS.QURL_SETUP_CONFIG_DELETED, {
+      guild_id: guildId,
+      configured_by: res.Attributes.configured_by ? String(res.Attributes.configured_by) : null,
+    }));
+  }
   return !!res.Attributes;
 }
 
@@ -1654,10 +1873,32 @@ async function getGuildConfigWithApiKey(guildId) {
   const res = await ddb.send(new GetCommand({
     TableName: TABLES.guild_configs,
     Key: { guild_id: guildId },
+    ConsistentRead: true,
   }));
   const row = res.Item;
   if (!row) return row;
   return { ...row, qurl_api_key: row.qurl_api_key ? decrypt(row.qurl_api_key) : row.qurl_api_key };
+}
+
+// Preserve the connector-owned callback when the bot default moves to another owner.
+async function getConnectorWebhookBinding() {
+  const { Item: row } = await ddb.send(new GetCommand({
+    TableName: TABLES.guild_configs,
+    Key: { guild_id: '__connector_webhook__' },
+    ConsistentRead: true,
+  }));
+  if (!row) return null;
+  if (Object.hasOwn(row, 'qurl_api_key') || Object.hasOwn(row, 'qurl_owner_id')
+      || ![row.webhook_owner_id, row.webhook_id, row.webhook_secret]
+        .every(value => typeof value === 'string' && value.length)) {
+    throw new Error('Invalid connector webhook binding');
+  }
+  if (!row.webhook_secret.startsWith('enc:v1:')) throw new Error('Connector webhook secret must be encrypted');
+  const webhookSecret = decrypt(row.webhook_secret);
+  if (typeof webhookSecret !== 'string' || !webhookSecret.length) {
+    throw new Error('Invalid connector webhook secret');
+  }
+  return { ownerId: row.webhook_owner_id, webhookId: row.webhook_id, webhookSecret };
 }
 
 // ── Guild webhook linkage (default-owner mapping + BYOK subscriptions) ──
@@ -1709,9 +1950,9 @@ function decryptDefaultOwnerGuildApiKey(ciphertext) {
 
 // Webhook attributes the default-owner conversion must see unchanged.
 const DEFAULT_OWNER_CAS_FIELDS = [
-  ['webhook_secret', ':storedSecret'],
-  ['webhook_id', ':storedWebhookId'],
-  ['webhook_owner_id', ':storedOwner'],
+  ['webhook_secret', ':storedSecret', '#storedSecret'],
+  ['webhook_id', ':storedWebhookId', '#storedWebhookId'],
+  ['webhook_owner_id', ':storedOwner', '#storedOwner'],
 ];
 
 function defaultOwnerKeyChangedError() {
@@ -1772,26 +2013,34 @@ async function setGuildDefaultWebhookOwner(
   // authorize deletion for the prior owner, and sibling guilds may still share
   // it. A reference-aware reconciler is tracked in #1380.
 
-  const conditions = ['qurl_api_key = :storedApiKey'];
+  const names = { '#apiKey': 'qurl_api_key', '#updatedAt': 'updated_at' };
   const values = {
     ':woid': webhookOwnerId,
     ':u': nowIso(),
     ':storedApiKey': row.qurl_api_key,
+    ':present': true,
+    ':absent': false,
   };
-  for (const [field, placeholder] of DEFAULT_OWNER_CAS_FIELDS) {
-    if (Object.hasOwn(row, field)) {
-      conditions.push(`${field} = ${placeholder}`);
-      values[placeholder] = row[field];
-    } else {
-      conditions.push(`attribute_not_exists(${field})`);
-    }
+  for (const [field, placeholder, name] of DEFAULT_OWNER_CAS_FIELDS) {
+    const present = Object.hasOwn(row, field);
+    names[name] = field;
+    values[placeholder] = present ? row[field] : null;
+    values[`${placeholder}Present`] = present;
   }
 
   const update = {
     TableName: TABLES.guild_configs,
     Key: { guild_id: guildId },
-    ConditionExpression: conditions.join(' AND '),
-    UpdateExpression: 'REMOVE webhook_id, webhook_secret SET webhook_owner_id = :woid, updated_at = :u',
+    // Presence flags distinguish absence from stored null without interpolating attribute names.
+    ConditionExpression: '#apiKey = :storedApiKey AND ' +
+      '((:storedSecretPresent = :present AND #storedSecret = :storedSecret) OR ' +
+      '(:storedSecretPresent = :absent AND attribute_not_exists(#storedSecret))) AND ' +
+      '((:storedWebhookIdPresent = :present AND #storedWebhookId = :storedWebhookId) OR ' +
+      '(:storedWebhookIdPresent = :absent AND attribute_not_exists(#storedWebhookId))) AND ' +
+      '((:storedOwnerPresent = :present AND #storedOwner = :storedOwner) OR ' +
+      '(:storedOwnerPresent = :absent AND attribute_not_exists(#storedOwner)))',
+    UpdateExpression: 'REMOVE #storedWebhookId, #storedSecret SET #storedOwner = :woid, #updatedAt = :u',
+    ExpressionAttributeNames: names,
     ExpressionAttributeValues: values,
   };
   try {
@@ -1822,7 +2071,7 @@ async function setGuildDefaultWebhookOwner(
     if (!onlyKeyReencrypted) throw defaultOwnerKeyChangedError();
     // Retry once for unchanged plaintext with new encryption randomness. Keep
     // every webhook CAS predicate; a second concurrent mutation still fails,
-    // under the documented KEY_CHANGED code (recovery: re-run /qurl setup).
+    // under the documented KEY_CHANGED code (recovery: re-run /qurl-admin setup).
     await ddb.send(new UpdateCommand({
       ...update,
       ExpressionAttributeValues: { ...values, ':storedApiKey': latestRow.qurl_api_key },
@@ -1855,7 +2104,7 @@ async function clearGuildWebhookSubscription(guildId) {
 // propagation that fixes rotate-drift. RCU cost is acceptable on a
 // low-cardinality table.
 // TODO(#486): replace scanAll with a Query on the webhook_owner_id
-// GSI when guild_configs > ~10k rows. Every `/qurl setup` and OAuth
+// GSI when guild_configs > ~10k rows. Every `/qurl-admin setup` and OAuth
 // callback hits this via propagateGuildWebhookSubscription, so the
 // link-path cost is O(table_size) per call — same fix as the
 // 30s priming scan, single migration covers both.
@@ -1942,7 +2191,7 @@ async function propagateGuildWebhookSubscription(
 // Per-row decrypt-fail alarm-once tracker. A permanently-corrupt row
 // would otherwise emit 2880 audits/day (30s tick × 2 replicas).
 // Cleared per guildId on its next successful decrypt — so a row that
-// recovers (operator re-encrypts via /qurl setup or backfill) resets
+// recovers (operator re-encrypts via /qurl-admin setup or backfill) resets
 // and re-alarms if it breaks again.
 const _decryptAlarmedGuilds = new Set();
 
@@ -1970,7 +2219,7 @@ async function scanGuildSubscriptions() {
       // stay unprimed and every inbound webhook would 401. Log + emit
       // an audit so a CloudWatch metric-filter alarm can fire on
       // sustained decrypt failures (KMS key drift); backfill or
-      // /qurl setup re-encrypts the row.
+      // /qurl-admin setup re-encrypts the row.
       //
       // Alarm-once per guild_id per "outage": the audit fires on the
       // FIRST decrypt failure for this row and stays silent until a
@@ -2033,7 +2282,7 @@ async function scanGuildSubscriptions() {
 // `getStats()` against DDB is a paginated full-table Scan. Using
 // it at health-check cadence would
 // scale RCU cost with table size and amplify cost-per-instance in
-// any fleet. /metrics keeps the full aggregation — that's the right
+// any fleet. Default /metrics keeps the full aggregation — that's the right
 // home for it.
 async function healthCheck() {
   // Probe `guild_configs` rather than a higher-traffic table. It has
@@ -2059,7 +2308,7 @@ async function close() {
 module.exports = {
   // Stats
   getStats,
-  // QURL sends
+  // qURL sends
   recordQURLSend, recordQURLSendBatch, updateSendDMStatus, markSendDMDelivered,
   getRecentSends, markSendRevoking, markSendRevoked, isSendRevoked,
   saveSendConfig, getSendConfig, getSendResourceIds, getSendItems,
@@ -2068,11 +2317,11 @@ module.exports = {
   // View-counter render state (cross-replica fast-path, PR-B)
   saveSendConfirmState,
   getSendRenderState, incrementSendViewedCount, getSendViewedCount,
-  getSendRenderedCount, tryAdvanceRenderedCount, touchRenderedAt, tryClaimRenderAttempt, markConfirmTerminal,
-  // QURL views (webhook-fed)
+  getSendRenderedCount, tryAdvanceRenderedCount, touchRenderedAt, tryClaimRenderAttempt, markConfirmFastPathOff,
+  // qURL views (webhook-fed)
   recordQurlView, getQurlViews,
   // Guild configs
-  getGuildApiKey, setGuildApiKey, _removeGuildApiKeyRaw, getGuildConfig, getGuildConfigWithApiKey,
+  getGuildApiKey, setGuildApiKey, setDefaultGuildOwner, _removeGuildApiKeyRaw, getGuildConfig, getGuildConfigWithApiKey, getConnectorWebhookBinding,
   // Per-guild webhook subscriptions (BYOK view counter)
   setGuildWebhookSubscription, setGuildDefaultWebhookOwner, clearGuildWebhookSubscription,
   listCompleteGuildSubscriptionsByOwner, scanGuildSubscriptions, propagateGuildWebhookSubscription,
