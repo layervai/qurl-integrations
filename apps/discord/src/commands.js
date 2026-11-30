@@ -803,6 +803,8 @@ async function handleSetupModal(interaction, { flow_id }) {
   const logFields = {
     guild_id: interaction.guildId,
     configured_by: interaction.user.id,
+    // flow_id is a reusable slot; the modal interaction ID identifies this attempt.
+    setup_session_id: interaction.id,
   };
 
   // `String(...)` coerces any non-string return shape (a hypothetical
@@ -858,7 +860,7 @@ async function handleSetupModal(interaction, { flow_id }) {
 
   try {
     const binding = await prepareGuildOwnerBinding(interaction.guildId, identity.owner_id);
-    await db.setGuildApiKey(interaction.guildId, submittedKey, interaction.user.id, SETUP_VIA.PASTE, binding);
+    await db.setGuildApiKey(interaction.guildId, submittedKey, interaction.user.id, SETUP_VIA.PASTE, binding, interaction.id);
   } catch (err) {
     const status = qurlApiErrorStatus(err);
     const changed = err?.code === 'GUILD_SETUP_CHANGED' || err?.name === 'ConditionalCheckFailedException';
@@ -2119,6 +2121,15 @@ async function registerCommands({ rest, appId }) {
   });
 
   try {
+    if (!appId) {
+      // A resumed session has no READY metadata; use the bot token's application.
+      const application = await rest.get(Routes.oauth2CurrentApplication(), { signal: AbortSignal.timeout(5000) });
+      if (typeof application?.id !== 'string' || !/^\d{17,20}$/.test(application.id)) {
+        throw new Error('Discord did not return a valid application ID for command registration');
+      }
+      appId = application.id;
+    }
+
     if (config.GUILD_ID) {
       // Guild-scoped registration: commands appear instantly in just this
       // guild. Used by single-guild deployments where fast command
@@ -2142,8 +2153,10 @@ async function registerCommands({ rest, appId }) {
       });
     }
     logger.info('Slash commands registered.');
+    return true;
   } catch (error) {
     logger.error('Failed to register commands', { error: error.message });
+    return false;
   }
 }
 
