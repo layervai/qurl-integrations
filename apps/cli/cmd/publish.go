@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -204,7 +205,7 @@ owns the share and turns it off when it exits.`,
 					return err
 				}
 			}
-			access.UseHomepageTitle = sandboxHomepageName(opts.resolvedEndpoint, target, cmd.Flags().Changed("name"))
+			access.UseHomepageTitle = opts.deploymentHomepageName(target, cmd.Flags().Changed("name"))
 			if !access.UseHomepageTitle {
 				if access.Name, err = publishName(opts, cmd, name, connectorID, target); err != nil {
 					return err
@@ -1020,12 +1021,17 @@ func (o *globalOpts) applyPublishRule(cmd *cobra.Command, access *qurlapi.Publis
 	return nil
 }
 
-// sandboxHomepageName matches the Sandbox API that accepts use_homepage_title.
-// TODO(upstream-contract): Keep this in sync with the service's Sandbox gate.
-func sandboxHomepageName(endpoint string, target *publishTarget, hasName bool) bool {
-	return !hasName && target.kind == publishTargetRemote &&
+// Automatic homepage naming is an explicit capability of a private API profile.
+func (o *globalOpts) deploymentHomepageName(target *publishTarget, hasName bool) bool {
+	configured, _ := o.lookupEnv("QURL_HOMEPAGE_TITLE_API_ORIGIN")
+	origin, err := url.Parse(configured)
+	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
+		(origin.Path != "" && origin.Path != "/") || origin.RawQuery != "" || origin.Fragment != "" {
+		return false
+	}
+	return !o.productionEndpoint() && !hasName && target.kind == publishTargetRemote &&
 		strings.HasPrefix(strings.ToLower(target.original), "https://") &&
-		strings.EqualFold(strings.TrimRight(endpoint, "/"), "https://api.layerv.xyz")
+		strings.EqualFold(strings.TrimRight(o.resolvedEndpoint, "/"), strings.TrimRight(configured, "/"))
 }
 
 // publishName returns the public name when Sandbox automatic naming does not apply, checked against the

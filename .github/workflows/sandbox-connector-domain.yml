@@ -25,6 +25,7 @@ jobs:
     environment: cli-customer-journey
     env:
       QURL_ENDPOINT: ${{ secrets.QURL_JOURNEY_ENDPOINT }}
+      QURL_SANDBOX_CONNECTOR_DOMAIN: ${{ secrets.QURL_JOURNEY_CONNECTOR_DOMAIN }}
       QURL_JOURNEY_OWNER_ID: ${{ secrets.QURL_JOURNEY_OWNER_ID }}
       QURL_SHARING_RUN_ID: ${{ github.run_id }}
       QURL_SHARING_RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -41,7 +42,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$QURL_ENDPOINT" == 'https://api.layerv.xyz' ]]
+          python3 - <<'PYPROFILE'
+          import os, re
+          from urllib.parse import urlsplit
+          endpoint = urlsplit(os.environ['QURL_ENDPOINT'])
+          assert endpoint.scheme == 'https' and endpoint.hostname and endpoint.hostname != 'api.layerv.ai'
+          assert not endpoint.username and not endpoint.password and not endpoint.port
+          assert endpoint.path in ('', '/') and not endpoint.query and not endpoint.fragment
+          domain = os.environ['QURL_SANDBOX_CONNECTOR_DOMAIN']
+          assert len(domain) <= 253 and re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+', domain)
+          PYPROFILE
+          QURL_ENDPOINT="${QURL_ENDPOINT%/}"
           umask 077
           auth=$(mktemp "$RUNNER_TEMP/domain-auth.XXXXXX")
           response=$(mktemp "$RUNNER_TEMP/domain-response.XXXXXX")
@@ -55,7 +66,7 @@ jobs:
           [[ $(request "$QURL_ENDPOINT/v1/me") == 200 ]]
           jq -e --arg owner "$QURL_JOURNEY_OWNER_ID" \
             '.data.owner_id == $owner and .data.auth_type == "api_key"' "$response" >/dev/null
-          domain=connector-domain-ci-proof.layerv.xyz
+          domain="$QURL_SANDBOX_CONNECTOR_DOMAIN"
           endpoint="$QURL_ENDPOINT/v1/domains"
           status=$(request "$endpoint/$domain")
           case "$OPERATION:$status" in

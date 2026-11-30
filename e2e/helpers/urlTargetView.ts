@@ -8,8 +8,10 @@ import { observeBrowserCleanup, nativeCleanupDisposition } from './nativeBrowser
 export function isUrlTargetNavigation(value: string): boolean {
   try {
     const url = new URL(value);
+    const suffix = process.env.QURL_SANDBOX_TUNNEL_SUFFIX ?? '';
     return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
-      /^q-[a-z2-7]{52}\.qurl\.site\.layerv\.xyz$/.test(url.hostname) &&
+      /^\.[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(suffix) && url.hostname.endsWith(suffix) &&
+      /^q-[a-z2-7]{52}$/.test(url.hostname.slice(0, -suffix.length)) &&
       url.pathname === '/' && !url.search && !url.hash;
   } catch { return false; }
 }

@@ -557,8 +557,9 @@ in #1456 open until fleet adoption and the real browser install pass.
 ### Sandbox mint-failure audit canary
 
 `MINT_FAILURE_CANARY_ENABLED=true` enables a synthetic audit sample at process
-startup and once an hour, only when `QURL_ENDPOINT` has the sandbox host
-`api.layerv.xyz`. The flag defaults off. The canary uses the same failure audit
+startup and once an hour, only when the endpoint host is explicitly listed in
+`DETECT_EXTRA_NON_PROD_QURL_ENDPOINT_HOSTS`. The production API is always refused.
+The flag defaults off. The canary uses the same failure audit
 function as `/qurl send`, with `synthetic=true` and
 `send_id=TEST-mint-failure-canary`. It sends no Discord message and creates no
 qURL, resource, token or other authority. Shutdown stops its timer.

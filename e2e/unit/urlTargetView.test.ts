@@ -10,13 +10,20 @@ jest.mock('../helpers/nativeBrowserCleanup', () => ({
   ...jest.requireActual('../helpers/nativeBrowserCleanup'), observeBrowserCleanup: jest.fn(),
 }));
 
+const priorSuffix = process.env.QURL_SANDBOX_TUNNEL_SUFFIX;
+beforeEach(() => { process.env.QURL_SANDBOX_TUNNEL_SUFFIX = '.qurl.site.sandbox.example.test'; });
+afterEach(() => {
+  if (priorSuffix === undefined) delete process.env.QURL_SANDBOX_TUNNEL_SUFFIX;
+  else process.env.QURL_SANDBOX_TUNNEL_SUFFIX = priorSuffix;
+});
+
 test('URL-target navigation requires the observed exact Sandbox origin and root', () => {
-  const host = `q-${'a'.repeat(52)}.qurl.site.layerv.xyz`;
+  const host = `q-${'a'.repeat(52)}.qurl.site.sandbox.example.test`;
   expect(isUrlTargetNavigation(`https://${host}/`)).toBe(true);
   for (const value of [
     `http://${host}/`, `https://${host}.evil.test/`, `https://user@${host}/`,
     `https://${host}:444/`, `https://${host}/views/foo`, `https://${host}/?token=x`,
-    `https://${host}/#secret`, 'https://qurl.link.layerv.xyz/',
+    `https://${host}/#secret`, 'https://link.sandbox.example.test/',
     'https://example.com/', 'invalid',
   ]) expect(isUrlTargetNavigation(value)).toBe(false);
 });
@@ -28,7 +35,7 @@ test('navigation cannot pass on an error body or substitute for authenticated de
   const ownership = { resource_id: 'owned', qurl_id: 'q_owned', expires_at: '2030-01-01T00:00:00Z' };
   const frame = {};
   const page = (body: unknown, status = 200, contentType: string | null = 'application/json',
-    navigation = true, mainFrame = true, url = `https://q-${'a'.repeat(52)}.qurl.site.layerv.xyz/`) => {
+    navigation = true, mainFrame = true, url = `https://q-${'a'.repeat(52)}.qurl.site.sandbox.example.test/`) => {
     const candidate = {
       status: () => status, headers: () => contentType === null ? {} : ({ 'content-type': contentType }), json: async () => body,
       url: () => url, frame: () => mainFrame ? frame : {},
@@ -54,7 +61,7 @@ test('navigation cannot pass on an error body or substitute for authenticated de
     expect(await resolveUrlTargetViaQurlLink(page({ status: 'healthy' }, 200, 'application/json', false), 'test-link', ownership)).toBe(false);
     expect(await resolveUrlTargetViaQurlLink(page({ status: 'healthy' }, 200, 'application/json', true, false), 'test-link', ownership)).toBe(false);
     expect(await resolveUrlTargetViaQurlLink(page({ status: 'healthy' }, 200, 'application/json', true, true,
-      `https://q-${'a'.repeat(52)}.qurl.site.layerv.xyz/.well-known/qurl/session`), 'test-link', ownership)).toBe(false);
+      `https://q-${'a'.repeat(52)}.qurl.site.sandbox.example.test/.well-known/qurl/session`), 'test-link', ownership)).toBe(false);
     const failed = page(null);
     jest.mocked(failed.goto).mockRejectedValue(new Error('private capability URL'));
     await expect(resolveUrlTargetViaQurlLink(failed, 'test-link', ownership)).rejects.toThrow(/^URL-target navigation failed$/);
@@ -74,5 +81,12 @@ test('navigation cannot pass on an error body or substitute for authenticated de
     if (previous === undefined) delete process.env.QURL_OWNERSHIP_RECEIPTS;
     else process.env.QURL_OWNERSHIP_RECEIPTS = previous;
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('URL-target navigation refuses a missing or malformed private tunnel pin', () => {
+  for (const suffix of ['', 'qurl.site.sandbox.example.test', '.qurl.site/sandbox']) {
+    process.env.QURL_SANDBOX_TUNNEL_SUFFIX = suffix;
+    expect(isUrlTargetNavigation(`https://q-${'a'.repeat(52)}.qurl.site.sandbox.example.test/`)).toBe(false);
   }
 });

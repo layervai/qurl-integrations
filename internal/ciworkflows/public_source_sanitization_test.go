@@ -321,7 +321,7 @@ func sanitizeFindings(rel, text string) []string {
 	var findings []string
 	// Some SDK trust-policy fixtures need an owned apex; an explicit example
 	// label keeps them synthetic without weakening that independent policy.
-	for _, host := range sanitizePreProdHost.FindAllString(text, -1) {
+	for _, host := range sanitizePreProdHost.FindAllString(strings.ReplaceAll(text, `\.`, `.`), -1) {
 		if slices.Contains(strings.Split(strings.ToLower(host), "."), "example") {
 			continue
 		}
@@ -376,6 +376,7 @@ func TestSanitizeFindingsCatchesBarePrivateRepoNames(t *testing.T) {
 		flag bool
 	}{
 		{name: "private endpoint", rel: file, text: "https://api." + "layerv" + ".xyz", flag: true},
+		{name: "escaped hostname regexp", rel: file, text: `api\.` + "layerv" + `\.xyz`, flag: true},
 		{name: "private tunnel suffix", rel: file, text: ".qurl.site." + "layerv" + ".ai", flag: true},
 		{name: "production host", rel: file, text: "https://api.layerv.ai", flag: false},
 		{name: "reserved example host", rel: file, text: "https://api.sandbox.example.com", flag: false},
