@@ -91,6 +91,8 @@
 //                                               // already-full selection.
 //                                               // Mutually exclusive
 //                                               // with massMentionDenied.
+//     roleMentionsDenied:   [<role_id>, ...],
+//     partialMemberCache:   { cachedCount, totalCount } | null,
 //   }
 //
 // `ids` is deduped, capped at `config.QURL_SEND_MAX_RECIPIENTS` (the
@@ -227,9 +229,9 @@ function isBotMember(member) {
 // Resolve a list of mention tokens (raw "<@..>" / "<@&..>" / `@everyone`)
 // to a flat user-ID list with the cap + bot filter applied. Returns
 // `{ ids, invalidTokens, cappedCount, massMentionDenied, massMentionExpanded,
-//    roleMentionsDenied, partialCache, partialMemberCache }`;
+//    roleMentionsDenied, partialMemberCache }`;
 // `partialMemberCache` holds cached/total member counts only for an allowed
-// @everyone attempt with known incomplete coverage; `partialCache` flags it.
+// @everyone attempt with known incomplete coverage.
 // never throws on parse errors — invalid tokens always land in
 // `invalidTokens` for caller-side surfacing. Sender is NOT filtered —
 // self-send is supported; the confirm-card renderer surfaces a neutral
@@ -275,7 +277,7 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
   // an empty result rather than throwing. Caller branches on
   // `ids.length === 0` to decide whether to render the recipient picker.
   if (raw == null || typeof raw !== 'string') {
-    return { ids: [], invalidTokens: [], cappedCount: 0, massMentionDenied: false, massMentionExpanded: false, partialCache: false, partialMemberCache: null, roleMentionsDenied: [] };
+    return { ids: [], invalidTokens: [], cappedCount: 0, massMentionDenied: false, massMentionExpanded: false, partialMemberCache: null, roleMentionsDenied: [] };
   }
   // Mirror the `raw` guard for `interaction` so a null/undefined
   // caller-bug surfaces as an empty result instead of a TypeError
@@ -283,7 +285,7 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
   // a clearer crash site for "no caller context"; the parser
   // doesn't gain anything by failing here.
   if (interaction == null) {
-    return { ids: [], invalidTokens: [], cappedCount: 0, massMentionDenied: false, massMentionExpanded: false, partialCache: false, partialMemberCache: null, roleMentionsDenied: [] };
+    return { ids: [], invalidTokens: [], cappedCount: 0, massMentionDenied: false, massMentionExpanded: false, partialMemberCache: null, roleMentionsDenied: [] };
   }
   // Length-cap BEFORE regex matching to keep the global-flag iteration
   // bounded under adversarial input. The /g flag scans linearly but
@@ -313,7 +315,7 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
     }
   }
   if (input.length === 0) {
-    return { ids: [], invalidTokens: [], cappedCount: 0, massMentionDenied: false, massMentionExpanded: false, partialCache: false, partialMemberCache: null, roleMentionsDenied: [] };
+    return { ids: [], invalidTokens: [], cappedCount: 0, massMentionDenied: false, massMentionExpanded: false, partialMemberCache: null, roleMentionsDenied: [] };
   }
 
   // seen dedupes explicit expansions and accepted cache IDs; ids is bounded.
@@ -707,7 +709,7 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
 
   // Preserve mode selection: @everyone had room and the cache had a human.
   // Denied, cold, or already-full explicit selections leave this false.
-  return { ids: finalIds, invalidTokens, cappedCount, massMentionDenied, massMentionExpanded, partialCache: partialMemberCache !== null, partialMemberCache, roleMentionsDenied };
+  return { ids: finalIds, invalidTokens, cappedCount, massMentionDenied, massMentionExpanded, partialMemberCache, roleMentionsDenied };
 }
 
 // `isVoiceChannelType` is the same voice/stage-voice predicate the
@@ -720,6 +722,7 @@ function isVoiceChannelType(type) {
   return type === VOICE_CHANNEL_TYPE || type === STAGE_VOICE_CHANNEL_TYPE;
 }
 
+// TODO(upstream-contract): discord.js memberCount and cache.size include bots.
 // Capture coverage before selection; a later gateway update must not hide a partial pick.
 function getPartialMemberCache(guild) {
   const cachedCount = guild?.members?.cache?.size;

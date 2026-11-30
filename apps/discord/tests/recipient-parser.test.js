@@ -666,7 +666,6 @@ describe('parseRecipientMentions — @everyone (allowMassMention)', () => {
     const int = makeInteraction({ users: { '101': {}, '102': {} } });
     int.guild.memberCount = total;
     const result = parseRecipientMentions('@everyone', int, { allowMassMention: allowed });
-    expect(result.partialCache).toBe(partial);
     expect(result.partialMemberCache).toEqual(partial ? { cachedCount: 2, totalCount: 10 } : null);
   });
 
@@ -674,16 +673,15 @@ describe('parseRecipientMentions — @everyone (allowMassMention)', () => {
     const int = makeInteraction();
     int.guild.memberCount = 10;
     const result = parseRecipientMentions('@everyone', int, { allowMassMention: true });
-    expect(result.partialCache).toBe(true);
     expect(result.partialMemberCache).toEqual({ cachedCount: 0, totalCount: 10 });
   });
 
   test('partial cache is absent for DMs and explicit mentions', () => {
     const int = makeInteraction({ users: { '101': {} } });
     int.guild.memberCount = 10;
-    expect(parseRecipientMentions('<@101>', int).partialCache).toBe(false);
+    expect(parseRecipientMentions('<@101>', int).partialMemberCache).toBeNull();
     int.guild = null;
-    expect(parseRecipientMentions('@everyone', int, { allowMassMention: true }).partialCache).toBe(false);
+    expect(parseRecipientMentions('@everyone', int, { allowMassMention: true }).partialMemberCache).toBeNull();
   });
 
   test('allowed: expands to all non-bot guild members', () => {
@@ -833,7 +831,6 @@ describe('parseRecipientMentions — result-shape contract', () => {
       'invalidTokens',
       'massMentionDenied',
       'massMentionExpanded',
-      'partialCache',
       'partialMemberCache',
       'roleMentionsDenied',
     ]);

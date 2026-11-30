@@ -4756,7 +4756,7 @@ async function handleQurlSlashSend(interaction, params) {
       unresolvedIds: resolved.unresolvedIds,
       transientFailureIds: resolved.transientFailureIds,
       droppedBots,
-      partialMemberCache: parsed.partialCache && !isDmContext ? parsed.partialMemberCache : null,
+      partialMemberCache: isDmContext ? null : parsed.partialMemberCache,
       massMentionDenied: parsed.massMentionDenied && !isDmContext,
       roleMentionsDeniedNames,
     });
