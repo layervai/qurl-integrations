@@ -1450,9 +1450,8 @@ const { parseIPv4Octets, ipv4LocalScope, ipv6LocalScope } = require('../src/util
 // adds a production hostname, this list moves with it.
 //
 // `api.layerv.ai` is pinned as an exact HOST and deliberately not as a parent
-// domain: `api.staging.example.layerv.ai` is a legitimate non-production endpoint (see
-// connector.js's DETECT_TUNNEL_NON_PROD_QURL_ENDPOINT_HOSTS), so a
-// domain-wide rule would misfile staging as production.
+// domain: a deployment-configured staging host can be under the same parent.
+// A domain-wide rule would misfile that host as production.
 // `get.qurl.link` is also matched by the `qurl.link` domain rule below; it is
 // pinned here as a literal because this set mirrors config.js's production
 // fallbacks verbatim, and the drift test asserts against exactly those.

@@ -1144,6 +1144,7 @@ async function start() {
   if (!isShuttingDown) {
     mintFailureCanaryTimer = startMintFailureCanary({
       enabled: config.MINT_FAILURE_CANARY_ENABLED, endpoint: config.QURL_ENDPOINT,
+      // Use the same explicit non-production API profile as detect.
       allowedEndpointHosts: config.DETECT_EXTRA_NON_PROD_QURL_ENDPOINT_HOSTS,
     });
   }

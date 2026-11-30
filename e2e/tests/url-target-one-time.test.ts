@@ -24,7 +24,7 @@ suite('URL-target one-use', () => {
 
   beforeAll(async () => {
     origins = sandboxOrigins();
-    if (process.env.MINT_API_URL !== api || process.env.QURL_NATIVE_CLEANUP_ENABLED !== '1') {
+    if (process.env.QURL_NATIVE_CLEANUP_ENABLED !== '1') {
       throw new Error('URL-target one-use test requires the reviewed Sandbox ownership/cleanup configuration');
     }
     await checkOwnershipConfig();

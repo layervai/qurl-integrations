@@ -6,7 +6,7 @@ const cases = [undefined, '/objects/owned-input-probe', '/?x=%2e/%2f', '/objects
 export async function runTargetPathInput(seedChild: string, bearer: string, journalPath: string, apiOrigin: string): Promise<void> {
   let origin: URL;
   try { origin = new URL(apiOrigin); } catch { throw new Error('Explicit HTTPS API origin required'); }
-  if (origin.protocol !== 'https:' || !origin.hostname || origin.username || origin.password || origin.href !== `${origin.origin}/`) {
+  if (origin.protocol !== 'https:' || !origin.hostname || origin.hostname === 'api.layerv.ai' || origin.username || origin.password || origin.href !== `${origin.origin}/`) {
     throw new Error('Explicit HTTPS API origin required');
   }
   const API = origin.origin;
