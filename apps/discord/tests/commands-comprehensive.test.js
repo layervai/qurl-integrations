@@ -94,7 +94,7 @@ jest.mock('../src/connector', () => ({
 const mockCreateOneTimeLink = jest.fn();
 const mockGetResourceStatus = jest.fn();
 jest.mock('../src/qurl', () => ({
-  getIdentity: jest.fn().mockResolvedValue({ owner_id: 'synthetic-owner' }),
+  getIdentity: jest.fn().mockResolvedValue({ owner_id: 'synthetic-owner', auth_type: 'api_key', api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] } }),
   createOneTimeLink: mockCreateOneTimeLink,
   getResourceStatus: mockGetResourceStatus,
 }));
@@ -188,6 +188,27 @@ describe('registerCommands', () => {
     };
     await registerCommands({ rest, appId: 'app-123', guilds: new Map() });
     expect(rest.put).toHaveBeenCalled();
+  });
+
+  it('resolves the authenticated application when a resumed session has no READY metadata', async () => {
+    const rest = { get: jest.fn().mockResolvedValue({ id: '1491271781716197426' }), put: jest.fn().mockResolvedValue([]) };
+    expect(await registerCommands({ rest, appId: null })).toBe(true);
+    expect(rest.get).toHaveBeenCalledWith('/oauth2/applications/@me', { signal: expect.any(AbortSignal) });
+    expect(rest.put).toHaveBeenCalledWith(expect.stringContaining('/applications/1491271781716197426/'), expect.any(Object));
+  });
+
+  it.each([{}, { id: null }, { id: '../other-application' }])('does not register without a valid authenticated application: %j', async application => {
+    const rest = { get: jest.fn().mockResolvedValue(application), put: jest.fn() };
+    expect(await registerCommands({ rest, appId: null })).toBe(false);
+    expect(require('../src/logger').error).toHaveBeenCalledWith('Failed to register commands', expect.objectContaining({ error: expect.any(String) }));
+    expect(rest.put).not.toHaveBeenCalled();
+  });
+
+  it('does not register if authenticated application lookup fails', async () => {
+    const rest = { get: jest.fn().mockRejectedValue(new Error('unavailable')), put: jest.fn() };
+    expect(await registerCommands({ rest, appId: null })).toBe(false);
+    expect(require('../src/logger').error).toHaveBeenCalledWith('Failed to register commands', expect.objectContaining({ error: expect.any(String) }));
+    expect(rest.put).not.toHaveBeenCalled();
   });
 
   it('logs error when rest.put rejects', async () => {
@@ -1584,6 +1605,7 @@ describe('handleSetupModal (dispatcher path)', () => {
 
   function makeModalInteraction(overrides = {}) {
     return {
+      id: 'setup-modal-123',
       user: { id: 'user-1' },
       guildId: 'guild-1',
       channelId: 'ch-1',
@@ -1603,7 +1625,10 @@ describe('handleSetupModal (dispatcher path)', () => {
   });
   beforeEach(() => {
     mockDeleteFlow.mockResolvedValue({ deleted: true });
-    global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200 });
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200,
+      json: async () => ({ data: { owner_id: 'owner-verified', auth_type: 'api_key',
+        api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] } } }),
+    });
   });
   afterAll(() => {
     global.fetch = originalFetch;
@@ -1643,7 +1668,7 @@ describe('handleSetupModal (dispatcher path)', () => {
   it('reports a temporary identity outage without claiming an owner conflict', async () => {
     mockDb.getGuildConfigWithApiKey.mockResolvedValueOnce({ qurl_api_key: 'saved-key' });
     require('../src/qurl').getIdentity
-      .mockResolvedValueOnce({ owner_id: 'synthetic-owner' })
+      .mockResolvedValueOnce({ owner_id: 'synthetic-owner', auth_type: 'api_key', api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] } })
       .mockRejectedValueOnce(Object.assign(new Error('Unavailable'), { status: 503 }));
     const interaction = makeModalInteraction();
     await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
@@ -1667,7 +1692,7 @@ describe('handleSetupModal (dispatcher path)', () => {
   it.each([401, 403])('keeps a legacy saved-key rejection %s distinct from a bad submitted key', async (status) => {
     mockDb.getGuildConfigWithApiKey.mockResolvedValueOnce({ qurl_api_key: 'saved-key' });
     require('../src/qurl').getIdentity
-      .mockResolvedValueOnce({ owner_id: 'synthetic-owner' })
+      .mockResolvedValueOnce({ owner_id: 'synthetic-owner', auth_type: 'api_key', api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] } })
       .mockRejectedValueOnce(Object.assign(new Error('old key rejected'), { status }));
     const interaction = makeModalInteraction();
     await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
@@ -1688,13 +1713,37 @@ describe('handleSetupModal (dispatcher path)', () => {
     expect(require('../src/qurl').getIdentity).toHaveBeenCalledWith(VALID_KEY, 'guild-1');
     expect(mockDb.setGuildApiKey).toHaveBeenCalledWith(
       'guild-1', VALID_KEY, 'user-1', 'paste',
-      { ownerId: 'synthetic-owner', expectedApiKey: null },
+      { ownerId: 'synthetic-owner', expectedApiKey: null }, 'setup-modal-123'
     );
     expect(interaction.editReply).toHaveBeenCalledWith(
       expect.objectContaining({
         content: expect.stringContaining('qURL is now configured'),
       }),
     );
+  });
+
+  it('rejects a read-only key with an actionable setup message', async () => {
+    require('../src/qurl').getIdentity.mockResolvedValueOnce({
+      owner_id: 'owner-verified', auth_type: 'api_key',
+      api_key: { kind: 'api_key', scopes: ['qurl:read'] },
+    });
+    const interaction = makeModalInteraction();
+    await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
+    expect(mockDb.setGuildApiKey).not.toHaveBeenCalled();
+    expect(interaction.editReply).toHaveBeenCalledWith({
+      content: expect.stringContaining('read and write access'),
+    });
+  });
+
+  it('distinguishes modal submissions that reuse a flow slot while preserving owner binding', async () => {
+    const params = { flow_id: '0:1#guild-1#ch-1#user-1' };
+    await handleSetupModal(makeModalInteraction({ id: 'setup-modal-first' }), params);
+    await handleSetupModal(makeModalInteraction({ id: 'setup-modal-second' }), params);
+    expect(mockDb.setGuildApiKey.mock.calls.map(call => call[5])).toEqual(['setup-modal-first', 'setup-modal-second']);
+    expect(mockDb.setGuildApiKey.mock.calls.every(call => call[4]?.ownerId === 'synthetic-owner')).toBe(true);
+    for (const id of ['setup-modal-first', 'setup-modal-second']) {
+      expect(require('../src/logger').info).toHaveBeenCalledWith('Guild API key configured', expect.objectContaining({ setup_session_id: id }));
+    }
   });
 
   it('skips work when deleteFlow loses dedup race', async () => {

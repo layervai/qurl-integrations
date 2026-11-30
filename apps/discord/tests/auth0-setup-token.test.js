@@ -1,20 +1,19 @@
 process.env.AUTH0_DOMAIN = 'layerv-test.auth0.com';
 process.env.AUTH0_CLIENT_ID = 'test-client-id';
-const mockJwks = jest.fn();
-jest.mock('jose', () => ({
-  ...jest.requireActual('jose'),
-  createRemoteJWKSet: () => mockJwks,
-}));
-const { generateKeyPair, SignJWT } = require('jose');
 const { verifyAuth0IdToken } = require('../src/utils/auth0-jwks');
 let privateKey;
+let SignJWT;
 const now = Math.floor(Date.now() / 1000);
 const binding = { nonce: 'flow-nonce', startedAt: now - 10 };
 
 beforeAll(async () => {
-  const keys = await generateKeyPair('RS256');
+  const jose = await import('jose');
+  const keys = await jose.generateKeyPair('RS256');
   privateKey = keys.privateKey;
-  mockJwks.mockResolvedValue(keys.publicKey);
+  SignJWT = jose.SignJWT;
+  jest.unstable_mockModule('jose', () => ({
+    ...jose, createRemoteJWKSet: () => async () => keys.publicKey,
+  }));
 });
 
 async function tokenWithout(missing) {

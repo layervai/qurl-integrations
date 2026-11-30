@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ const (
 	testTeamID            = "T123ABCDEF"
 	testUserID            = "U_ADMIN1"
 	testAuth0ClientID     = "client-id"
-	testKeyID             = "k_1"
+	testKeyID             = "key_Aa0123456789"
 	testKeyPrefix         = "lv_live_abcd"
 	testAPIKey            = "lv_live_abcd1234"
 	testOldAPIKey         = "lv_live_oldkey1234"
@@ -217,6 +218,25 @@ func TestMintReplacementAndPersistDependencyAuthFailureAuditWiring(t *testing.T)
 	assertDependencyAuthFailureAudit(t,
 		requireAuditRoute(t, logs(), "oauth_callback_replacement_mint"),
 		"oauth_callback_replacement_mint", http.MethodPost, testAPIKeysPath, http.StatusForbidden, testInsufficientScope, "req_replacement_mint")
+}
+
+func TestRevokeOrphanKeyAsyncLogsInvalidID(t *testing.T) {
+	logs := captureDefaultSlogJSON(t)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	minter := &HTTPAPIKeyMinter{BaseURL: server.URL, HTTPClient: server.Client()}
+	revokeOrphanKeyAsync(minter, "access-token", "key_invalid", testTeamID)
+	if requests.Load() != 0 {
+		t.Fatal("invalid ID reached upstream")
+	}
+	records := logs()
+	if len(records) != 1 || records[0]["msg"] != "oauth/callback orphan-key revoke failed" || records[0]["error"] != "revoke api key: invalid key_id" {
+		t.Fatalf("missing orphan cleanup warning: %#v", records)
+	}
 }
 
 func TestRevokeOrphanKeyAsyncDependencyAuthFailureAuditWiring(t *testing.T) {
@@ -1543,24 +1563,22 @@ type fakeAdminStore struct {
 	mu        sync.Mutex
 	gotTeamID string
 	gotOwner  string
-	gotSeed   string
 	calls     int
 	err       error
 }
 
-func (f *fakeAdminStore) BindWorkspace(_ context.Context, m *WorkspaceMapping, seedAdmin string) error {
+func (f *fakeAdminStore) BindWorkspace(_ context.Context, m *WorkspaceMapping) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
 	f.gotTeamID = m.TeamID
 	f.gotOwner = m.OwnerID
-	f.gotSeed = seedAdmin
 	return f.err
 }
 
 // TestCallbackSeedsAdminOnBind fences the load-bearing collapse: a
 // successful /qurl setup must call BindWorkspace with the verified
-// state's userID as seedAdmin and the Auth0 sub as OwnerID. Without
+// state's Slack userID as OwnerID. Without
 // this, the workspace gets an API key but no admin row — every
 // subsequent /qurl admin command would reply "you are not an admin."
 func TestCallbackSeedsAdminOnBind(t *testing.T) {
@@ -1587,16 +1605,13 @@ func TestCallbackSeedsAdminOnBind(t *testing.T) {
 	}
 	// OwnerID is the Slack user ID of the /setup invoker (workspace
 	// owner in the LayerV admin model). It must equal verified.UserID
-	// — the same value as seedAdmin — by construction at first bind.
+	// and supplies both the owner and original admin seed at first bind.
 	// The id_token sub claim is still required at OAuth-callback time
 	// (verifier runs upstream of this) but no longer persisted; the
 	// security gate it provides is still in place via the
 	// `qurlSub == ""` check in checkBindAllowed.
 	if admin.gotOwner != testUserID {
 		t.Errorf("BindWorkspace OwnerID: got %q want %q (must equal verified.UserID — the Slack user who ran /setup)", admin.gotOwner, testUserID)
-	}
-	if admin.gotSeed != testUserID {
-		t.Errorf("BindWorkspace seedAdmin: got %q want %q (must come from verified state's userID)", admin.gotSeed, testUserID)
 	}
 }
 
@@ -2742,8 +2757,8 @@ func TestCallbackBindSucceedsThenMintFails(t *testing.T) {
 	}
 	assertOAuthErrorPage(t, rec, "Couldn't connect qURL")
 	admin.mu.Lock()
-	if admin.calls != 1 || admin.gotSeed != testUserID {
-		t.Errorf("first attempt: BindWorkspace must run BEFORE mint and seed the admin row (calls=%d seed=%q)", admin.calls, admin.gotSeed)
+	if admin.calls != 1 || admin.gotOwner != testUserID {
+		t.Errorf("first attempt: BindWorkspace must run BEFORE mint and seed the admin row (calls=%d owner=%q)", admin.calls, admin.gotOwner)
 	}
 	admin.mu.Unlock()
 	store.mu.Lock()
@@ -3079,5 +3094,123 @@ func TestCallbackLegacyRotationHealsRowForNextRotation(t *testing.T) {
 	minter.revokeMu.Unlock()
 	if len(revoked) != 1 || revoked[0] != healed.KeyID {
 		t.Errorf("second rotation must revoke the healed key_id %q, got %#v", healed.KeyID, revoked)
+	}
+}
+
+func (f *fakeWorkspaceStore) SetInitialAPIKeyWithMetadata(ctx context.Context, ws, key, keyID, prefix, account, by string) error {
+	f.mu.Lock()
+	conflict := f.existingKey != "" && f.existingKeyID != "" && f.existingKeyID != keyID
+	f.mu.Unlock()
+	if conflict {
+		return auth.ErrWorkspaceAPIKeyConflict
+	}
+	return f.SetAPIKeyWithMetadata(ctx, ws, key, keyID, prefix, account, by)
+}
+
+// overlappingSetupStore holds both mints at the save boundary, then picks one winner.
+type overlappingSetupStore struct {
+	*fakeWorkspaceStore
+	arrived  int
+	ready    chan struct{}
+	winnerMu sync.Mutex
+	winner   string
+}
+
+func (s *overlappingSetupStore) SetInitialAPIKeyWithMetadata(ctx context.Context, _, _, keyID, _, _, _ string) error {
+	s.winnerMu.Lock()
+	s.arrived++
+	if s.arrived == 2 {
+		close(s.ready)
+	}
+	s.winnerMu.Unlock()
+	select {
+	case <-s.ready:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	s.winnerMu.Lock()
+	defer s.winnerMu.Unlock()
+	if s.winner != "" && s.winner != keyID {
+		return auth.ErrWorkspaceAPIKeyConflict
+	}
+	s.winner = keyID
+	return nil
+}
+
+func TestOverlappingLegacySetupRevokesOnlyLosingKey(t *testing.T) {
+	cfg, base, _ := newCallbackCfgStoreMinter(t)
+	store := &overlappingSetupStore{fakeWorkspaceStore: base, ready: make(chan struct{})}
+	tracker := &countingTracker{}
+	cfg.Provider = store
+	cfg.AsyncTracker = tracker
+	minters := []*fakeMinter{
+		{apiKey: "secret-1", keyID: "key-1", keyPrefix: "prefix-1"},
+		{apiKey: "secret-2", keyID: "key-2", keyPrefix: "prefix-2"},
+	}
+	var wg sync.WaitGroup
+	results := make(chan bool, 2)
+	for _, minter := range minters {
+		attempt := cfg
+		attempt.Minter = minter
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, ok := mintAndPersist(httptest.NewRecorder(), attempt, "access", testTeamID, testUserID, "account")
+			results <- ok
+		}()
+	}
+	wg.Wait()
+	tracker.wg.Wait()
+	close(results)
+	successes := 0
+	for ok := range results {
+		if ok {
+			successes++
+		}
+	}
+	if successes != 1 {
+		t.Fatalf("successful saves = %d, want 1", successes)
+	}
+	for _, minter := range minters {
+		if minter.keyID == store.winner {
+			if len(minter.revokedKeys) != 0 {
+				t.Fatal("saved key was revoked")
+			}
+		} else if len(minter.revokedKeys) != 1 || minter.revokedKeys[0] != minter.keyID {
+			t.Fatalf("losing key was not revoked: %v", minter.revokedKeys)
+		}
+	}
+}
+
+func TestMintAndPersistReportsSetupConflict(t *testing.T) {
+	for _, binding := range []bool{false, true} {
+		t.Run(strconv.FormatBool(binding), func(t *testing.T) {
+			logs := captureDefaultSlogJSON(t)
+			cfg, store, minter := newCallbackCfgStoreMinter(t)
+			store.setErr = auth.ErrWorkspaceAPIKeyConflict
+			minter.bindingBacked = binding
+			tracker := &countingTracker{}
+			cfg.AsyncTracker = tracker
+			rec := httptest.NewRecorder()
+			_, ok := mintAndPersist(rec, cfg, "access", testTeamID+"\r\nforged", testUserID, testAdminSub)
+			tracker.wg.Wait()
+			records := logs()
+			if len(records) != 1 || records[0]["team_id"] != testTeamID+"forged" {
+				t.Fatalf("conflict log must strip line breaks: %#v", records)
+			}
+			if ok || rec.Code != http.StatusConflict {
+				t.Fatalf("ok=%t status=%d", ok, rec.Code)
+			}
+			if !strings.Contains(rec.Body.String(), "Another setup attempt saved") {
+				t.Fatalf("missing conflict guidance: %s", rec.Body.String())
+			}
+			want := 1
+			if binding {
+				want = 0
+			}
+			if len(minter.revokedKeys) != want {
+				t.Fatalf("revoke calls=%v want=%d", minter.revokedKeys, want)
+			}
+		})
 	}
 }

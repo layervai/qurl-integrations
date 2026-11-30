@@ -624,7 +624,14 @@ describe('/qurl-admin status — admin-offboarding nudge (#185)', () => {
       memberFetchBehavior: async () => ({ id: 'admin-original' }),
     });
 
-    await handleCommand(interaction);
+    const config = require('../src/config');
+    const previousGlobalKey = config.QURL_API_KEY;
+    config.QURL_API_KEY = 'synthetic-global-fallback';
+    try {
+      await handleCommand(interaction);
+    } finally {
+      config.QURL_API_KEY = previousGlobalKey;
+    }
 
     const replyContent = interaction._editReply.mock.calls[0][0].content;
     expect(replyContent).toContain('`/qurl-admin setup`');
