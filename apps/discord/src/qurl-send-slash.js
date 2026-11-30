@@ -6863,7 +6863,7 @@ async function handleConfirmNoteModal(interaction, { flow_id, row }) {
         components: [],
       }).catch(logIgnoredDiscordErr);
     }
-    if (!rawCapped) return undefined;
+    if (!personalMessageRaw) return undefined;
     const recovery = {
       content: `Your typed note (copy and paste it when you retry):\n\`\`\`\n${rawCapped}\n\`\`\``,
       flags: MessageFlags.Ephemeral,

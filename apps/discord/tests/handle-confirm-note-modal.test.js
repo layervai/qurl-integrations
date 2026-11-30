@@ -3,6 +3,7 @@ const {
   makeInteraction,
   mockTransitionFlow, mockLoadFlow, SEND_STAGE_AWAITING_CONFIRM,
 } = require('./helpers/qurl-send-fixtures');
+const { PERSONAL_MESSAGE_INPUT_MAX } = require('../src/qurl-send-slash');
 
 describe('handleConfirmNoteModal', () => {
   const basePayload = {
@@ -149,7 +150,7 @@ describe('handleConfirmNoteModal', () => {
 
   test('a maximum-length Unicode note stays within the Discord message limit', async () => {
     mockTransitionFlow.mockResolvedValueOnce({ result: 'conflict' });
-    const raw = '🌍'.repeat(280);
+    const raw = '🌍'.repeat(PERSONAL_MESSAGE_INPUT_MAX);
     const int = makeModalInteraction({ inputValue: raw });
     await handleConfirmNoteModal(int, { flow_id: 'fid', row: { payload: basePayload, version: 1 } });
     const recovery = int.followUp.mock.calls[0][0];
@@ -157,8 +158,8 @@ describe('handleConfirmNoteModal', () => {
     expect(recovery.content.length).toBeLessThanOrEqual(2000);
   });
 
-  test.each(['conflict', 'not_found'])('%s does not recover an empty or whitespace-only note', async (result) => {
-    for (const inputValue of ['', '  \n\t']) {
+  test.each(['conflict', 'not_found'])('%s does not recover an empty or invisible note', async (result) => {
+    for (const inputValue of ['', '  \n\t', '\u200b\u200b']) {
       mockTransitionFlow.mockResolvedValueOnce({ result });
       const int = makeModalInteraction({ inputValue });
       await handleConfirmNoteModal(int, { flow_id: 'fid', row: { payload: payloadWithNote, version: 1 } });
