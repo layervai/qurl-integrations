@@ -74,30 +74,38 @@
 //
 // Output shape:
 //   {
-//     ids:                  [<user_id>, ...],   // deduped, cap-applied
+//     ids:                  [<user_id>, ...],   // all deduped candidates
 //     invalidTokens:        [<raw_token>, ...], // pre-escaped (see above)
-//     cappedCount:          <number>,           // 0 if not capped; else
-//                                               // `total_pre_cap - cap`
+//     cappedCount:          0,                  // deprecated; caller caps after resolution
+//     partialMemberCache:   { cachedCount, totalCount } | null, // non-null when a group
+//                                               // expansion sees an incomplete cache
+//     roleMentionsDenied:   [<role_id>, ...],    // roles rejected by permission gates
 //     massMentionDenied:    <boolean>,          // true when @everyone
 //                                               // appeared but the caller
 //                                               // denied via the
 //                                               // `allowMassMention` opt
-//     massMentionExpanded:  <boolean>,          // allowed, had room before
-//                                               // the full cache walk,
-//                                               // and saw a human (even
-//                                               // if already selected).
-//                                               // False for a denied,
-//                                               // cold, all-bot, or
-//                                               // already-full selection.
+//     massMentionExpanded:  <boolean>,          // true iff @everyone was
+//                                               // allowed AND the walk
+//                                               // iterated at least one
+//                                               // non-bot member from
+//                                               // `members.cache` (the
+//                                               // member may already be
+//                                               // in `ids` via a prior
+//                                               // named mention — dedup
+//                                               // happens inside
+//                                               // the Set; the flag
+//                                               // records that the
+//                                               // expansion ran, not
+//                                               // that it added new
+//                                               // entries). False when
+//                                               // cache was cold or all-bot.
 //                                               // Mutually exclusive
 //                                               // with massMentionDenied.
 //   }
 //
-// `ids` is deduped, capped at `config.QURL_SEND_MAX_RECIPIENTS` (the
-// same per-send cap the in-channel form enforces), and excludes bots
-// (matches the form's bot rejection). The invoking user IS allowed as
-// a recipient — self-send is a supported use case (test the link
-// before forwarding, cross-device handoff, etc.).
+// `ids` contains every deduped candidate from the bounded input and allowed
+// cached expansions. Cached bots are removed here; uncached bots are filtered
+// after resolution. Self-send remains supported. The caller owns the final cap.
 //
 // Role expansion uses interaction.guild.members.cache via discord.js's
 // `Role.members` getter, which filters the guild's member cache for
@@ -111,9 +119,6 @@
 // vs `role.members.size` when they diverge, and the user-facing copy
 // should say "expanded N members" so users notice if a role appears
 // to expand to far fewer recipients than they expect.
-
-const config = require('./config');
-const logger = require('./logger');
 
 // Capture group is the snowflake ID. Discord IDs are 17-20 digit
 // integers; the regex is intentionally loose on length (matches any
@@ -210,12 +215,6 @@ const MAX_SLASH_OPTION_LENGTH = Math.floor(MAX_INPUT_LENGTH / SLASH_OPTION_HEADR
 // width and don't need it.
 const MAX_INVALID_TOKEN_LENGTH = 256;
 
-// Cap-overshoot logging threshold: above this multiple of the cap,
-// escalate the log level from `debug` to `warn`. The signal is "user
-// pasted an untrimmed list" (vs the more common "typed too many"),
-// which oncall benefits from seeing as a pattern.
-const MASSIVE_OVERSHOOT_MULTIPLIER = 2;
-
 // Single-source the GuildMember-shape bot check used by every
 // expansion path (direct user mention, role expansion, @everyone
 // expansion). A future discord.js rename of `.user.bot` only needs
@@ -225,8 +224,10 @@ function isBotMember(member) {
 }
 
 // Resolve a list of mention tokens (raw "<@..>" / "<@&..>" / `@everyone`)
-// to a flat user-ID list with the cap + bot filter applied. Returns
-// `{ ids, invalidTokens, cappedCount, massMentionDenied, roleMentionsDenied }`;
+// to all candidate user IDs with cached bots filtered. The caller resolves
+// uncached users, filters bots, then applies its recipient cap. Returns
+// `{ ids, invalidTokens, cappedCount, massMentionDenied, massMentionExpanded,
+//    roleMentionsDenied, partialMemberCache }`;
 // never throws on parse errors — invalid tokens always land in
 // `invalidTokens` for caller-side surfacing. Sender is NOT filtered —
 // self-send is supported; the confirm-card renderer surfaces a neutral
@@ -272,7 +273,7 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
   // an empty result rather than throwing. Caller branches on
   // `ids.length === 0` to decide whether to render the recipient picker.
   if (raw == null || typeof raw !== 'string') {
-    return { ids: [], invalidTokens: [], cappedCount: 0, massMentionDenied: false, massMentionExpanded: false, roleMentionsDenied: [] };
+    return { ids: [], invalidTokens: [], cappedCount: 0, massMentionDenied: false, massMentionExpanded: false, partialMemberCache: null, roleMentionsDenied: [] };
   }
   // Mirror the `raw` guard for `interaction` so a null/undefined
   // caller-bug surfaces as an empty result instead of a TypeError
@@ -280,7 +281,7 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
   // a clearer crash site for "no caller context"; the parser
   // doesn't gain anything by failing here.
   if (interaction == null) {
-    return { ids: [], invalidTokens: [], cappedCount: 0, massMentionDenied: false, massMentionExpanded: false, roleMentionsDenied: [] };
+    return { ids: [], invalidTokens: [], cappedCount: 0, massMentionDenied: false, massMentionExpanded: false, partialMemberCache: null, roleMentionsDenied: [] };
   }
   // Length-cap BEFORE regex matching to keep the global-flag iteration
   // bounded under adversarial input. The /g flag scans linearly but
@@ -310,35 +311,19 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
     }
   }
   if (input.length === 0) {
-    return { ids: [], invalidTokens: [], cappedCount: 0, massMentionDenied: false, massMentionExpanded: false, roleMentionsDenied: [] };
+    return { ids: [], invalidTokens: [], cappedCount: 0, massMentionDenied: false, massMentionExpanded: false, partialMemberCache: null, roleMentionsDenied: [] };
   }
 
-  // seen dedupes explicit expansions and accepted cache IDs; ids is bounded.
-  // Cache-only overflow is counted separately because cache keys are unique.
+  // Keep all candidates: uncached bots must not consume the send's human slots.
   const seen = new Set();
-  const ids = new Set();
   const invalidTokens = [];
   const guild = interaction.guild;
-  // `cap > 0` is guaranteed by the `intEnv(..., { minPositive: true })`
-  // validator on QURL_SEND_MAX_RECIPIENTS in config.js — if the env
-  // override ever flipped to ≤ 0, that validator would crash boot,
-  // not silently produce an empty result here.
-  const cap = config.QURL_SEND_MAX_RECIPIENTS;
-
-  // Mark an ID as considered: dedupe via `seen`, add to `ids` only
-  // while under cap. Role-contribution detection lives in the role
-  // loop's `usable` counter — see comment there.
-  function consider(id) {
-    if (seen.has(id)) return;
-    seen.add(id);
-    if (ids.size < cap) ids.add(id);
-  }
 
   // Detect-and-strip `@everyone` BEFORE the mention passes so the
   // token doesn't leak into the residue (which would U+200B-defuse
   // it into `invalidTokens` regardless of allow/deny). The actual
   // expansion runs LAST (after user + role mentions), so explicit
-  // mentions get cap priority. Detect-via-replace (compare strings)
+  // mentions get priority. Detect-via-replace (compare strings)
   // instead of `.test()` so the shared module-scope `/g` regex's
   // `lastIndex` doesn't carry state across calls.
   let massMentionDenied = false;
@@ -368,7 +353,7 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
     // filtered bots.
     const member = guild?.members?.cache?.get(id);
     if (isBotMember(member)) continue;
-    consider(id);
+    seen.add(id);
   }
 
   // Role expansion: missing role / empty role / DM-context guild
@@ -411,8 +396,11 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
   // pattern as invalidRoleIds above.
   const roleMentionsDenied = [];
   const roleMentionsDeniedIds = new Set();
+  const visitedRoleIds = new Set();
   for (const m of input.matchAll(ROLE_MENTION_RE)) {
     const roleId = m[1];
+    if (visitedRoleIds.has(roleId)) continue;
+    visitedRoleIds.add(roleId);
     // `<@&{guildId}>` is Discord's wire form for the @everyone role —
     // the @everyone role's ID always equals `guild.id`. Semantically
     // this is the same action as the `@everyone` text token, so route
@@ -467,22 +455,13 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
     // already direct-mentioned still contributes — dedupe counts).
     // Drives ONLY the "no usable members" → invalidTokens branch
     // below: empty role / bots-only role. Critically, `usable++` runs
-    // BEFORE the seen-check inside `consider`, so the "fully-duplicate
-    // role isn't useless" test catches a future refactor reversing
-    // that order.
+    // before deduplication, so a fully duplicated role is still usable.
     //
-    // Intentionally NO `ids.size >= cap` early-break here (unlike the
-    // channel-expansion loop): role expansion walks
-    // every member so `consider()` can grow `seen` past the cap,
-    // giving downstream `cappedCount` an accurate "you typed 55, we
-    // kept 25" signal. Early-breaking would zero out cappedCount
-    // because seen never grows past cap once break fires. Pinned by
-    // the "cappedCount accounts for role-expansion overflow" test.
     let usable = 0;
     for (const [memberId, roleMember] of members) {
       if (isBotMember(roleMember)) continue;
       usable++;
-      consider(memberId);
+      seen.add(memberId);
     }
     if (usable === 0) {
       // Role had members but they were all filtered out as bots.
@@ -494,7 +473,7 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
 
   // Channel expansion: voice / stage-voice channels expand to their
   // currently-connected non-bot member set. Runs BEFORE @everyone so
-  // explicit channel mentions claim cap slots first. `channel.members`
+  // explicit channel mentions keep priority. `channel.members`
   // reads the voice-state cache, which is only populated when the
   // `GuildVoiceStates` gateway intent is declared (pinned by the boot
   // canary in discord.js).
@@ -511,8 +490,11 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
   // (stage channels with thousands of audience members) needs to
   // revisit this.
   const invalidChannelIds = new Set();
+  const visitedChannelIds = new Set();
   for (const m of input.matchAll(CHANNEL_MENTION_RE)) {
     const channelId = m[1];
+    if (visitedChannelIds.has(channelId)) continue;
+    visitedChannelIds.add(channelId);
     const channel = guild?.channels?.cache?.get(channelId);
     if (!channel) {
       pushInvalidIfNew(invalidChannelIds, channelId, m[0]);
@@ -562,63 +544,35 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
       pushInvalidIfNew(invalidChannelIds, channelId, m[0]);
       continue;
     }
-    // Voice expansion keeps cache insertion order and stops at the cap.
-    //
-    // `capHit` separates "no usable members" (empty / bots-only) from
-    // "cap was already filled by earlier expansions, voice silently
-    // no-ops" — the latter must NOT push to invalidTokens, since the
-    // channel itself was perfectly valid; the cap just had no room.
-    //
-    // Loop ordering: cap check FIRST (avoid wasting cycles after the
-    // cap fills on a bot-heavy channel), then bot filter (a bot at
-    // index N where ids.size === cap-1 correctly skips without
-    // claiming the last slot), then consider. Reversing cap-vs-bot
-    // order would let a bot's `continue` hide the cap fill.
-    //
-    // Intentionally DIVERGES from the role-expansion loop above
-    // (which has no early-break): role expansion preserves the
-    // `cappedCount` overshoot signal by walking every member;
-    // voice/stage expansion can have ~10k-member iteration cost,
-    // and the user's mental model for "everyone in this voice
-    // channel" doesn't need a precise overshoot count the way
-    // `<@&role>` does.
     let usable = 0;
-    let capHit = false;
     for (const [memberId, channelMember] of members) {
-      if (ids.size >= cap) { capHit = true; break; }
       if (isBotMember(channelMember)) continue;
       usable++;
-      consider(memberId);
+      seen.add(memberId);
     }
-    if (usable === 0 && !capHit) {
+    if (usable === 0) {
       pushInvalidIfNew(invalidChannelIds, channelId, m[0]);
     }
   }
 
   // @everyone expansion runs LAST so explicit mentions (user / role /
-  // channel) get cap priority. If the user typed
-  // `@everyone <@uncachedUser>`, the direct mention claims a cap slot
-  // first, and @everyone fills the remainder. Reversing this order
+  // channel) keep priority. If the user typed
+  // `@everyone <@uncachedUser>`, the direct mention comes first. Reversing this order
   // silently drops explicit mentions when the cache is partial.
   let massMentionExpanded = false;
-  let everyoneOverflow = 0;
-  const seenBeforeEveryone = seen.size;
+  let partialMemberCache = null;
   if (everyonePresent && allowMassMention) {
+    partialMemberCache = getPartialMemberCache(guild);
     const everyoneMembers = guild?.members?.cache;
     if (everyoneMembers) {
-      // TODO(upstream-contract): discord.js keeps members.cache keyed by member ID.
-      // Exact counts require O(cache) work; only the loaded snapshot is counted.
-      // Explicit mentions keep priority, then cache order fills the remaining slots.
-      // Cache order can change between runs (#324). Do not await in this walk.
-      // Count overflow without retaining cache-only IDs.
-      const hadCapacityForEveryone = ids.size < cap;
+      // TODO(upstream-contract): discord.js members.cache is keyed by member ID
+      // and keeps insertion order; this synchronous walk cannot interleave gateway events.
+      // The caller caps only after user resolution.
+      // A partial cache still expands only the members it contains.
       for (const [memberId, member] of everyoneMembers) {
         if (isBotMember(member)) continue;
-        // Preserve mode selection when explicit mentions already filled the cap.
-        if (hadCapacityForEveryone) massMentionExpanded = true;
-        if (seen.has(memberId)) continue;
-        if (ids.size < cap) consider(memberId);
-        else everyoneOverflow++;
+        seen.add(memberId);
+        massMentionExpanded = true;
       }
     }
   }
@@ -684,25 +638,17 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
     invalidTokens.push(escaped);
   }
 
-  // Explicit overflow stays in seen; cache-only overflow is counted without
-  // retaining IDs. The output never exceeds cap.
-  // The back-half re-enforces the cap too; surfacing `cappedCount`
-  // here lets the caller say "I kept N of M — drop these or split"
-  // before they hit Send rather than waiting for the back-half error.
-  const finalIds = [...ids];
-  const cappedCount = seen.size - ids.size + everyoneOverflow;
-  if (cappedCount > 0) {
-    const logFn = seenBeforeEveryone > cap * MASSIVE_OVERSHOOT_MULTIPLIER
-      ? logger.warn
-      : logger.debug;
-    logFn('recipient-parser: capping recipient list at QURL_SEND_MAX_RECIPIENTS', {
-      uniqueCount: seen.size + everyoneOverflow, cap, cappedCount,
-    });
-  }
-
-  // Preserve mode selection: @everyone had room and the cache had a human.
-  // Denied, cold, or already-full explicit selections leave this false.
-  return { ids: finalIds, invalidTokens, cappedCount, massMentionDenied, massMentionExpanded, roleMentionsDenied };
+  const finalIds = [...seen];
+  // `massMentionExpanded` was set inside the @everyone walk above
+  // (true iff the walk iterated at least one non-bot member —
+  // `seen` dedups internally, so a mixed-mentions input still
+  // sets the flag). Surfacing it lets callers route the slash-text
+  // "@everyone" path into RECIPIENT_MODE_EVERYONE without duplicating
+  // the regex-match-and-permission-check (or reaching past the parser
+  // to detect the `<@&{guildId}>` wire form). False when the user typed
+  // @everyone but lacked permission (the denied path lands on
+  // `massMentionDenied` instead) or when the cache was cold or all-bot.
+  return { ids: finalIds, invalidTokens, cappedCount: 0, massMentionDenied, massMentionExpanded, partialMemberCache, roleMentionsDenied };
 }
 
 // `isVoiceChannelType` is the same voice/stage-voice predicate the
@@ -715,7 +661,18 @@ function isVoiceChannelType(type) {
   return type === VOICE_CHANNEL_TYPE || type === STAGE_VOICE_CHANNEL_TYPE;
 }
 
+// TODO(upstream-contract): discord.js memberCount and cache.size include bots.
+// Capture coverage before selection; a later gateway update must not hide a partial pick.
+function getPartialMemberCache(guild) {
+  const cachedCount = guild?.members?.cache?.size;
+  const totalCount = guild?.memberCount;
+  return Number.isSafeInteger(cachedCount) && cachedCount >= 0
+    && Number.isSafeInteger(totalCount) && totalCount > cachedCount
+    ? { cachedCount, totalCount } : null;
+}
+
 module.exports = {
+  getPartialMemberCache,
   parseRecipientMentions,
   isVoiceChannelType,
   isBotMember,

@@ -516,6 +516,7 @@ describe('flow-state.transitionFlow', () => {
   });
 
   test('set_expires_at writes new expiry; extended=true when new > prior', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: { stage: 'a', version: 1, expires_at: futureExpiry() } });
     const priorExpires = futureExpiry(600);
     const newExpiry = futureExpiry(1800);
     ddbMock.on(UpdateCommand).resolves({ Attributes: { stage: 'a', expires_at: priorExpires } });
@@ -540,6 +541,7 @@ describe('flow-state.transitionFlow', () => {
   });
 
   test('set_expires_at that SHORTENS the lifetime emits extended=false (honest forensics)', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: { stage: 'a', version: 1, expires_at: futureExpiry() } });
     const priorExpires = futureExpiry(3600);
     const shorterExpiry = futureExpiry(600);
     ddbMock.on(UpdateCommand).resolves({ Attributes: { stage: 'a', expires_at: priorExpires } });
@@ -562,6 +564,7 @@ describe('flow-state.transitionFlow', () => {
   });
 
   test('set_expires_at equal to prior emits extended=false (strict > semantics)', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: { stage: 'a', version: 1, expires_at: futureExpiry() } });
     const sameExpiry = futureExpiry(600);
     ddbMock.on(UpdateCommand).resolves({ Attributes: { stage: 'a', expires_at: sameExpiry } });
 
@@ -624,7 +627,20 @@ describe('flow-state.transitionFlow', () => {
       { flow_id: 'id', expires_at_type: warnType });
   });
 
+  test('legacy recipient renewal fences the exact payload while converting to canonical form', async () => {
+    const priorPayload = encrypt(JSON.stringify({ recipientIds: ['u1'], recipientAliases: { u1: 'Alias' } }));
+    ddbMock.on(GetCommand).resolves({ Item: { stage: 'a', version: 1, expires_at: futureExpiry(), payload: priorPayload } });
+    ddbMock.on(UpdateCommand).resolves({ Attributes: { stage: 'a', expires_at: futureExpiry() } });
+    const result = await flowState.transitionFlow('id', 1, { stage_to: 'b', terminal: false, set_expires_at: futureExpiry(1800) });
+    expect(result.result).toBe('success');
+    const input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
+    expect(input.ConditionExpression).toContain('#p = :expected_payload');
+    expect(input.ExpressionAttributeValues[':expected_payload']).toBe(priorPayload);
+    expect(JSON.parse(decrypt(input.ExpressionAttributeValues[':payload']))).toEqual({ recipients: [{ id: 'u1', alias: 'Alias' }] });
+  });
+
   test('an omitted prior expiry cannot inflate extension audit', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: { stage: 'a', version: 1, expires_at: futureExpiry() } });
     ddbMock.on(UpdateCommand).resolves({ Attributes: { stage: 'a' } });
     await flowState.transitionFlow('id', 1, { stage_to: 'b', terminal: false, set_expires_at: futureExpiry() });
     expect(logger.audit).toHaveBeenCalledWith(AUDIT_EVENTS.FLOW_TRANSITION,

@@ -41,6 +41,7 @@ const {
 
 const { encryptOrPlaintext, encrypt, decrypt } = require('../utils/crypto');
 const logger = require('../logger');
+const { guildSenderKey } = require('../utils/guild-sender-key');
 const {
   DM_STATUS,
   AUDIT_EVENTS,
@@ -66,7 +67,7 @@ class SendConfigRevokedError extends Error {
 
 function transactionGuardConditionFailed(err, guardCount) {
   // CancellationReasons are positional. recordQURLSendBatch builds guarded
-  // transactions with all ConditionCheck items first, so only the first
+  // transactions with all config guard items first, so only the first
   // guardCount reasons may represent revoked/deleted/sender-mismatch state.
   return err?.name === 'TransactionCanceledException'
     && Array.isArray(err.CancellationReasons)
@@ -242,6 +243,7 @@ async function recordQURLSend(send) {
   }));
 }
 
+// Callers must validate guildSenderKey before minting links for these history rows.
 function qurlSendBatchItem(s, createdAt) {
   // qurl_id is sparsely written so an empty/missing value (e.g.
   // a future emit path that doesn't surface it) doesn't pollute
@@ -274,7 +276,69 @@ function qurlSendBatchItem(s, createdAt) {
     // TODO(upstream-contract): qurl_sends retains history; this field must not be a TTL.
     Item.expires_at = s.expiresAt;
   }
+  Item.guild_sender_id = guildSenderKey(s.guildId === '' ? null : s.guildId ?? null, s.senderDiscordId);
   return Item;
+}
+
+class SendRecipientLimitError extends Error {
+  constructor(sendId, limit, count) {
+    super('This send has reached its recipient capacity');
+    this.name = 'SendRecipientLimitError';
+    this.code = 'SEND_RECIPIENT_LIMIT';
+    this.sendId = sendId;
+    this.remaining = Math.max(0, limit - count);
+  }
+}
+
+async function readSendRecipientCount(sendId, sender, signal) {
+  const { Item: row } = await ddb.send(new GetCommand({
+    TableName: TABLES.qurl_send_configs, Key: { send_id: sendId }, ConsistentRead: true,
+    ProjectionExpression: 'sender_discord_id, recipient_count, revoking_at, revoked_at',
+  }), { abortSignal: signal });
+  if (!row || row.sender_discord_id !== sender || Object.hasOwn(row, 'revoking_at') || Object.hasOwn(row, 'revoked_at')) {
+    throw new SendConfigRevokedError(sendId);
+  }
+  if (!Object.hasOwn(row, 'recipient_count')) return undefined;
+  if (!Number.isSafeInteger(row.recipient_count) || row.recipient_count < 0) {
+    throw new Error('Send recipient capacity is invalid');
+  }
+  return row.recipient_count;
+}
+
+async function ensureSendRecipientCount(sendId, sender, limit) {
+  const signal = AbortSignal.timeout(10_000);
+  const existing = await readSendRecipientCount(sendId, sender, signal);
+  if (existing !== undefined) return existing;
+  let count = 0;
+  let key;
+  // Legacy rows need one strong count, not a retained array of recipient data.
+  // shortcut: stop after 100 pages; migrate larger legacy sends offline.
+  for (let page = 0; page < 100; page++) {
+    const result = await ddb.send(new QueryCommand({
+      TableName: TABLES.qurl_sends, ConsistentRead: true, Select: 'COUNT',
+      KeyConditionExpression: 'send_id = :sid', ExpressionAttributeValues: { ':sid': sendId },
+      Limit: Math.min(1000, limit - count + 1), ...(key ? { ExclusiveStartKey: key } : {}),
+    }), { abortSignal: signal });
+    if (!Number.isSafeInteger(result.Count) || result.Count < 0) throw new Error('Send recipient count could not be confirmed');
+    count += result.Count;
+    key = result.LastEvaluatedKey && Object.keys(result.LastEvaluatedKey).length ? result.LastEvaluatedKey : undefined;
+    if (!key || count > limit) break;
+  }
+  if (key && count <= limit) throw new Error('Legacy send recipient count exceeded its read budget');
+  try {
+    await ddb.send(new UpdateCommand({
+      TableName: TABLES.qurl_send_configs, Key: { send_id: sendId },
+      UpdateExpression: 'SET recipient_count = :count',
+      ConditionExpression: 'sender_discord_id = :sender AND attribute_not_exists(revoking_at) AND attribute_not_exists(revoked_at) AND attribute_not_exists(recipient_count)',
+      ExpressionAttributeValues: { ':sender': sender, ':count': count },
+    }), { abortSignal: signal });
+    return count;
+  } catch (err) {
+    if (err?.name !== 'ConditionalCheckFailedException') throw err;
+    const current = await readSendRecipientCount(sendId, sender, signal);
+    if (current === undefined) throw new Error('Send recipient capacity could not be initialized');
+    return current;
+  }
 }
 
 async function recordQURLSendBatch(sends, options = {}) {
@@ -292,6 +356,10 @@ async function recordQURLSendBatch(sends, options = {}) {
   // look like several distinct events to consumers.
   const now = nowIso();
   const requireSendConfigUnrevoked = options.requireSendConfigUnrevoked === true;
+  const maxRecipients = options.maxRecipients;
+  if (maxRecipients !== undefined && (!requireSendConfigUnrevoked || !Number.isSafeInteger(maxRecipients) || maxRecipients < 1)) {
+    throw new Error('maxRecipients requires a positive safe integer and a guarded send');
+  }
 
   if (!requireSendConfigUnrevoked) {
     // Default path for initial sends: keep the cheaper BatchWriteItem flow.
@@ -347,25 +415,36 @@ async function recordQURLSendBatch(sends, options = {}) {
   }
 
   const sendIds = [...senderMap.keys()];
-  // Keep ConditionChecks before Puts. The cancellation-reason parser above
+  const recipientAdds = new Map(sendIds.map(id => [id, sends.filter(row => row.sendId === id).length]));
+  if (maxRecipients !== undefined) {
+    for (const sendId of sendIds) {
+      const count = await ensureSendRecipientCount(sendId, senderMap.get(sendId), maxRecipients);
+      if (count > maxRecipients - recipientAdds.get(sendId)) throw new SendRecipientLimitError(sendId, maxRecipients, count);
+    }
+  }
+  // Keep config guards before Puts. The cancellation-reason parser above
   // relies on this guard-first order to map ConditionalCheckFailed reasons
   // back to the send ids that lost the revoke/delete/sender-mismatch race.
   const TransactItems = [
-    ...sendIds.map(sendId => ({
-      ConditionCheck: {
-        TableName: TABLES.qurl_send_configs,
-        Key: { send_id: sendId },
-        // Missing config rows, revoking/revoked rows, and sender mismatches all
-        // fail closed here. Add Recipients already read the config row; if
-        // it disappears before persistence, do not create recipient rows.
+    ...sendIds.map(sendId => {
+      const guard = {
+        TableName: TABLES.qurl_send_configs, Key: { send_id: sendId },
         ConditionExpression: 'sender_discord_id = :sender AND attribute_not_exists(revoking_at) AND attribute_not_exists(revoked_at)',
         ExpressionAttributeValues: { ':sender': senderMap.get(sendId) },
-      },
-    })),
+      };
+      if (maxRecipients === undefined) return { ConditionCheck: guard };
+      return { Update: {
+        ...guard, UpdateExpression: 'ADD recipient_count :adding',
+        ConditionExpression: 'sender_discord_id = :sender AND attribute_not_exists(revoking_at) AND attribute_not_exists(revoked_at) AND recipient_count <= :remaining',
+        ExpressionAttributeValues: { ...guard.ExpressionAttributeValues,
+          ':adding': recipientAdds.get(sendId), ':remaining': maxRecipients - recipientAdds.get(sendId) },
+      } };
+    }),
     ...sends.map(s => ({
       Put: {
         TableName: TABLES.qurl_sends,
         Item: qurlSendBatchItem(s, now),
+        ...(maxRecipients === undefined ? {} : { ConditionExpression: 'attribute_not_exists(recipient_discord_id)' }),
       },
     })),
   ];
@@ -379,7 +458,19 @@ async function recordQURLSendBatch(sends, options = {}) {
       // the config guard means revoked/deleted/sender-mismatch state won the
       // race, even if other transaction items also report transient reasons.
       if (transactionGuardConditionFailed(err, sendIds.length)) {
-        throw new SendConfigRevokedError(transactionConditionFailedSendIds(err, sendIds));
+        const failed = transactionConditionFailedSendIds(err, sendIds);
+        if (maxRecipients !== undefined) {
+          for (const sendId of failed) {
+            const count = await readSendRecipientCount(sendId, senderMap.get(sendId), AbortSignal.timeout(3000));
+            if (count === undefined) throw new Error('Send recipient capacity could not be confirmed');
+            if (count > maxRecipients - recipientAdds.get(sendId)) throw new SendRecipientLimitError(sendId, maxRecipients, count);
+          }
+        }
+        throw new SendConfigRevokedError(failed);
+      }
+      if (maxRecipients !== undefined && err?.name === 'TransactionCanceledException'
+          && err.CancellationReasons?.slice(sendIds.length).some(reason => reason?.Code === 'ConditionalCheckFailed')) {
+        throw Object.assign(new Error('A selected recipient already belongs to this send'), { code: 'SEND_RECIPIENT_EXISTS' });
       }
       if (attempt < MAX_RETRIES && transactionWriteRetryable(err)) {
         await new Promise(resolve => setTimeout(resolve, 50 * Math.pow(2, attempt)));
@@ -1069,11 +1160,16 @@ async function markSendRevoked(sendId, senderDiscordId, { signal } = {}) {
 async function saveSendConfig({
   sendId, senderDiscordId, resourceType, connectorResourceId, actualUrl,
   expiresIn, personalMessage, locationName, attachmentName,
-  attachmentContentType, attachmentUrl, selfDestructSeconds,
+  attachmentContentType, attachmentUrl, selfDestructSeconds, recipientCount,
 }) {
+  if (recipientCount !== undefined && (!Number.isSafeInteger(recipientCount) || recipientCount < 0)) {
+    throw new Error('recipientCount must be a non-negative safe integer');
+  }
   const encryptedUrl = attachmentUrl ? encryptOrPlaintext(attachmentUrl) : null;
   await ddb.send(new PutCommand({
     TableName: TABLES.qurl_send_configs,
+    // A replay must not reset capacity or remove a revoke barrier.
+    ConditionExpression: 'attribute_not_exists(send_id)',
     Item: {
       send_id: sendId,
       sender_discord_id: senderDiscordId,
@@ -1087,6 +1183,7 @@ async function saveSendConfig({
       attachment_content_type: attachmentContentType ?? null,
       attachment_url: encryptedUrl,
       self_destruct_seconds: selfDestructSeconds ?? null,
+      ...(recipientCount === undefined ? {} : { recipient_count: recipientCount }),
       // The view-counter render state (interaction_token, expected_count,
       // confirm_base_msg, confirm_expires_at, confirm_qurl_ids) is written
       // SEPARATELY by saveSendConfirmState AFTER the initial editReply —
@@ -1600,7 +1697,7 @@ function bestEffortLog(emit) {
 // Emits qurl_setup_admin_changed when a landed setGuildApiKey write rebinds an
 // already-configured guild. `prior` holds only non-secret fields derived from
 // the write's UPDATED_OLD attributes. It never throws.
-function auditSetupAdminChange(prior, { guildId, configuredBy, door }) {
+function auditSetupAdminChange(prior, { guildId, configuredBy, door, setupSessionId }) {
   // The write has landed: nothing here may surface as a write failure (or
   // qurl-oauth.js would revoke the key it just stored), and any failure,
   // including an ID coercion, leaves an error line instead of vanishing.
@@ -1623,6 +1720,8 @@ function auditSetupAdminChange(prior, { guildId, configuredBy, door }) {
       // healthy rebind when old_admin_id or prior_configured_at is null.
       prior_had_key: priorHadKey,
       via: door,
+      // Paste interaction ID or OAuth minted key_id; correlation only, never a metric dimension.
+      setup_session_id: typeof setupSessionId === 'string' ? setupSessionId : null,
       // configured_at is the guild's stable first-setup time. updated_at is the
       // last write of any kind (webhook writes stamp it too), not the binding's
       // age; it is a control: always overwritten here, so non-null with a null
@@ -1639,7 +1738,7 @@ function auditSetupAdminChange(prior, { guildId, configuredBy, door }) {
 
 // `via` names the setup door. `binding` carries the verified ownerId and the
 // prior plaintext expectedApiKey (or null), checked again before conditional write.
-async function setGuildApiKey(guildId, apiKey, configuredBy, via, binding) {
+async function setGuildApiKey(guildId, apiKey, configuredBy, via, binding, setupSessionId) {
   if (['__default_owner__', '__connector_webhook__'].includes(guildId)) throw new Error('Reserved guild owner metadata key');
   const door = normalizeSetupVia(via);
   // Validate on every call so caller drift (including a forgotten argument)
@@ -1707,7 +1806,16 @@ async function setGuildApiKey(guildId, apiKey, configuredBy, via, binding) {
     configuredAt: prior.configured_at,
     updatedAt: prior.updated_at,
     hadKey: 'qurl_api_key' in prior,
-  }, { guildId, configuredBy, door });
+  }, { guildId, configuredBy, door, setupSessionId });
+  if ('qurl_api_key' in prior) {
+    bestEffortLog(() => logger.audit(AUDIT_EVENTS.QURL_SETUP_KEY_ROTATED, {
+      guild_id: guildId,
+      configured_by: configuredBy ? String(configuredBy) : null,
+      via: door,
+      prior_configured_at: prior.configured_at ?? null,
+      prior_updated_at: prior.updated_at ?? null,
+    }));
+  }
 }
 
 async function setDefaultGuildOwner(verifiedOwnerId) {
@@ -1736,6 +1844,12 @@ async function _removeGuildApiKeyRaw(guildId) {
     Key: { guild_id: guildId },
     ReturnValues: 'ALL_OLD',
   }));
+  if (res.Attributes) {
+    bestEffortLog(() => logger.audit(AUDIT_EVENTS.QURL_SETUP_CONFIG_DELETED, {
+      guild_id: guildId,
+      configured_by: res.Attributes.configured_by ? String(res.Attributes.configured_by) : null,
+    }));
+  }
   return !!res.Attributes;
 }
 
@@ -1836,9 +1950,9 @@ function decryptDefaultOwnerGuildApiKey(ciphertext) {
 
 // Webhook attributes the default-owner conversion must see unchanged.
 const DEFAULT_OWNER_CAS_FIELDS = [
-  ['webhook_secret', ':storedSecret'],
-  ['webhook_id', ':storedWebhookId'],
-  ['webhook_owner_id', ':storedOwner'],
+  ['webhook_secret', ':storedSecret', '#storedSecret'],
+  ['webhook_id', ':storedWebhookId', '#storedWebhookId'],
+  ['webhook_owner_id', ':storedOwner', '#storedOwner'],
 ];
 
 function defaultOwnerKeyChangedError() {
@@ -1899,26 +2013,34 @@ async function setGuildDefaultWebhookOwner(
   // authorize deletion for the prior owner, and sibling guilds may still share
   // it. A reference-aware reconciler is tracked in #1380.
 
-  const conditions = ['qurl_api_key = :storedApiKey'];
+  const names = { '#apiKey': 'qurl_api_key', '#updatedAt': 'updated_at' };
   const values = {
     ':woid': webhookOwnerId,
     ':u': nowIso(),
     ':storedApiKey': row.qurl_api_key,
+    ':present': true,
+    ':absent': false,
   };
-  for (const [field, placeholder] of DEFAULT_OWNER_CAS_FIELDS) {
-    if (Object.hasOwn(row, field)) {
-      conditions.push(`${field} = ${placeholder}`);
-      values[placeholder] = row[field];
-    } else {
-      conditions.push(`attribute_not_exists(${field})`);
-    }
+  for (const [field, placeholder, name] of DEFAULT_OWNER_CAS_FIELDS) {
+    const present = Object.hasOwn(row, field);
+    names[name] = field;
+    values[placeholder] = present ? row[field] : null;
+    values[`${placeholder}Present`] = present;
   }
 
   const update = {
     TableName: TABLES.guild_configs,
     Key: { guild_id: guildId },
-    ConditionExpression: conditions.join(' AND '),
-    UpdateExpression: 'REMOVE webhook_id, webhook_secret SET webhook_owner_id = :woid, updated_at = :u',
+    // Presence flags distinguish absence from stored null without interpolating attribute names.
+    ConditionExpression: '#apiKey = :storedApiKey AND ' +
+      '((:storedSecretPresent = :present AND #storedSecret = :storedSecret) OR ' +
+      '(:storedSecretPresent = :absent AND attribute_not_exists(#storedSecret))) AND ' +
+      '((:storedWebhookIdPresent = :present AND #storedWebhookId = :storedWebhookId) OR ' +
+      '(:storedWebhookIdPresent = :absent AND attribute_not_exists(#storedWebhookId))) AND ' +
+      '((:storedOwnerPresent = :present AND #storedOwner = :storedOwner) OR ' +
+      '(:storedOwnerPresent = :absent AND attribute_not_exists(#storedOwner)))',
+    UpdateExpression: 'REMOVE #storedWebhookId, #storedSecret SET #storedOwner = :woid, #updatedAt = :u',
+    ExpressionAttributeNames: names,
     ExpressionAttributeValues: values,
   };
   try {

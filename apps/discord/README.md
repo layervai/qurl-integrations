@@ -248,6 +248,53 @@ Verify active and inactive namespaces after old tasks drain. Old tasks can
 register old commands again while running. Discord clients may cache prior
 registrations; the dispatch-time command filter remains in place.
 
+## Resource log references
+
+Upload, mint, create and revoke logs use `resource_ref`, computed by the existing
+`resourceIdLogRef` helper. A returned CRID uses `crid_ref`. Each string reference
+is `sha256:` followed by the first 12 hexadecimal digest characters. Missing or
+non-string IDs produce a type marker. API requests,
+responses and stored IDs are unchanged. Update saved queries that used the raw
+`resource_id` or `crid` log fields.
+
+To find logs for an ID you already obtained through an authorized resource lookup,
+run this offline prompt from the repo root. It accepts resource IDs and CRIDs.
+The ID is not part of shell history, but terminal input is echoed into scrollback:
+
+```sh
+cd apps/discord
+node -e '
+const { createInterface } = require("node:readline");
+const { validateResourceId, resourceIdLogRef } = require("./src/utils/resource-id");
+const input = createInterface({ input: process.stdin, output: process.stdout });
+input.question("Resource ID: ", id => {
+  try {
+    validateResourceId(id);
+    console.log(resourceIdLogRef(id));
+  } catch {
+    console.error("Invalid resource ID format");
+    process.exitCode = 1;
+  } finally {
+    input.close();
+  }
+});
+'
+```
+
+Filter `@message` for the printed reference in Logs Insights. It is a correlation
+hint, not a unique ID or an access credential. It is not a lookup key; a known
+candidate ID can be hashed and compared, so a reference does not conceal a
+guessable ID. Confirm the actual resource through the authorized API before action.
+
+For an orphaned-resource error, start with its logged `qurlId`. With the same
+owner's API key, `GET /v1/qurls/{id}` accepts that qURL ID and returns the parent
+resource. Compare the logged reference against the returned `resource_id` or
+`crid`, then use the existing connector child-revoke path for the logged qURL IDs.
+Keep a foreign/unknown child's 404 or a reference mismatch as a stop condition.
+Do not delete the parent resource: it may contain other recipients' links.
+Verify this lookup on the deployed API before adopting these log-field changes;
+the source contract alone is not a served-API check.
+
 ## Configuration
 
 [deploy-manifest.json](deploy-manifest.json) is the deployment contract for
@@ -364,15 +411,14 @@ The mint response also must echo the selected resource ID and guild path.
 Both the qURL expiry and access-session duration are set to five minutes;
 expiring a qURL does not shorten an already-open session.
 
-Production `QURL_ENDPOINT` accepts only `*.qurl.site`; sandbox/staging
-tunnel suffixes are accepted as a non-prod set only for explicit non-prod qURL API hosts
-(`localhost`, `127.0.0.1`, `[::1]`, `api.test.local`,
-`api.staging.layerv.ai`); the endpoint host does not bind to one specific
-non-prod suffix. Unknown endpoint hosts, including unlisted `.local` hosts, fail
-closed to production tunnel suffixes. If tunnel infra adds a suffix or a
-path-based `qurl_site`, update the detect host-pin/path contract and tests before
-flipping `DETECT_COMMAND_ENABLED=true`.
-The built-in non-prod set above can be extended via
+Production `QURL_ENDPOINT` accepts only `*.qurl.site`. Non-prod deployments
+must set both the API host allowlist and their tunnel suffixes. Local endpoint
+fixtures (`localhost`, `127.0.0.1`, `[::1]`, `api.test.local`) also need explicit
+tunnel suffix configuration. Unknown endpoint hosts fail closed to production
+suffixes. Apply private deployment config before adopting this source change.
+If tunnel routing changes, update the detect host-pin/path tests before enabling
+`DETECT_COMMAND_ENABLED`.
+Configure the deployment with
 `DETECT_EXTRA_NON_PROD_QURL_ENDPOINT_HOSTS` and `DETECT_EXTRA_NON_PROD_HOST_SUFFIXES`
 (comma-separated, trimmed, lowercased; suffixes must start with `.`) — e.g.
 `DETECT_EXTRA_NON_PROD_QURL_ENDPOINT_HOSTS=api.sandbox.example` paired with
@@ -523,6 +569,50 @@ the qURLs just minted for the new recipients. Successful cleanup can leave
 residue during status/revoke triage. If cleanup fails or exceeds its wait
 budget, revocation is unconfirmed. Check the grants before manual row cleanup.
 
+## Guild-scoped revoke history migration (#83)
+
+The send writer now adds `guild_sender_id = JSON.stringify([guildId, senderDiscordId])`
+using the shared `utils/guild-sender-key` encoder. New sends with no recorded
+guild use `[null, senderId]`, the same explicit legacy bucket as the backfill.
+This is an additive preparation step. The current
+revoke reader still uses the existing sender index, so old records remain visible.
+
+The infrastructure change must add `guild_sender_id-created_at-index` with the
+same metadata projection as `sender_discord_id-created_at-index`. Deploy the
+writer to every send path, including Add Recipients, before the backfill's final
+verification. DynamoDB indexes rows that already carry the tuple automatically;
+the offline backfill only needs rows that predate writer adoption and lack it.
+A paginated offline backfill must derive the tuple from each row's
+stored `guild_id` and `sender_discord_id`, and condition its update on both source
+fields still matching. It must neither overwrite a different existing tuple nor
+infer a guild for an unscoped historical row. Missing, NULL or empty guilds
+use the separate `[null, senderId]` tuple without changing their stored guild. Check remaining unindexed and
+ambiguous rows before switching the reader. Preserve a deliberate recovery path
+for any legacy revocable records; do not use a bounded cross-guild scan as the
+normal guild-scoped query. Index creation, backfill, reader cutover and a two-guild
+Sandbox revoke journey are still required before closing #83.
+
+Run the offline audit from `apps/discord` with the approved environment's AWS
+profile and explicit region/table. It defaults to dry-run:
+
+```sh
+AWS_PROFILE=layerv-integrations AWS_REGION=us-east-2 node scripts/backfill-guild-sender-index.js qurl-bot-discord-sandbox-qurl-sends
+```
+
+Only add `--apply` in the authorized migration window. The scan reads at most 100
+rows per page and projects identity/index fields, never links. It uses constant
+page memory but scans the whole table, so budget the offline read/write cost.
+Each update is conditional on the row, guild, sender and creation time still
+matching, with no existing tuple. Interrupted runs can be repeated. A concurrent
+writer, invalid identity/timestamp or conflicting tuple is counted and left
+unchanged; these unresolved counts cause exit 2. The `unscoped` count reports
+legacy rows; these can be indexed in the explicit legacy bucket. Other failures stop the
+run with exit 1. A dry-run can exit 0 with `candidates > 0`: it does not establish
+migration completion. After all writers are adopted, rerun the audit until
+`candidates`, `invalid`, `conflicting` and `raced` are zero. Verify both the
+current-guild and explicit legacy recovery queries before the reader cutover. An indexed-row count
+does not verify that the GSI is ACTIVE, IAM is refreshed, or index reads work.
+
 ## License
 
 [MIT](../../LICENSE) — Copyright (c) 2025-present LayerV, Inc.
@@ -558,8 +648,9 @@ in #1456 open until fleet adoption and the real browser install pass.
 ### Sandbox mint-failure audit canary
 
 `MINT_FAILURE_CANARY_ENABLED=true` enables a synthetic audit sample at process
-startup and once an hour, only when `QURL_ENDPOINT` has the sandbox host
-`api.layerv.xyz`. The flag defaults off. The canary uses the same failure audit
+startup and once an hour, only when the endpoint host is explicitly listed in
+`DETECT_EXTRA_NON_PROD_QURL_ENDPOINT_HOSTS`. The production API is always refused.
+The flag defaults off. The canary uses the same failure audit
 function as `/qurl send`, with `synthetic=true` and
 `send_id=TEST-mint-failure-canary`. It sends no Discord message and creates no
 qURL, resource, token or other authority. Shutdown stops its timer.

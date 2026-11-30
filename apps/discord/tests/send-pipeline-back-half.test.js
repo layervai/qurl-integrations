@@ -2615,8 +2615,8 @@ describe('executeSendPipeline — orphaned qURL log safety', () => {
     });
     expect(logger.audit.mock.calls.filter(([event]) => event === 'persist_failed')).toHaveLength(1);
     expect(failureLog[1].orphanedResources).toEqual([
-      { resourceId: 'resource-public-id', qurlId: 'q_orphaned_link_one' },
-      { resourceId: 'resource-public-id', qurlId: 'q_orphaned_link_two' },
+      { resource_ref: require('../src/utils/resource-id').resourceIdLogRef('resource-public-id'), qurlId: 'q_orphaned_link_one' },
+      { resource_ref: require('../src/utils/resource-id').resourceIdLogRef('resource-public-id'), qurlId: 'q_orphaned_link_two' },
     ]);
     expect(failureLog[1]).toEqual(expect.objectContaining({
       errorName: 'ValidationException',
@@ -3522,6 +3522,53 @@ describe('handleAddRecipients — validate returned expiry before persistence (#
 });
 
 describe('handleAddRecipients — DB failure mid-flow', () => {
+  it('rejects a stale collector selection before minting when the persisted count is full', async () => {
+    mockDb.getSendConfig.mockResolvedValueOnce({ recipient_count: 50, expires_in: '30m' });
+    const result = await handleAddRecipients('send-1', makeUsersCollection([
+      { id: 'u1', username: 'Alice', bot: false },
+    ]), makeInteraction(), 'apikey');
+    expect(result.msg).toContain('reached its recipient limit');
+    expect(mockDownloadAndUpload).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockSendDM).not.toHaveBeenCalled();
+  });
+
+  it('revokes fresh children and gives capacity guidance when another collector wins the reservation', async () => {
+    mockDb.getSendConfig.mockResolvedValueOnce({
+      recipient_count: 49, expires_in: '30m', attachment_url: 'https://cdn.discordapp.com/x.png',
+      attachment_name: 'x.png', attachment_content_type: 'image/png',
+    });
+    mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-new', fileBuffer: new ArrayBuffer(8) });
+    mockMintLinks.mockResolvedValueOnce([{ qurl_id: 'q_aaaaaaaaaa1', qurl_link: 'https://q.test/1', expires_at: new Date(Date.now() + 86400000).toISOString(), resource_id: 'res-new' }]);
+    mockDb.recordQURLSendBatch.mockRejectedValueOnce(Object.assign(new Error('limit'), { code: 'SEND_RECIPIENT_LIMIT', remaining: 0 }));
+    const result = await handleAddRecipients('send-1', makeUsersCollection([
+      { id: 'u1', username: 'Alice', bot: false },
+    ]), makeInteraction(), 'apikey');
+    expect(result.msg).toContain('reached its recipient limit');
+    expect(result.newLinks).toEqual([]);
+    expect(result.newRecipients).toEqual([]);
+    expect(mockRevokeMintedLinks).toHaveBeenCalledWith('res-new', ['q_aaaaaaaaaa1'], 'apikey');
+    expect(mockSendDM).not.toHaveBeenCalled();
+  });
+
+  it('preserves existing recipients and revokes fresh children after a duplicate selection', async () => {
+    mockDb.getSendConfig.mockResolvedValueOnce({
+      recipient_count: 49, expires_in: '30m', attachment_url: 'https://cdn.discordapp.com/x.png',
+      attachment_name: 'x.png', attachment_content_type: 'image/png',
+    });
+    mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-new', fileBuffer: new ArrayBuffer(8) });
+    mockMintLinks.mockResolvedValueOnce([{ qurl_id: 'q_aaaaaaaaaa1', qurl_link: 'https://q.test/1', expires_at: new Date(Date.now() + 86400000).toISOString(), resource_id: 'res-new' }]);
+    mockDb.recordQURLSendBatch.mockRejectedValueOnce(Object.assign(new Error('limit'), { code: 'SEND_RECIPIENT_EXISTS' }));
+    const result = await handleAddRecipients('send-1', makeUsersCollection([
+      { id: 'u1', username: 'Alice', bot: false },
+    ]), makeInteraction(), 'apikey');
+    expect(result.msg).toContain('already in this send');
+    expect(result.newLinks).toEqual([]);
+    expect(result.newRecipients).toEqual([]);
+    expect(mockRevokeMintedLinks).toHaveBeenCalledWith('res-new', ['q_aaaaaaaaaa1'], 'apikey');
+    expect(mockSendDM).not.toHaveBeenCalled();
+  });
+
   it('aborts before DMs when recordQURLSendBatch fails (no orphan live links)', async () => {
     mockDb.getSendConfig.mockResolvedValueOnce({
       connector_resource_id: 'res-1', expires_in: '30m',
@@ -4106,6 +4153,7 @@ describe('executeSendPipeline — guild_id threading (#1101)', () => {
     expect(mockDb.recordQURLSendBatch).toHaveBeenCalledWith(
       expect.arrayContaining([expect.objectContaining({ guildId: 'guild-1' })]),
     );
+    expect(mockDb.saveSendConfig).toHaveBeenCalledWith(expect.objectContaining({ recipientCount: 1 }));
   });
 });
 
@@ -4198,7 +4246,7 @@ describe('handleAddRecipients — guild_id threading (#1101)', () => {
     );
     expect(mockDb.recordQURLSendBatch).toHaveBeenCalledWith(
       expect.arrayContaining([expect.objectContaining({ guildId: 'guild-1' })]),
-      { requireSendConfigUnrevoked: true },
+      { requireSendConfigUnrevoked: true, maxRecipients: 50 },
     );
   });
 });
@@ -4531,7 +4579,7 @@ describe('executeSendPipeline — channel notification on @everyone / voice mode
   });
 });
 
-test('slot-claim capacity rejection emits the count-only audit signal', async () => {
+test('slot-claim capacity rejection emits one actor and stage audit signal', async () => {
   const originalActive = _test.getActiveFileSends();
   try {
     _test.setActiveFileSends(5);
@@ -4541,8 +4589,9 @@ test('slot-claim capacity rejection emits the count-only audit signal', async ()
       content: 'The bot is processing too many file sends right now. Please try again in a moment.',
       components: [],
     });
+    expect(logger.audit.mock.calls.filter(([event]) => event === 'upload_rejected_capacity')).toHaveLength(1);
     expect(logger.audit).toHaveBeenCalledWith('upload_rejected_capacity', {
-      active_file_sends: 5, max_concurrent: 5,
+      user_id: interaction.user.id, stage: 'slot_claim', active_file_sends: 5, max_concurrent: 5,
     });
     expect(_test.getActiveFileSends()).toBe(5);
   } finally {
@@ -5111,5 +5160,59 @@ describe('send validation diagnostics', () => {
     expect(logger.audit).toHaveBeenCalledTimes(1);
     expect(mockMintLinks).not.toHaveBeenCalled();
     expect(mockSendDM).not.toHaveBeenCalled();
+  });
+});
+
+describe('Connector upload-size rejection reaches Discord (#1373)', () => {
+  it.each([['initial send', true], ['add recipients', true], ['initial send', false], ['add recipients', false]])('%s handles the real connector response (known size=%s)', async (path, knownSize) => {
+    const realConnector = jest.requireActual('../src/connector');
+    const originalFetch = globalThis.fetch;
+    const interaction = makeInteraction();
+    globalThis.fetch = jest.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, headers: { get: () => '8' }, arrayBuffer: async () => new ArrayBuffer(8) })
+      .mockResolvedValueOnce({ ok: false, status: 400, text: async () => JSON.stringify({
+        success: false, error: knownSize ? 'File too large, max 7MB' : 'raw-upstream-secret unknown error', token: 'raw-upstream-secret',
+      }) });
+    mockDownloadAndUpload.mockImplementationOnce((...args) => realConnector.downloadAndUpload(...args));
+    let message;
+    try {
+      if (path === 'initial send') {
+        await executeSendPipeline(interaction, makePipelineParams());
+        message = interaction.editReply.mock.calls.at(-1)[0].content;
+      } else {
+        mockDb.getSendConfig.mockResolvedValueOnce({
+          connector_resource_id: 'res-1', expires_in: '30m',
+          attachment_url: 'https://cdn.discordapp.com/x.png',
+          attachment_name: 'x.png', attachment_content_type: 'image/png',
+        });
+        const result = await handleAddRecipients('send-size', makeUsersCollection([{ id: 'u1', username: 'Alice', bot: false }]), interaction, 'apikey');
+        message = result.msg;
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    if (knownSize) expect(message).toMatch(/exceeds.*upload size limit.*smaller file/i);
+    else expect(message).toMatch(/Failed to (create|prepare) links/);
+    expect(message).not.toContain('7MB');
+    expect(message).not.toContain('raw-upstream-secret');
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain('raw-upstream-secret');
+    expect(mockMintLinks).not.toHaveBeenCalled();
+  });
+});
+
+describe('guild history identity preflight', () => {
+  test.each([undefined, null, '', 123])('initial send rejects invalid sender %p before minting', async (id) => {
+    const interaction = makeInteraction({ guildId: 'guild', user: { id } });
+    await expect(executeSendPipeline(interaction, makePipelineParams())).rejects.toThrow('sender ID');
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
+  });
+
+  test.each([undefined, null, '', 123])('Add Recipients rejects invalid sender %p before minting', async (id) => {
+    const interaction = makeInteraction({ guildId: 'guild', user: { id } });
+    const result = await handleAddRecipients('send', new Map(), interaction, 'key');
+    expect(result).toMatchObject({ delivered: 0, newLinks: [], msg: expect.stringContaining('sender identity is invalid') });
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
   });
 });

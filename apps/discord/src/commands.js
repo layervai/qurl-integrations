@@ -803,6 +803,8 @@ async function handleSetupModal(interaction, { flow_id }) {
   const logFields = {
     guild_id: interaction.guildId,
     configured_by: interaction.user.id,
+    // flow_id is a reusable slot; the modal interaction ID identifies this attempt.
+    setup_session_id: interaction.id,
   };
 
   // `String(...)` coerces any non-string return shape (a hypothetical
@@ -858,7 +860,7 @@ async function handleSetupModal(interaction, { flow_id }) {
 
   try {
     const binding = await prepareGuildOwnerBinding(interaction.guildId, identity.owner_id);
-    await db.setGuildApiKey(interaction.guildId, submittedKey, interaction.user.id, SETUP_VIA.PASTE, binding);
+    await db.setGuildApiKey(interaction.guildId, submittedKey, interaction.user.id, SETUP_VIA.PASTE, binding, interaction.id);
   } catch (err) {
     const status = qurlApiErrorStatus(err);
     const changed = err?.code === 'GUILD_SETUP_CHANGED' || err?.name === 'ConditionalCheckFailedException';

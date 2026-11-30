@@ -1,3 +1,4 @@
+const { guildSenderKey } = require('./utils/guild-sender-key');
 const { resolveGuildApiKey } = require('./utils/guild-api-key');
 const { classifyMintFailure, emitMintFailureAudit } = require('./mint-failure-audit');
 const {
@@ -108,6 +109,7 @@ const {
 } = require('./utils/sanitize');
 const {
   parseRecipientMentions,
+  getPartialMemberCache,
   isVoiceChannelType,
   isBotMember,
 } = require('./recipient-parser');
@@ -131,6 +133,8 @@ const {
 // floor. Sub-threshold sends stay quiet at the default `INFO` level
 // so log volume tracks operational importance.
 const LARGE_SEND_RECIPIENT_FLOOR = 1000;
+const CONNECTOR_UPLOAD_SIZE_MESSAGE = 'This file exceeds the Connector upload size limit. Use a smaller file.';
+
 function largeSendThreshold() {
   // `half || 1` floors the threshold at 1 so a pathologically-low cap
   // override (e.g., cap=1 → floor(0.5)=0) doesn't make `>= 0` always
@@ -284,6 +288,7 @@ const PERSONAL_MESSAGE_INPUT_MAX = 280;
 // from it rather than maintaining the parallel copy.
 const MASS_MENTION_HINT_RE = /(?<![\p{L}\p{N}_])@everyone(?![\p{L}\p{N}_])|<@&\d+>/u;
 const ROLE_MENTION_HINT_RE = /<@&\d+>/u;
+const CHANNEL_MENTION_HINT_RE = /<#\d+>/u;
 
 // discord.js `Guild._patch` only sets `memberCount` from the gateway
 // GUILD_CREATE payload. The REST `GET /guilds/:id?with_counts=true`
@@ -724,6 +729,8 @@ function isValidSavedExpiry(v) {
 // max_values hard limit. Used by both the initial confirm-card picker
 // and the post-send "Add Recipients" flow — keep them in lockstep.
 const USER_SELECT_PER_PICK_CAP = 25;
+// Local log-volume threshold, not a recipient or protocol limit.
+const RECIPIENT_CAP_LOG_WARN_MULTIPLIER = 2;
 
 // Shared render caps for warnings-block bullets that surface user-
 // or admin-controlled strings (invalidTokens, roleMentionsDeniedNames).
@@ -1817,6 +1824,13 @@ async function executeSendPipeline(interaction, {
     failures.push({ ErrorCtor, msg, reason });
   }
 
+  // Validate the future index identity before minting any live links.
+  try {
+    guildSenderKey(interaction.guildId === '' ? null : interaction.guildId ?? null, interaction.user.id);
+  } catch (error) {
+    addGateFailure(TypeError, error.message, 'invalid_history_identity');
+  }
+
   // Defense-in-depth SSRF re-check. `/qurl send`'s front-half
   // validates attachment.url against isAllowedSourceUrl BEFORE
   // calling the pipeline; this gate catches a future caller that
@@ -1952,6 +1966,7 @@ async function executeSendPipeline(interaction, {
       // check at the increment point to keep the cap honest.
       if (activeFileSends >= MAX_CONCURRENT_FILE_SENDS) {
         logger.audit(AUDIT_EVENTS.UPLOAD_REJECTED_CAPACITY, {
+          user_id: interaction.user.id, stage: 'slot_claim',
           active_file_sends: activeFileSends, max_concurrent: MAX_CONCURRENT_FILE_SENDS,
         });
         clearCooldown(interaction.user.id);
@@ -2073,6 +2088,9 @@ async function executeSendPipeline(interaction, {
     // after a return-from-catch, and `releaseSlot` is idempotent via
     // the `fileSendSlotClaimed` flag. Dropping the duplicate call here
     // keeps the single-release-path invariant visible at a glance.
+    if (resourceType === RESOURCE_TYPES.FILE && error.apiCode === 'upload_too_large') {
+      return interaction.editReply({ content: CONNECTOR_UPLOAD_SIZE_MESSAGE });
+    }
     if (error.apiCode === 'quota_exceeded') {
       return interaction.editReply({
         content: "Couldn't create links because an account limit was reached. Check your qURL account usage before trying again.",
@@ -2128,8 +2146,9 @@ async function executeSendPipeline(interaction, {
   } catch (err) {
     // Log only non-secret identifiers so an operator can manually revoke the
     // orphaned qURLs. qurlLink carries its live access token in the fragment
-    // and must never reach logs. resourceId + qurlId are the identities the
-    // bot's child revoke (revokeMintedLinks) needs to reconcile each orphan.
+    // and must never reach logs. The logged qurlId can resolve its parent
+    // through the authorized API; compare resource_ref before child cleanup
+    // (see the README's Resource log references section).
     // Scrub err.message even for AWS service exceptions: validation messages
     // can echo offending request values, but contain useful failure details.
     logger.audit(AUDIT_EVENTS.PERSIST_FAILED, { send_id: sendId, link_count: qurlLinks.length });
@@ -2142,7 +2161,7 @@ async function executeSendPipeline(interaction, {
       requestId: err?.$metadata?.requestId,
       errorMessage: persistenceErrorMessageForLog(err),
       linkCount: qurlLinks.length,
-      orphanedResources: qurlLinks.map(l => ({ resourceId: l.resourceId, qurlId: l.qurlId })),
+      orphanedResources: qurlLinks.map(l => ({ resource_ref: resourceIdLogRef(l.resourceId), qurlId: l.qurlId })),
     });
     await cleanupFreshMintedLinks(qurlLinks, apiKey, sendId, {
       reason: 'persistence_failure',
@@ -2216,11 +2235,16 @@ async function executeSendPipeline(interaction, {
       attachmentContentType: attachment?.contentType || null,
       attachmentUrl: attachment?.url || null,
       selfDestructSeconds,
+      recipientCount: qurlLinks.length,
     });
   } catch (err) {
-    logger.error('saveSendConfig failed; Add Recipients will be unavailable for this send', {
-      sendId, error: err.message,
-    });
+    if (err?.name === 'ConditionalCheckFailedException') {
+      logger.warn('Existing send configuration was preserved', { sendId });
+    } else {
+      logger.error('saveSendConfig failed; Add Recipients will be unavailable for this send', {
+        sendId, error: err.message,
+      });
+    }
   }
 
   // Ephemeral confirmation with Add Recipients + Revoke buttons.
@@ -2951,12 +2975,23 @@ async function cleanupFreshMintedLinks(batchSends, apiKey, sendId, options = {})
   }
 }
 
+function recipientLimitMessage(remaining) {
+  return remaining > 0
+    ? `This send has room for ${remaining} more ${remaining === 1 ? 'recipient' : 'recipients'}. Choose fewer people, or create a new send.`
+    : 'This send has reached its recipient limit. Create a new send to add more people.';
+}
+
 // Handle adding new recipients to an existing send. senderDiscordId is
 // derived from originalInteraction directly so no caller can pass a
 // mismatched value and accidentally let one user add recipients to another
 // user's send.
 async function handleAddRecipients(sendId, usersCollection, originalInteraction, apiKey) {
   const senderDiscordId = originalInteraction.user.id;
+  try {
+    guildSenderKey(originalInteraction.guildId === '' ? null : originalInteraction.guildId ?? null, senderDiscordId);
+  } catch {
+    return { msg: 'Cannot add recipients — sender identity is invalid.', newLinks: [], delivered: 0, failed: 0, newRecipients: [] };
+  }
   const sendConfig = await db.getSendConfig(sendId, senderDiscordId);
   if (!sendConfig) {
     return { msg: 'Send configuration not found.', newLinks: [], delivered: 0, failed: 0, newRecipients: [] };
@@ -3007,6 +3042,14 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
 
   if (newRecipients.length === 0) {
     return { msg: 'No valid recipients selected (bots and yourself are excluded).', newLinks: [], delivered: 0, failed: 0, newRecipients: resolvedRecipients };
+  }
+
+  if (Number.isSafeInteger(sendConfig.recipient_count)
+      && sendConfig.recipient_count + newRecipients.length > config.QURL_SEND_MAX_RECIPIENTS) {
+    return {
+      msg: recipientLimitMessage(Math.max(0, config.QURL_SEND_MAX_RECIPIENTS - sendConfig.recipient_count)),
+      newLinks: [], delivered: 0, failed: 0, newRecipients: [],
+    };
   }
 
   // Create new qURL links for each resource type in the send config
@@ -3115,11 +3158,13 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
         // Only a permanent CDN response implies the source is unavailable.
         // Network, connector upload, and mint failures can be retried.
         const isExpired = [403, 404, 410].includes(err.cdnStatus);
-        const msg = isExpired
-          ? 'Original attachment is no longer available. Please create a new send.'
-          : err.apiCode === 'quota_exceeded'
-            ? 'An account limit was reached. Check your qURL account usage before adding recipients.'
-            : 'Failed to prepare links. Please try again, or create a new send if the issue persists.';
+        const msg = err.apiCode === 'upload_too_large'
+          ? CONNECTOR_UPLOAD_SIZE_MESSAGE
+          : isExpired
+            ? 'Original attachment is no longer available. Please create a new send.'
+            : err.apiCode === 'quota_exceeded'
+              ? 'An account limit was reached. Check your qURL account usage before adding recipients.'
+              : 'Failed to prepare links. Please try again, or create a new send if the issue persists.';
         logger.error('addRecipients file re-upload failed', {
           sendId,
           error: err.message,
@@ -3282,8 +3327,26 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
   // abort BEFORE any DMs go out. The revoked-race branch below also deletes
   // freshly minted resources because those rows deliberately never land.
   try {
-    await db.recordQURLSendBatch(batchSends, { requireSendConfigUnrevoked: true });
+    await db.recordQURLSendBatch(batchSends, { requireSendConfigUnrevoked: true, maxRecipients: config.QURL_SEND_MAX_RECIPIENTS });
   } catch (err) {
+    if (err?.code === 'SEND_RECIPIENT_EXISTS') {
+      await cleanupFreshMintedLinks(batchSends, apiKey, sendId, {
+        rowsMayHavePersisted: false, reason: 'recipient_exists',
+      });
+      return {
+        msg: 'A selected person is already in this send. Choose only new recipients.',
+        newLinks: [], newRecipients: [], delivered: 0, failed: 0,
+      };
+    }
+    if (err?.code === 'SEND_RECIPIENT_LIMIT') {
+      await cleanupFreshMintedLinks(batchSends, apiKey, sendId, {
+        rowsMayHavePersisted: false, reason: 'recipient_limit',
+      });
+      return {
+        msg: recipientLimitMessage(err.remaining),
+        newLinks: [], newRecipients: [], delivered: 0, failed: 0,
+      };
+    }
     if (err?.code === 'SEND_CONFIG_REVOKED') {
       logger.warn('recordQURLSendBatch refused Add Recipients for revoked send', {
         sendId, error: err.message, linkCount: batchSends.length,
@@ -3602,12 +3665,14 @@ async function resolveRecipientUsers(interaction, ids) {
   if (!interaction.guild) {
     return { users: [], unresolvedIds: [...ids], transientFailureIds: [] };
   }
-  const users = [];
+  // Failed lookups leave holes, removed after ordered results are assembled.
+  const users = new Array(ids.length);
   const missQueue = [];
-  for (const id of ids) {
+  for (let index = 0; index < ids.length; index++) {
+    const id = ids[index];
     const cached = interaction.guild.members.cache.get(id);
-    if (cached) users.push(cached.user);
-    else missQueue.push(id);
+    if (cached) users[index] = cached.user;
+    else missQueue.push({ id, index });
   }
   if (missQueue.length === 0) {
     return { users, unresolvedIds: [], transientFailureIds: [] };
@@ -3615,10 +3680,10 @@ async function resolveRecipientUsers(interaction, ids) {
 
   const unresolvedIds = [];
   const transientFailureIds = [];
-  const results = await batchSettled(missQueue, async (id) => {
+  const results = await batchSettled(missQueue, async ({ id, index }) => {
     try {
       const m = await interaction.guild.members.fetch(id);
-      return { id, user: m.user, kind: 'ok' };
+      return { id, index, user: m.user, kind: 'ok' };
     } catch (err) {
       // Discord error 10007 is "Unknown Member" — recipient really
       // left the guild. Anything else (429 rate-limit surfacing past
@@ -3630,23 +3695,23 @@ async function resolveRecipientUsers(interaction, ids) {
           recipient_id: id, error: err && err.message, code: err && err.code,
         });
       }
-      return { id, user: null, kind: is10007 ? 'unknown_member' : 'transient' };
+      return { id, index, user: null, kind: is10007 ? 'unknown_member' : 'transient' };
     }
   });
   for (const r of results) {
     // batchSettled wraps each callback in Promise.allSettled — fulfilled
-    // results carry our `{id, user, kind}` shape. The callback never
+    // results carry our `{id, index, user, kind}` shape. The callback never
     // throws (try/catch above) so a `rejected` status is unreachable in
     // practice; bucket as transient if it ever does fire.
     if (r.status !== 'fulfilled' || !r.value) continue;
     if (r.value.user != null) {
-      users.push(r.value.user);
+      users[r.value.index] = r.value.user;
       continue;
     }
     if (r.value.kind === 'transient') transientFailureIds.push(r.value.id);
     else unresolvedIds.push(r.value.id);
   }
-  return { users, unresolvedIds, transientFailureIds };
+  return { users: users.filter(Boolean), unresolvedIds, transientFailureIds };
 }
 
 // Filter resolved Users: drop bots, detect whether the sender is
@@ -3661,24 +3726,7 @@ async function resolveRecipientUsers(interaction, ids) {
 // is always false on that path (the content renderer's "Send includes
 // you." notice would be misleading after exclusion).
 //
-// Known v1 cap-skew: parseRecipientMentions caps to QURL_SEND_MAX_RECIPIENTS
-// BEFORE knowing which IDs are bots. A mention list of
-// [bot1, bot2, ..., bot25, user1] with cap=25 yields ids=[bot1..bot25]
-// and post-filter valid=[]. The user sees "all recipients dropped" and
-// has to re-run with bots removed. Acceptable since (a) it requires a
-// pathological mention list to trip, (b) the failure mode is loud
-// rather than silent. Cost dimension worth flagging: 25 cache-miss
-// bot mentions still hit `members.fetch` 25 times (via batchSettled's
-// 5-at-a-time fan-out, in 5 rate-limit-budget burns) before partition
-// drops them all — small absolute cost but burns per-guild rate-limit
-// budget that legitimate ops elsewhere could use. The durable fix is
-// the v2 resolve-then-cap refactor tracked in #304.
-//
-// Self-mention cap behavior: since self-send is supported, `<@me>` now
-// CONSUMES a cap slot like any other mention. So `<@me> <@u1>..<@u25>`
-// yields self + 24 others (was: 25 others, pre self-send). This is
-// symmetric with the bot cap-skew above and aligns with the supported-
-// recipient model — sender is just another recipient.
+// Self-send uses a recipient slot like any other human recipient.
 function partitionRecipients(users, senderId, { excludeSender = false } = {}) {
   // Dedup contract is OWNED upstream: parseRecipientMentions dedupes
   // via a Set (recipient-parser.js:197-198) and the UserSelectMenu
@@ -3953,6 +4001,7 @@ function resolveMentionableSelection({ interaction, canMentionEveryone, flow_id 
  *   iterationBoundHit?: boolean,
  *   massMentionDenied?: boolean,
  *   everyoneCacheCold?: boolean,
+ *   partialMemberCache?: {cachedCount: number, totalCount: number} | null,
  *   unavailableRoleCount?: number,
  *   roleMentionsDeniedNames?: string[],
  * }} [opts]
@@ -3967,6 +4016,7 @@ function renderRecipientWarnings({
   iterationBoundHit = false,
   massMentionDenied = false,
   everyoneCacheCold = false,
+  partialMemberCache = null,
   unavailableRoleCount = 0,
   roleMentionsDeniedNames = [],
 } = {}) {
@@ -4026,6 +4076,9 @@ function renderRecipientWarnings({
   }
   if (iterationBoundHit) {
     lines.push('• This selection could not be fully checked — pick individual users or smaller roles.');
+  }
+  if (partialMemberCache) {
+    lines.push(`• Only ${partialMemberCache.cachedCount} of ${partialMemberCache.totalCount} members were cached when resolving \`@everyone\`; some people may be missing.`);
   }
   if (everyoneCacheCold) {
     // Symmetric with droppedFromRoles: surfaced even on partial-valid
@@ -4705,6 +4758,11 @@ async function handleQurlSlashSend(interaction, params) {
     const parsed = parseRecipientMentions(recipientsRaw, interaction, {
       allowMassMention: canMentionEveryone,
     });
+    if (interaction.guild && parsed.massMentionDenied) {
+      logger.audit(AUDIT_EVENTS.MASS_MENTION_DENIED, {
+        user_id: interaction.user.id, guild_id: interaction.guildId, channel_id: interaction.channelId,
+      });
+    }
 
     let resolved = { users: [], unresolvedIds: [], transientFailureIds: [] };
     if (parsed.ids.length > 0) {
@@ -4721,7 +4779,26 @@ async function handleQurlSlashSend(interaction, params) {
       }
     }
 
-    const { valid, droppedBots, selfIncluded } = partitionRecipients(resolved.users, interaction.user.id);
+    const { valid: eligible, droppedBots } = partitionRecipients(resolved.users, interaction.user.id);
+    // TODO(upstream-contract): discord.js caches preserve insertion order.
+    // Explicit mentions come first; cache churn can change the remaining selected subset.
+    const valid = eligible.slice(0, config.QURL_SEND_MAX_RECIPIENTS);
+    const cappedCount = eligible.length - valid.length;
+    const selfIncluded = valid.some(user => user.id === interaction.user.id);
+    if (cappedCount > 0) {
+      const groupMention = hasMassMention || CHANNEL_MENTION_HINT_RE.test(recipientsRaw || '');
+      const log = !groupMention && eligible.length > config.QURL_SEND_MAX_RECIPIENTS * RECIPIENT_CAP_LOG_WARN_MULTIPLIER
+        ? logger.warn : logger.debug;
+      log('qurl send/map: capping resolved recipient list', {
+        uniqueCount: eligible.length, cap: config.QURL_SEND_MAX_RECIPIENTS, cappedCount,
+      });
+    }
+    if (interaction.guild && parsed.massMentionExpanded) {
+      logger.audit(AUDIT_EVENTS.MASS_MENTION_ALLOWED, {
+        user_id: interaction.user.id, guild_id: interaction.guildId, channel_id: interaction.channelId,
+        expanded_count: valid.length,
+      });
+    }
 
     // `needsPicker` is true when the user supplied no `recipients:`
     // value at all. When they DID supply one but it post-filtered to
@@ -4746,10 +4823,11 @@ async function handleQurlSlashSend(interaction, params) {
     const roleMentionsDeniedNames = resolveRoleNames(interaction.guild, parsed.roleMentionsDenied);
     const warningsBlock = renderRecipientWarnings({
       invalidTokens: parsed.invalidTokens,
-      cappedCount: parsed.cappedCount,
+      cappedCount,
       unresolvedIds: resolved.unresolvedIds,
       transientFailureIds: resolved.transientFailureIds,
       droppedBots,
+      partialMemberCache: isDmContext ? null : parsed.partialMemberCache,
       massMentionDenied: parsed.massMentionDenied && !isDmContext,
       roleMentionsDeniedNames,
     });
@@ -4760,7 +4838,7 @@ async function handleQurlSlashSend(interaction, params) {
         unresolved_ids: resolved.unresolvedIds.length,
         transient_failure_ids: resolved.transientFailureIds.length,
         invalid_tokens: parsed.invalidTokens.length,
-        capped_count: parsed.cappedCount,
+        capped_count: cappedCount,
         mass_mention_denied: parsed.massMentionDenied,
         role_mentions_denied: parsed.roleMentionsDenied.length,
       });
@@ -4773,7 +4851,7 @@ async function handleQurlSlashSend(interaction, params) {
         && resolved.unresolvedIds.length === 0
         && droppedBots === 0
         && parsed.invalidTokens.length === 0
-        && parsed.cappedCount === 0
+        && cappedCount === 0
         && roleMentionsDeniedNames.length === 0;
       if (transientOnly) {
         return interaction.editReply({
@@ -4790,16 +4868,12 @@ async function handleQurlSlashSend(interaction, params) {
         && resolved.unresolvedIds.length === 0
         && resolved.transientFailureIds.length === 0
         && parsed.invalidTokens.length === 0
-        && parsed.cappedCount === 0
+        && cappedCount === 0
         && roleMentionsDeniedNames.length === 0;
       const detail = breakdownEmpty
         ? '\n\nMake sure you @-mention real users (bots are skipped automatically).'
         : '';
-      // Metric signal for the v1 cap-skew tracked in #304: a
-      // mention-list that resolved to NOTHING (parser-stripped bots
-      // before partition saw them) is exactly the failure mode the v2
-      // resolve-then-cap refactor would fix. Log at INFO so #304's
-      // prioritization has data without dialing verbosity up.
+      // Cached bots can leave no post-parser breakdown; retain the input diagnostic.
       if (breakdownEmpty && !recipientsOmitted) {
         logger.info('handleQurlSlashSend: bot-only-or-self mention list', {
           user_id: interaction.user.id, resource_type: params.resourceType,
@@ -5018,7 +5092,6 @@ async function handleQurlSlashSend(interaction, params) {
       locationUrl: params.locationUrl,
       locationName: params.locationName,
       resourceLabel: params.resourceLabel,
-      // Keep new flows legacy until the reader fleet rollout is complete.
       ...withFlowRecipients({}, storedRecipients),
       voiceChannelId,
       // Mode token. Drives both the row layout (picker vs. pick-people-
@@ -5183,6 +5256,7 @@ async function handleQurlSend(interaction) {
   // capacity rejection would be punitive.
   if (activeFileSends >= MAX_CONCURRENT_FILE_SENDS) {
     logger.audit(AUDIT_EVENTS.UPLOAD_REJECTED_CAPACITY, {
+      user_id: interaction.user.id, stage: 'entry',
       active_file_sends: activeFileSends, max_concurrent: MAX_CONCURRENT_FILE_SENDS,
     });
     // Log at INFO so capacity-tuning has a trend signal — a sudden
@@ -5986,7 +6060,7 @@ async function handleConfirmVoiceEveryone(interaction, { flow_id, row }) {
   // is identically structured.
   //
   // CAP DIVERGENCE (intentional): the parser's `<#voice>` path
-  // truncates at cap (silent partial-resolution with `cappedCount`
+  // caps after user resolution (partial selection with `cappedCount`
   // surfaced), while this button path hard-rejects past cap. Different
   // UX shapes for the same conceptual input ("everyone in voice")
   // is acceptable because:
@@ -6282,6 +6356,7 @@ async function handleConfirmEveryone(interaction, { flow_id, row }) {
   let senderInCache = false;
   let hasOtherNonBotInCache = false;
   const cache = interaction.guild.members?.cache;
+  const partialMemberCache = getPartialMemberCache(interaction.guild);
   // Guard matches the operation: `for ... of` reads `[Symbol.iterator]`,
   // which both `Map` and discord.js `Collection` provide. Truthy-check
   // alone would NPE on a degraded `{}` cache shape from a partial init.
@@ -6370,7 +6445,7 @@ async function handleConfirmEveryone(interaction, { flow_id, row }) {
     return rejectEveryone(`⚠\u{FE0F} Guild has ${valid.length} non-bot members (max ${config.QURL_SEND_MAX_RECIPIENTS}). Use the picker or @mentions to choose a subset.\n\n`);
   }
 
-  const newWarningsBlock = renderRecipientWarnings({ droppedBots });
+  const newWarningsBlock = renderRecipientWarnings({ droppedBots, partialMemberCache });
   const newRecipients = valid.map(u => ({ id: u.id, alias: resolveRecipientAlias(u, interaction) }));
   // TODO(upstream-contract): Discord caps MentionableSelect default_values at 25,
   // so @everyone replaces any truncated picker selection.
@@ -6792,14 +6867,27 @@ async function handleConfirmNoteModal(interaction, { flow_id, row }) {
       flags: MessageFlags.Ephemeral,
     }).catch(logIgnoredDiscordErr);
   }
-  if (result.result === 'conflict') {
-    return refreshConflictedConfirmCard(interaction, flow_id, row);
-  }
-  if (result.result === 'not_found') {
-    return interaction.editReply({
-      content: 'This send expired — re-run the command.',
-      components: [],
-    }).catch(logIgnoredDiscordErr);
+  if (result.result === 'conflict' || result.result === 'not_found') {
+    if (result.result === 'conflict') {
+      await refreshConflictedConfirmCard(interaction, flow_id, row).catch(logIgnoredDiscordErr);
+    } else {
+      await interaction.editReply({
+        content: 'This send expired — re-run the command.',
+        components: [],
+      }).catch(logIgnoredDiscordErr);
+    }
+    if (!personalMessageRaw) return undefined;
+    const recovery = {
+      content: `Your typed note (copy and paste it when you retry):\n\`\`\`\n${rawCapped}\n\`\`\``,
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    };
+    // A fence in the note would change its rendered text; a private file keeps it exact.
+    if (rawCapped.includes('```')) {
+      recovery.content = 'Your typed note is attached. Copy and paste it when you retry.';
+      recovery.files = [new AttachmentBuilder(Buffer.from(rawCapped, 'utf8'), { name: 'note.txt' })];
+    }
+    return interaction.followUp(recovery).catch(logIgnoredDiscordErr);
   }
   return rerenderConfirmCard(interaction, flow_id, newPayload);
 }

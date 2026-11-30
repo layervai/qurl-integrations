@@ -58,6 +58,14 @@ const { AUDIT_EVENTS, SETUP_VIA } = require('../src/constants');
 
 const DOOR_WARN = 'Unrecognized setup door; any admin-change audit for this write records via=unknown';
 
+const DEFAULT_OWNER_EXPECTED_CONDITION = '#apiKey = :storedApiKey AND ' +
+  '((:storedSecretPresent = :present AND #storedSecret = :storedSecret) OR ' +
+  '(:storedSecretPresent = :absent AND attribute_not_exists(#storedSecret))) AND ' +
+  '((:storedWebhookIdPresent = :present AND #storedWebhookId = :storedWebhookId) OR ' +
+  '(:storedWebhookIdPresent = :absent AND attribute_not_exists(#storedWebhookId))) AND ' +
+  '((:storedOwnerPresent = :present AND #storedOwner = :storedOwner) OR ' +
+  '(:storedOwnerPresent = :absent AND attribute_not_exists(#storedOwner)))';
+
 function defaultOwnerArgs(overrides = {}) {
   return {
     webhookOwnerId: 'usr_default',
@@ -81,6 +89,69 @@ afterAll(async () => {
 });
 
 describe('guild configs', () => {
+  test('setup history event names match the infra contract', () => {
+    expect(AUDIT_EVENTS.QURL_SETUP_CONFIG_DELETED).toBe('qurl_setup_config_deleted');
+    expect(AUDIT_EVENTS.QURL_SETUP_KEY_ROTATED).toBe('qurl_setup_key_rotated');
+  });
+  test.each(['admin', undefined])('raw deletion audits only the removed configuration metadata (%s)', async (configuredBy) => {
+    ddbMock.on(DeleteCommand).resolves({ Attributes: {
+      guild_id: 'g-1', configured_by: configuredBy, qurl_api_key: 'private-key-fixture',
+      webhook_secret: 'private-webhook-fixture',
+    } });
+    await expect(store._removeGuildApiKeyRaw('g-1')).resolves.toBe(true);
+    expect(ddbMock.commandCalls(DeleteCommand)[0].args[0].input.ReturnValues).toBe('ALL_OLD');
+    expect(logger.audit).toHaveBeenCalledTimes(1);
+    expect(logger.audit).toHaveBeenCalledWith(AUDIT_EVENTS.QURL_SETUP_CONFIG_DELETED, {
+      guild_id: 'g-1', configured_by: configuredBy ?? null,
+    });
+    expect(JSON.stringify(logger.audit.mock.calls)).not.toContain('private-');
+  });
+
+  test('raw deletion of an absent row emits no audit', async () => {
+    ddbMock.on(DeleteCommand).resolves({});
+    await expect(store._removeGuildApiKeyRaw('g-1')).resolves.toBe(false);
+    expect(logger.audit).not.toHaveBeenCalled();
+  });
+
+  test('failed raw deletion emits no success audit', async () => {
+    ddbMock.on(DeleteCommand).rejects(new Error('ddb down'));
+    await expect(store._removeGuildApiKeyRaw('g-1')).rejects.toThrow('ddb down');
+    expect(logger.audit).not.toHaveBeenCalled();
+  });
+
+  test('audit failure does not turn a landed deletion into a failure', async () => {
+    ddbMock.on(DeleteCommand).resolves({ Attributes: { configured_by: 'admin' } });
+    logger.audit.mockImplementationOnce(() => { throw new Error('audit unavailable'); });
+    await expect(store._removeGuildApiKeyRaw('g-1')).resolves.toBe(true);
+  });
+
+  test.each(['admin', 'new-admin'])('replacement records a non-paging history event for %s', async (configuredBy) => {
+    ddbMock.on(UpdateCommand).resolves({ Attributes: {
+      configured_by: 'admin', qurl_api_key: 'private-old-key',
+      configured_at: 'first-setup', updated_at: 'previous-write',
+    } });
+    await store.setGuildApiKey('g-1', 'private-new-key', configuredBy, SETUP_VIA.PASTE);
+    expect(logger.audit).toHaveBeenCalledTimes(configuredBy === 'admin' ? 1 : 2);
+    expect(logger.audit).toHaveBeenCalledWith(AUDIT_EVENTS.QURL_SETUP_KEY_ROTATED, {
+      guild_id: 'g-1', configured_by: configuredBy, via: SETUP_VIA.PASTE,
+      prior_configured_at: 'first-setup', prior_updated_at: 'previous-write',
+    });
+    expect(JSON.stringify(logger.audit.mock.calls)).not.toContain('private-');
+  });
+
+  test('first setup emits no key replacement history', async () => {
+    ddbMock.on(UpdateCommand).resolves({});
+    await store.setGuildApiKey('g-1', 'new-key', 'admin', SETUP_VIA.PASTE);
+    expect(logger.audit).not.toHaveBeenCalled();
+  });
+
+  test('a failed admin-change audit does not suppress replacement history', async () => {
+    ddbMock.on(UpdateCommand).resolves({ Attributes: { configured_by: 'old-admin', qurl_api_key: 'old-key' } });
+    logger.audit.mockImplementationOnce(() => { throw new Error('audit unavailable'); });
+    await expect(store.setGuildApiKey('g-1', 'new-key', 'new-admin', SETUP_VIA.PASTE)).resolves.toBeUndefined();
+    expect(logger.audit).toHaveBeenCalledWith(AUDIT_EVENTS.QURL_SETUP_KEY_ROTATED, expect.objectContaining({ configured_by: 'new-admin' }));
+  });
+
   test('setGuildApiKey: encrypts apiKey before write, preserves configured_at on re-key', async () => {
     ddbMock.on(UpdateCommand).resolves({});
     await store.setGuildApiKey('g-1', 'plain-key', 'configurer');
@@ -103,17 +174,32 @@ describe('guild configs', () => {
       updated_at: '2026-09-12T00:00:00Z',
       configured_at: '2026-09-10T00:00:00Z',
     } });
-    await store.setGuildApiKey('g-1', 'plain-key', 'new-admin', 'oauth');
+    await store.setGuildApiKey('g-1', 'plain-key', 'new-admin', 'oauth', undefined, 'key-setup-123');
     expect(logger.audit).toHaveBeenCalledWith(AUDIT_EVENTS.QURL_SETUP_ADMIN_CHANGED, {
       guild_id: 'g-1',
       old_admin_id: 'old-admin',
       new_admin_id: 'new-admin',
       prior_had_key: true,
       via: 'oauth',
+      setup_session_id: 'key-setup-123',
       prior_configured_at: '2026-09-10T00:00:00Z',
       prior_updated_at: '2026-09-12T00:00:00Z',
     });
   });
+
+  test.each([['paste', 'setup-modal-123'], ['oauth', 'key-setup-456'], ['paste', undefined], ['oauth', {}], ['paste', 123]])(
+    'setGuildApiKey: carries only a string session ID for %s (%p)', async (via, sessionId) => {
+      ddbMock.on(UpdateCommand).resolves({ Attributes: { configured_by: 'old-admin' } });
+      await store.setGuildApiKey('g-1', 'plain-key', 'new-admin', via, undefined, sessionId);
+      expect(logger.audit).toHaveBeenCalledTimes(1);
+      const fields = logger.audit.mock.calls[0][1];
+      expect(fields.setup_session_id).toBe(typeof sessionId === 'string' ? sessionId : null);
+      expect(JSON.stringify(fields)).not.toContain('plain-key');
+      const values = ddbMock.commandCalls(UpdateCommand)[0].args[0].input.ExpressionAttributeValues;
+      expect(Object.keys(values).sort()).toEqual([':b', ':k', ':u']);
+      if (typeof sessionId === 'string') expect(Object.values(values)).not.toContain(sessionId);
+    },
+  );
 
   test('setGuildApiKey: does not audit first setup or same-admin re-key', async () => {
     ddbMock.on(UpdateCommand)
@@ -224,6 +310,7 @@ describe('guild configs', () => {
       new_admin_id: 'new-admin',
       prior_had_key: true,
       via: 'paste',
+      setup_session_id: null,
       prior_configured_at: null,
       prior_updated_at: null,
     });
@@ -238,6 +325,7 @@ describe('guild configs', () => {
       new_admin_id: 'new-admin',
       prior_had_key: false,
       via: 'paste',
+      setup_session_id: null,
       prior_configured_at: null,
       prior_updated_at: null,
     });
@@ -373,10 +461,10 @@ describe('guild configs', () => {
     const input = calls[0].args[0].input;
     expect(input.Key).toEqual({ guild_id: 'g_default' });
     expect(input.ConditionExpression).toBe(
-      'qurl_api_key = :storedApiKey AND webhook_secret = :storedSecret AND webhook_id = :storedWebhookId AND webhook_owner_id = :storedOwner',
+      DEFAULT_OWNER_EXPECTED_CONDITION,
     );
     expect(input.UpdateExpression).toBe(
-      'REMOVE webhook_id, webhook_secret SET webhook_owner_id = :woid, updated_at = :u',
+      'REMOVE #storedWebhookId, #storedSecret SET #storedOwner = :woid, #updatedAt = :u',
     );
     expect(input.ExpressionAttributeValues).toMatchObject({
       ':woid': 'usr_default',
@@ -388,6 +476,38 @@ describe('guild configs', () => {
     });
     expect(Object.values(input.ExpressionAttributeValues)).not.toContain('whsec_default');
   });
+
+  test.each(Array.from({ length: 8 }, (_, mask) => [Boolean(mask & 1), Boolean(mask & 2), Boolean(mask & 4)]))(
+    'default-owner CAS preserves snapshot presence: secret=%p id=%p owner=%p',
+    async (secretPresent, idPresent, ownerPresent) => {
+      const row = { guild_id: 'g_default', qurl_api_key: mockCiphertext('lv_default_alias') };
+      if (secretPresent) row.webhook_secret = mockCiphertext('whsec_default');
+      if (idPresent) row.webhook_id = 'wh_default';
+      if (ownerPresent) row.webhook_owner_id = 'usr_default';
+      ddbMock.on(GetCommand).resolves({ Item: row });
+      ddbMock.on(UpdateCommand).resolves({});
+      if (secretPresent && !ownerPresent) {
+        await expect(store.setGuildDefaultWebhookOwner('g_default', defaultOwnerArgs()))
+          .rejects.toMatchObject({ code: 'DEFAULT_WEBHOOK_OWNER_MISSING' });
+        expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
+        return;
+      }
+      await store.setGuildDefaultWebhookOwner('g_default', defaultOwnerArgs());
+      const input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
+      expect(input.ConditionExpression).toBe(DEFAULT_OWNER_EXPECTED_CONDITION);
+      expect(input.ExpressionAttributeNames).toEqual({
+        '#apiKey': 'qurl_api_key', '#updatedAt': 'updated_at',
+        '#storedSecret': 'webhook_secret', '#storedWebhookId': 'webhook_id', '#storedOwner': 'webhook_owner_id',
+      });
+      expect(input.ExpressionAttributeValues).toMatchObject({
+        ':present': true, ':absent': false,
+        ':storedSecretPresent': secretPresent, ':storedWebhookIdPresent': idPresent, ':storedOwnerPresent': ownerPresent,
+        ':storedSecret': secretPresent ? row.webhook_secret : null,
+        ':storedWebhookId': idPresent ? row.webhook_id : null,
+        ':storedOwner': ownerPresent ? row.webhook_owner_id : null,
+      });
+    },
+  );
 
   test('setGuildDefaultWebhookOwner: leaves a mismatched legacy secret untouched', async () => {
     ddbMock.on(GetCommand).resolves({
@@ -419,7 +539,7 @@ describe('guild configs', () => {
 
     const input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
     expect(input.ConditionExpression).toBe(
-      'qurl_api_key = :storedApiKey AND attribute_not_exists(webhook_secret) AND attribute_not_exists(webhook_id) AND attribute_not_exists(webhook_owner_id)',
+      DEFAULT_OWNER_EXPECTED_CONDITION,
     );
     expect(input.ExpressionAttributeValues).toMatchObject({
       ':storedApiKey': storedApiKey,
@@ -914,6 +1034,111 @@ describe('qurl sends', () => {
     expect('guild_id' in writes[2]).toBe(false);
   });
 
+  test('recordQURLSendBatch: reserves recipient capacity in the same transaction as new rows', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: { sender_discord_id: 'sender', recipient_count: 48 } });
+    ddbMock.on(TransactWriteCommand).resolves({});
+    await store.recordQURLSendBatch([
+      { sendId: 's1', senderDiscordId: 'sender', recipientDiscordId: 'r1', resourceId: 'res', resourceType: 'file', expiresIn: '24h' },
+      { sendId: 's1', senderDiscordId: 'sender', recipientDiscordId: 'r2', resourceId: 'res', resourceType: 'file', expiresIn: '24h' },
+    ], { requireSendConfigUnrevoked: true, maxRecipients: 50 });
+    const items = ddbMock.commandCalls(TransactWriteCommand)[0].args[0].input.TransactItems;
+    expect(items).toHaveLength(3);
+    expect(items.slice(1).map(item => item.Put.ConditionExpression)).toEqual([
+      'attribute_not_exists(recipient_discord_id)', 'attribute_not_exists(recipient_discord_id)',
+    ]);
+    expect(items[0].Update).toEqual(expect.objectContaining({
+      TableName: 'test-prefix-qurl-send-configs', Key: { send_id: 's1' },
+      UpdateExpression: 'ADD recipient_count :adding',
+      ConditionExpression: 'sender_discord_id = :sender AND attribute_not_exists(revoking_at) AND attribute_not_exists(revoked_at) AND recipient_count <= :remaining',
+      ExpressionAttributeValues: { ':sender': 'sender', ':adding': 2, ':remaining': 48 },
+    }));
+  });
+
+  test('recordQURLSendBatch: refuses an existing recipient without retrying the reservation', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: { sender_discord_id: 'sender', recipient_count: 1 } });
+    ddbMock.on(TransactWriteCommand).rejects(Object.assign(new Error('cancelled'), {
+      name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+    }));
+    await expect(store.recordQURLSendBatch([
+      { sendId: 's1', senderDiscordId: 'sender', recipientDiscordId: 'r1', resourceId: 'res', resourceType: 'file', expiresIn: '24h' },
+    ], { requireSendConfigUnrevoked: true, maxRecipients: 50 })).rejects.toMatchObject({ code: 'SEND_RECIPIENT_EXISTS' });
+    expect(ddbMock.commandCalls(TransactWriteCommand)).toHaveLength(1);
+  });
+
+  test('recordQURLSendBatch: reports capacity instead of revocation when another collector fills the send', async () => {
+    ddbMock.on(GetCommand)
+      .resolvesOnce({ Item: { sender_discord_id: 'sender', recipient_count: 49 } })
+      .resolves({ Item: { sender_discord_id: 'sender', recipient_count: 50 } });
+    ddbMock.on(TransactWriteCommand).rejects(Object.assign(new Error('cancelled'), {
+      name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
+    }));
+    await expect(store.recordQURLSendBatch([
+      { sendId: 's1', senderDiscordId: 'sender', recipientDiscordId: 'r1', resourceId: 'res', resourceType: 'file', expiresIn: '24h' },
+    ], { requireSendConfigUnrevoked: true, maxRecipients: 50 })).rejects.toMatchObject({
+      code: 'SEND_RECIPIENT_LIMIT', remaining: 0,
+    });
+  });
+
+  test('recordQURLSendBatch: counts legacy rows strongly before initializing their capacity once', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: { sender_discord_id: 'sender' } });
+    ddbMock.on(QueryCommand)
+      .resolvesOnce({ Count: 46, LastEvaluatedKey: { send_id: 's1', recipient_discord_id: 'page-2' } })
+      .resolves({ Count: 2, LastEvaluatedKey: {} });
+    ddbMock.on(UpdateCommand).resolves({});
+    ddbMock.on(TransactWriteCommand).resolves({});
+    await store.recordQURLSendBatch([
+      { sendId: 's1', senderDiscordId: 'sender', recipientDiscordId: 'r1', resourceId: 'res', resourceType: 'file', expiresIn: '24h' },
+    ], { requireSendConfigUnrevoked: true, maxRecipients: 50 });
+    expect(ddbMock.commandCalls(QueryCommand)[0].args[0].input).toEqual(expect.objectContaining({
+      TableName: 'test-prefix-qurl-sends', Select: 'COUNT', ConsistentRead: true,
+      KeyConditionExpression: 'send_id = :sid', ExpressionAttributeValues: { ':sid': 's1' },
+    }));
+    expect(ddbMock.commandCalls(UpdateCommand)[0].args[0].input).toEqual(expect.objectContaining({
+      ConditionExpression: expect.stringContaining('attribute_not_exists(recipient_count)'),
+      ExpressionAttributeValues: expect.objectContaining({ ':count': 48 }),
+    }));
+    expect(ddbMock.commandCalls(QueryCommand)[1].args[0].input.ExclusiveStartKey).toEqual({ send_id: 's1', recipient_discord_id: 'page-2' });
+  });
+
+  test.each([-1, 1.5, '48', null])('recordQURLSendBatch: refuses malformed stored recipient capacity %s', async (count) => {
+    ddbMock.on(GetCommand).resolves({ Item: { sender_discord_id: 'sender', recipient_count: count } });
+    await expect(store.recordQURLSendBatch([
+      { sendId: 's1', senderDiscordId: 'sender', recipientDiscordId: 'r1', resourceId: 'res', resourceType: 'file', expiresIn: '24h' },
+    ], { requireSendConfigUnrevoked: true, maxRecipients: 50 })).rejects.toThrow('capacity is invalid');
+    expect(ddbMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  test.each([[0, true], ['50', true], [1.5, true], [50, false]])('recordQURLSendBatch: validates capacity %s and guarded mode %s before DDB', async (limit, guarded) => {
+    await expect(store.recordQURLSendBatch([
+      { sendId: 's1', senderDiscordId: 'sender', recipientDiscordId: 'r1', resourceId: 'res', resourceType: 'file', expiresIn: '24h' },
+    ], { requireSendConfigUnrevoked: guarded, maxRecipients: limit })).rejects.toThrow('maxRecipients requires');
+    expect(ddbMock.calls()).toHaveLength(0);
+  });
+
+  test('recordQURLSendBatch: a legacy initializer cannot overwrite another writer count', async () => {
+    ddbMock.on(GetCommand)
+      .resolvesOnce({ Item: { sender_discord_id: 'sender' } })
+      .resolves({ Item: { sender_discord_id: 'sender', recipient_count: 50 } });
+    ddbMock.on(QueryCommand).resolves({ Count: 48 });
+    ddbMock.on(UpdateCommand).rejects(Object.assign(new Error('race'), { name: 'ConditionalCheckFailedException' }));
+    await expect(store.recordQURLSendBatch([
+      { sendId: 's1', senderDiscordId: 'sender', recipientDiscordId: 'r1', resourceId: 'res', resourceType: 'file', expiresIn: '24h' },
+    ], { requireSendConfigUnrevoked: true, maxRecipients: 50 })).rejects.toMatchObject({ code: 'SEND_RECIPIENT_LIMIT', remaining: 0 });
+    expect(ddbMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+  });
+
+  test('recordQURLSendBatch: stops a legacy count at its page budget without initializing from a partial count', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: { sender_discord_id: 'sender' } });
+    ddbMock.on(QueryCommand).resolves({ Count: 0, LastEvaluatedKey: { send_id: 's1', recipient_discord_id: 'next' } });
+    await expect(store.recordQURLSendBatch([
+      { sendId: 's1', senderDiscordId: 'sender', recipientDiscordId: 'r1', resourceId: 'res', resourceType: 'file', expiresIn: '24h' },
+    ], { requireSendConfigUnrevoked: true, maxRecipients: 50 })).rejects.toThrow('read budget');
+    expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(100);
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+  });
+
   test('recordQURLSendBatch: allows guarded writes at the 100-action limit', async () => {
     ddbMock.on(TransactWriteCommand).resolves({});
     const sends = Array.from({ length: 99 }, (_, i) => ({
@@ -1137,6 +1362,45 @@ describe('qurl sends', () => {
       ddbMock.on(UpdateCommand).rejects(failure);
       await expect(store[method](...args)).rejects.toBe(failure);
     });
+  });
+
+  test.each(['single', 'batch', 'guarded'])('%s send writes a collision-free guild/sender index key', async (mode) => {
+    ddbMock.on(PutCommand).resolves({});
+    ddbMock.on(BatchWriteCommand).resolves({});
+    ddbMock.on(TransactWriteCommand).resolves({});
+    const send = {
+      sendId: 's1', senderDiscordId: 'sender', recipientDiscordId: 'r1',
+      resourceId: 'resource', resourceType: 'file', qurlLink: 'link',
+      expiresIn: '24h', channelId: 'channel', targetType: 'user', guildId: 'guild',
+    };
+    async function write(row) {
+      if (mode === 'single') {
+        await store.recordQURLSend(row);
+        return ddbMock.commandCalls(PutCommand).at(-1).args[0].input.Item;
+      }
+      await store.recordQURLSendBatch([row], { requireSendConfigUnrevoked: mode === 'guarded' });
+      if (mode === 'batch') {
+        return ddbMock.commandCalls(BatchWriteCommand).at(-1).args[0].input
+          .RequestItems['test-prefix-qurl-sends'][0].PutRequest.Item;
+      }
+      return ddbMock.commandCalls(TransactWriteCommand).at(-1).args[0].input
+        .TransactItems.find(item => item.Put).Put.Item;
+    }
+    const first = await write(send);
+    expect(first.guild_sender_id).toBe(JSON.stringify(['guild', 'sender']));
+    expect(first.guild_id).toBe('guild');
+    expect((await write({ ...send, guildId: 'other-guild' })).guild_sender_id)
+      .not.toBe(first.guild_sender_id);
+    expect((await write({ ...send, senderDiscordId: 'other-sender' })).guild_sender_id)
+      .not.toBe(first.guild_sender_id);
+    const left = await write({ ...send, guildId: 'a#b', senderDiscordId: 'c' });
+    const right = await write({ ...send, guildId: 'a', senderDiscordId: 'b#c' });
+    expect(left.guild_sender_id).not.toBe(right.guild_sender_id);
+    for (const guildId of [undefined, null, '']) {
+      const legacy = await write({ ...send, guildId });
+      expect(legacy.guild_sender_id).toBe('[null,"sender"]');
+      expect(legacy).not.toHaveProperty('guild_id');
+    }
   });
 
   test('getRecentSends: uses base-table Query per send for accurate recipient_count', async () => {
@@ -1600,13 +1864,21 @@ describe('qurl sends', () => {
       connectorResourceId: 'conn', actualUrl: 'https://…',
       expiresIn: '24h', personalMessage: 'hi', locationName: null,
       attachmentName: 'doc.pdf', attachmentContentType: 'application/pdf',
-      attachmentUrl: 'https://cdn.discord/attachment/xyz',
+      attachmentUrl: 'https://cdn.discord/attachment/xyz', recipientCount: 3,
     });
     const item = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item;
     expect(item.attachment_url).toMatch(/^enc:v1:/);
     expect(item.attachment_url).not.toContain('discord/attachment/xyz');
     expect(item.personal_message).toBe('hi'); // non-sensitive fields unchanged
     expect(item.attachment_name).toBe('doc.pdf');
+    expect(item.recipient_count).toBe(3);
+    expect(ddbMock.commandCalls(PutCommand)[0].args[0].input.ConditionExpression).toBe('attribute_not_exists(send_id)');
+  });
+
+  test.each([-1, 1.5, '3'])('saveSendConfig: rejects invalid initial capacity %s before writing', async (recipientCount) => {
+    await expect(store.saveSendConfig({ sendId: 's1', senderDiscordId: 'sender', recipientCount }))
+      .rejects.toThrow('recipientCount must be');
+    expect(ddbMock.calls()).toHaveLength(0);
   });
 
   test('saveSendConfig: persists self_destruct_seconds across the preset range', async () => {
@@ -2689,7 +2961,7 @@ describe('authoritative link expiry persistence', () => {
       send_id: row.sendId, sender_discord_id: row.senderDiscordId, recipient_discord_id: row.recipientDiscordId,
       resource_id: row.resourceId, resource_type: row.resourceType, qurl_link: row.qurlLink,
       expires_at: row.expiresAt, expires_in: row.expiresIn, dm_status: 'pending', created_at: expect.any(String),
-      channel_id: undefined, target_type: undefined,
+      channel_id: undefined, target_type: undefined, guild_sender_id: '[null,"sender"]',
     });
     await store.recordQURLSendBatch([row]);
     const request = ddbMock.commandCalls(BatchWriteCommand).at(-1).args[0].input;
