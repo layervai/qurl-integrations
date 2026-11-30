@@ -134,7 +134,7 @@ func TestCLICustomerJourneyIsConsolidatedAndTrusted(t *testing.T) {
 		strings.Contains(build.Run, "manifest") {
 		t.Errorf("artifact build is not one receipt-free build: %#v", build)
 	}
-	if upload == nil || upload.Uses != "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a" ||
+	if upload == nil || upload.Uses != "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" ||
 		upload.With["if-no-files-found"] != "error" || upload.With["include-hidden-files"] != false ||
 		!strings.Contains(fmt.Sprint(upload.With["name"]), sourceSHA) {
 		t.Errorf("artifact upload is not exact and fail closed: %#v", upload)
@@ -2768,7 +2768,7 @@ func TestCLIReleaseValidatesPackagesBeforePublication(t *testing.T) {
 			t.Errorf("%q does not enforce %q", validateName, fragment)
 		}
 	}
-	if releaseSteps[stageName].Uses != "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a" ||
+	if releaseSteps[stageName].Uses != "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" ||
 		releaseSteps[stageName].With["if-no-files-found"] != "error" ||
 		!strings.Contains(fmt.Sprint(releaseSteps[stageName].With["path"]), "dist/qurl_*_darwin_*.tar.gz") ||
 		!strings.Contains(fmt.Sprint(releaseSteps[stageName].With["path"]), "dist/qurl_*_windows_amd64.zip") {
@@ -2802,7 +2802,7 @@ func TestCLIReleaseValidatesPackagesBeforePublication(t *testing.T) {
 			t.Errorf("Homebrew pre-publication validator does not enforce %q", fragment)
 		}
 	}
-	if upload.Uses != "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a" ||
+	if upload.Uses != "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" ||
 		upload.With["if-no-files-found"] != "error" {
 		t.Errorf("validated Homebrew cask is not fail-closed: %#v", upload)
 	}
