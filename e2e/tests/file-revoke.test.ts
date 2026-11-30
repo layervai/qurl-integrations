@@ -53,6 +53,7 @@ import { trackedQurlResources } from '../helpers/cleanup';
 import { loadEnv } from '../helpers/env';
 import * as qurl from '../helpers/qurl-api';
 import { runTargetPathInput } from '../helpers/targetPathInput';
+import { sandboxOrigins } from '../helpers/nativeBrowserCleanup';
 import { resolve } from 'node:path';
 let targetPathInputSeedChild = '';
 import { mintIdFromTunnelViewUrl, viewViaQurlLink, checkOwnershipConfig } from '../helpers/tunnelView';
@@ -339,6 +340,6 @@ describe('File Revoke', () => {
 (process.env.QURL_TARGET_PATH_INPUT_PROBE === '1' ? test : test.skip)(
   'both target-path mint routes on the existing owned Connector parent', async () => {
     await runTargetPathInput(targetPathInputSeedChild, env.QURL_API_KEY,
-      resolve('owned-target-path-input-journal.jsonl'), env.MINT_API_URL);
+      resolve('owned-target-path-input-journal.jsonl'), sandboxOrigins().api);
   }, 900_000,
 );

@@ -73,7 +73,7 @@ for (const mode of ['success', 'unknown-post', 'wrong-path', 'wrong-parent', 'de
  });
 }
 
-for (const apiOrigin of ['', 'http://api.example.com', 'https://user:secret@api.example.com', 'https://api.example.com/path', 'https://api.example.com?x=1', 'https://api.example.com/#x']) {
+for (const apiOrigin of ['', 'http://api.example.com', 'https://user:secret@api.example.com', 'https://api.example.com/path', 'https://api.example.com/v1/qurls', 'https://api.example.com?x=1', 'https://api.example.com/#x']) {
  test(`rejects an unsafe API origin before creating the journal: ${new URL(apiOrigin || 'http://example.com').protocol}`, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'target-path-origin-'));
   const path = join(dir, 'journal.json');

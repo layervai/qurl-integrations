@@ -1022,7 +1022,11 @@ func (o *globalOpts) applyPublishRule(cmd *cobra.Command, access *qurlapi.Publis
 }
 
 // Automatic homepage naming is an explicit capability of a private API profile.
+// TODO(upstream-contract): keep the capability in sync with the service gate.
 func (o *globalOpts) deploymentHomepageName(target *publishTarget, hasName bool) bool {
+	if o.lookupEnv == nil {
+		return false
+	}
 	configured, _ := o.lookupEnv("QURL_HOMEPAGE_TITLE_API_ORIGIN")
 	origin, err := url.Parse(configured)
 	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||

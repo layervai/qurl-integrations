@@ -921,7 +921,7 @@ const DETECT_LINK_EXPIRES_IN = '5m';
 const DETECT_RESOURCE_LIST_LIMIT = 100;
 const DETECT_RESOURCE_FAILURE_BACKOFF_MS = 30 * 1000;
 // TODO(upstream-contract): keep these suffixes in lockstep with qurl-service /
-// qURL tunnel infra hostnames for production, sandbox, and staging.
+// qURL tunnel infra production hostname; other suffixes come from deployment inputs.
 const DETECT_TUNNEL_PROD_HOST_SUFFIX = '.qurl.site';
 // Deployment configuration supplies non-production API hosts and tunnel suffixes.
 // Local API fixtures remain useful without naming any real environment.

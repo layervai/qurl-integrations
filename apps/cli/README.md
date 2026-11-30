@@ -853,7 +853,7 @@ curl --unix-socket "$STATE_DIR/daemon.sock" -X POST http://localhost/reload
 
 All daemon routes verify the tunnel server certificate with the system trust
 store and the hostname from authenticated NHP admission. The hosted deployment
-uses `connect.layerv.ai` in production and `connect.sandbox.example.com` in sandbox.
+uses `connect.layerv.ai` in production and the host from your deployment profile in Sandbox.
 Certificate and key renewal does not require client updates. Runtime origin
 headers are now available on the default per-user daemon without a CA file.
 

@@ -29,3 +29,9 @@ func TestDefaultLinkSiteRequiresTheSelectedDeployment(t *testing.T) {
 		}
 	}
 }
+
+func TestHomepageNamingWithoutEnvironmentIsDisabled(t *testing.T) {
+	if (&globalOpts{}).deploymentHomepageName(&publishTarget{}, false) {
+		t.Fatal("homepage naming enabled without an explicit environment")
+	}
+}
