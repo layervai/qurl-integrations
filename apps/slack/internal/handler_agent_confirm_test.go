@@ -869,17 +869,20 @@ func TestConfirm_GetKnownNonMPIMSurfacesDoNotResolveConversationInfo(t *testing.
 }
 
 func TestConfirm_GetUnknownSnapshotFallsBackToResolvedMPIM(t *testing.T) {
-	h := NewHandler(Config{
-		ResolveConversationInfo: func(_ context.Context, _, _, channelID string) (ConversationInfo, error) {
-			if channelID != "Gmpim" {
-				t.Fatalf("resolved unexpected channel %q", channelID)
-			}
-			return ConversationInfo{IsMPIM: true}, nil
-		},
-	})
-
-	if !h.getDeliverySurfaceUnsupported(context.Background(), slog.Default(), &pendingAction{ChannelID: "Gmpim", ChannelType: "surprise"}, confirmPayload("T1", "Gmpim", testAskerUserID, "", "id")) {
-		t.Fatal("unknown snapshotted channel_type should fall back to conversations.info for G-prefixed surfaces")
+	for _, channelID := range []string{"Cmpim", "Gmpim"} {
+		for _, channelType := range []string{"", "surprise"} {
+			t.Run(channelID+"/"+channelType, func(t *testing.T) {
+				h := NewHandler(Config{ResolveConversationInfo: func(_ context.Context, _, _, id string) (ConversationInfo, error) {
+					if id != channelID {
+						t.Fatalf("resolved unexpected channel %q", id)
+					}
+					return ConversationInfo{IsMPIM: true}, nil
+				}})
+				if !h.getDeliverySurfaceUnsupported(context.Background(), slog.Default(), &pendingAction{ChannelID: channelID, ChannelType: channelType}, confirmPayload("T1", channelID, testAskerUserID, "", "id")) {
+					t.Fatal("missing or unknown snapshot must resolve C/G group DMs")
+				}
+			})
+		}
 	}
 }
 

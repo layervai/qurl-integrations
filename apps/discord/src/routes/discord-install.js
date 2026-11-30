@@ -1,3 +1,4 @@
+const { nowEpochSeconds } = require('../utils/time');
 // Stage-2 entry point — "Add to Discord, select server" install flow.
 //
 // User-facing experience:
@@ -99,7 +100,7 @@ function renderError(res, statusCode, headline, detail) {
 const INSTALL_STATE_RE = /^(\d{1,12})\.[A-Za-z0-9_-]{43}$/;
 
 function mintInstallCookie() {
-  const expirySec = Math.floor(Date.now() / 1000) + DISCORD_INSTALL_COOKIE_TTL_SECONDS;
+  const expirySec = nowEpochSeconds() + DISCORD_INSTALL_COOKIE_TTL_SECONDS;
   return `${expirySec}.${crypto.randomBytes(32).toString('base64url')}`;
 }
 
@@ -119,7 +120,7 @@ function inspectInstallState(req, state) {
   return {
     hasCookie: Boolean(cookieState),
     matches,
-    valid: matches && expirySec > Math.floor(Date.now() / 1000),
+    valid: matches && expirySec > nowEpochSeconds(),
   };
 }
 

@@ -190,6 +190,27 @@ describe('registerCommands', () => {
     expect(rest.put).toHaveBeenCalled();
   });
 
+  it('resolves the authenticated application when a resumed session has no READY metadata', async () => {
+    const rest = { get: jest.fn().mockResolvedValue({ id: '1491271781716197426' }), put: jest.fn().mockResolvedValue([]) };
+    expect(await registerCommands({ rest, appId: null })).toBe(true);
+    expect(rest.get).toHaveBeenCalledWith('/oauth2/applications/@me', { signal: expect.any(AbortSignal) });
+    expect(rest.put).toHaveBeenCalledWith(expect.stringContaining('/applications/1491271781716197426/'), expect.any(Object));
+  });
+
+  it.each([{}, { id: null }, { id: '../other-application' }])('does not register without a valid authenticated application: %j', async application => {
+    const rest = { get: jest.fn().mockResolvedValue(application), put: jest.fn() };
+    expect(await registerCommands({ rest, appId: null })).toBe(false);
+    expect(require('../src/logger').error).toHaveBeenCalledWith('Failed to register commands', expect.objectContaining({ error: expect.any(String) }));
+    expect(rest.put).not.toHaveBeenCalled();
+  });
+
+  it('does not register if authenticated application lookup fails', async () => {
+    const rest = { get: jest.fn().mockRejectedValue(new Error('unavailable')), put: jest.fn() };
+    expect(await registerCommands({ rest, appId: null })).toBe(false);
+    expect(require('../src/logger').error).toHaveBeenCalledWith('Failed to register commands', expect.objectContaining({ error: expect.any(String) }));
+    expect(rest.put).not.toHaveBeenCalled();
+  });
+
   it('logs error when rest.put rejects', async () => {
     const logger = require('../src/logger');
     const rest = {
@@ -1567,6 +1588,7 @@ describe('handleSetupModal (dispatcher path)', () => {
 
   function makeModalInteraction(overrides = {}) {
     return {
+      id: 'setup-modal-123',
       user: { id: 'user-1' },
       guildId: 'guild-1',
       channelId: 'ch-1',
@@ -1674,7 +1696,7 @@ describe('handleSetupModal (dispatcher path)', () => {
     expect(require('../src/qurl').getIdentity).toHaveBeenCalledWith(VALID_KEY, 'guild-1');
     expect(mockDb.setGuildApiKey).toHaveBeenCalledWith(
       'guild-1', VALID_KEY, 'user-1', 'paste',
-      { ownerId: 'synthetic-owner', expectedApiKey: null },
+      { ownerId: 'synthetic-owner', expectedApiKey: null }, 'setup-modal-123'
     );
     expect(interaction.editReply).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1694,6 +1716,17 @@ describe('handleSetupModal (dispatcher path)', () => {
     expect(interaction.editReply).toHaveBeenCalledWith({
       content: expect.stringContaining('read and write access'),
     });
+  });
+
+  it('distinguishes modal submissions that reuse a flow slot while preserving owner binding', async () => {
+    const params = { flow_id: '0:1#guild-1#ch-1#user-1' };
+    await handleSetupModal(makeModalInteraction({ id: 'setup-modal-first' }), params);
+    await handleSetupModal(makeModalInteraction({ id: 'setup-modal-second' }), params);
+    expect(mockDb.setGuildApiKey.mock.calls.map(call => call[5])).toEqual(['setup-modal-first', 'setup-modal-second']);
+    expect(mockDb.setGuildApiKey.mock.calls.every(call => call[4]?.ownerId === 'synthetic-owner')).toBe(true);
+    for (const id of ['setup-modal-first', 'setup-modal-second']) {
+      expect(require('../src/logger').info).toHaveBeenCalledWith('Guild API key configured', expect.objectContaining({ setup_session_id: id }));
+    }
   });
 
   it('skips work when deleteFlow loses dedup race', async () => {

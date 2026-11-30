@@ -1,3 +1,4 @@
+const { resolveGuildApiKey } = require('./utils/guild-api-key');
 const { classifyMintFailure, emitMintFailureAudit } = require('./mint-failure-audit');
 const {
   MessageFlags,
@@ -40,6 +41,7 @@ const {
   ddbSendConfigGuardFitsTransaction,
 } = require('./constants');
 const {
+  nowEpochSeconds,
   expiryToISO,
   expiryToMs,
   formatSelfDestructLabel,
@@ -106,6 +108,7 @@ const {
 } = require('./utils/sanitize');
 const {
   parseRecipientMentions,
+  getPartialMemberCache,
   isVoiceChannelType,
   isBotMember,
 } = require('./recipient-parser');
@@ -129,6 +132,8 @@ const {
 // floor. Sub-threshold sends stay quiet at the default `INFO` level
 // so log volume tracks operational importance.
 const LARGE_SEND_RECIPIENT_FLOOR = 1000;
+const CONNECTOR_UPLOAD_SIZE_MESSAGE = 'This file exceeds the Connector upload size limit. Use a smaller file.';
+
 function largeSendThreshold() {
   // `half || 1` floors the threshold at 1 so a pathologically-low cap
   // override (e.g., cap=1 → floor(0.5)=0) doesn't make `>= 0` always
@@ -1810,18 +1815,9 @@ async function executeSendPipeline(interaction, {
     components: [],
   }).catch(logIgnoredDiscordErr);
 
-  // Nested so it closes over `interaction` + `cancelEdit` without
-  // parameter sprawl at the call sites. The `@returns {never}`
-  // annotation lets static analysis treat the call as terminating.
-  /**
-   * @param {new (msg: string) => Error} ErrorCtor
-   * @param {string} msg
-   * @returns {never}
-   */
-  function failGate(ErrorCtor, msg) {
-    clearCooldown(interaction.user.id);
-    cancelEdit();
-    throw new ErrorCtor(msg);
+  const failures = [];
+  function addGateFailure(ErrorCtor, msg, reason) {
+    failures.push({ ErrorCtor, msg, reason });
   }
 
   // Defense-in-depth SSRF re-check. `/qurl send`'s front-half
@@ -1830,7 +1826,7 @@ async function executeSendPipeline(interaction, {
   // forgets.
   // FILE-only because location sends carry no attacker-controlled
   // URL (locationUrl is built from sanitized user-text via
-  // google.com/maps/search). logger.warn fires before failGate so
+  // google.com/maps/search). logger.warn fires before validation finishes so
   // the breadcrumb lands even if cancelEdit later throws.
   if (resourceType === RESOURCE_TYPES.FILE) {
     if (!attachment || typeof attachment.url !== 'string' || !isAllowedSourceUrl(attachment.url)) {
@@ -1839,7 +1835,7 @@ async function executeSendPipeline(interaction, {
         send_nonce: sendNonce,
         host: attachment?.url && safeUrlHost(attachment.url),
       });
-      failGate(Error, `executeSendPipeline: attachment.url failed SSRF re-validation (resourceType=${String(resourceType)})`);
+      addGateFailure(Error, `executeSendPipeline: attachment.url failed SSRF re-validation (resourceType=${String(resourceType)})`, 'attachment_url_ssrf');
     }
   }
 
@@ -1850,7 +1846,7 @@ async function executeSendPipeline(interaction, {
   // DB and trips downstream when `expiryToISO` / `expiryToMs`
   // hit it. Validate at the boundary instead.
   if (!isValidSavedExpiry(expiresIn)) {
-    failGate(TypeError, `executeSendPipeline: expiresIn must be one of ${[...Object.keys(EXPIRY_LABELS), '7d (legacy)'].join('|')} (got ${truncForLog(expiresIn)})`);
+    addGateFailure(TypeError, `executeSendPipeline: expiresIn must be one of ${[...Object.keys(EXPIRY_LABELS), '7d (legacy)'].join('|')} (got ${truncForLog(expiresIn)})`, 'invalid_expires_in');
   }
 
   // `personalMessage` shape gate. The DM-embed renderer expects
@@ -1861,7 +1857,7 @@ async function executeSendPipeline(interaction, {
   // here would be user-authored DM prose; we don't want even a
   // truncated 64-char prefix of that landing in prod logs.
   if (personalMessage !== null && typeof personalMessage !== 'string') {
-    failGate(TypeError, `executeSendPipeline: personalMessage must be null or string (got typeof=${typeof personalMessage})`);
+    addGateFailure(TypeError, `executeSendPipeline: personalMessage must be null or string (got typeof=${typeof personalMessage})`, 'invalid_personal_message');
   }
 
   // `recipients` shape + cap gates. The docstring's "non-empty,
@@ -1883,16 +1879,29 @@ async function executeSendPipeline(interaction, {
     const detail = Array.isArray(recipients)
       ? 'typeof=object, value=<empty array>'
       : `typeof=${typeof recipients}, value=${truncForLog(recipients)}`;
-    failGate(TypeError, `executeSendPipeline: recipients must be a non-empty array (got ${detail})`);
+    addGateFailure(TypeError, `executeSendPipeline: recipients must be a non-empty array (got ${detail})`, 'invalid_recipients');
+  } else if (recipients.length > config.QURL_SEND_MAX_RECIPIENTS) {
+    addGateFailure(RangeError, `executeSendPipeline: recipients.length (${recipients.length}) exceeds QURL_SEND_MAX_RECIPIENTS (${config.QURL_SEND_MAX_RECIPIENTS})`, 'recipient_cap_exceeded');
   }
-  if (recipients.length > config.QURL_SEND_MAX_RECIPIENTS) {
-    failGate(RangeError, `executeSendPipeline: recipients.length (${recipients.length}) exceeds QURL_SEND_MAX_RECIPIENTS (${config.QURL_SEND_MAX_RECIPIENTS})`);
-  }
-  for (const [index, recipient] of recipients.entries()) {
-    if (!recipient || typeof recipient !== 'object' || Array.isArray(recipient)
-        || typeof recipient.id !== 'string' || !recipient.id.trim()) {
-      failGate(TypeError, `executeSendPipeline: recipients[${index}] must be an object with a non-empty string id`);
+  if (Array.isArray(recipients) && recipients.length <= config.QURL_SEND_MAX_RECIPIENTS) {
+    for (const [index, recipient] of recipients.entries()) {
+      if (!recipient || typeof recipient !== 'object' || Array.isArray(recipient)
+          || typeof recipient.id !== 'string' || !recipient.id.trim()) {
+        addGateFailure(TypeError, `executeSendPipeline: recipients[${index}] must be an object with a non-empty string id`, 'invalid_recipients');
+        break;
+      }
     }
+  }
+  if (failures.length > 0) {
+    logger.audit(AUDIT_EVENTS.DISPATCH_BLOCKED, {
+      reason: failures.length === 1 ? failures[0].reason : 'multiple_invalid_inputs',
+    });
+    clearCooldown(interaction.user.id);
+    cancelEdit();
+    const ErrorCtor = failures.length === 1 ? failures[0].ErrorCtor : TypeError;
+    const message = failures.length === 1 ? failures[0].msg
+      : `executeSendPipeline: ${failures.length} input gates failed: ${failures.map(failure => failure.msg).join('; ')}`;
+    throw new ErrorCtor(message);
   }
   // Add Recipients owns this snapshot; callers may retain or freeze their input.
   recipients = [...recipients];
@@ -2067,6 +2076,9 @@ async function executeSendPipeline(interaction, {
     // after a return-from-catch, and `releaseSlot` is idempotent via
     // the `fileSendSlotClaimed` flag. Dropping the duplicate call here
     // keeps the single-release-path invariant visible at a glance.
+    if (resourceType === RESOURCE_TYPES.FILE && error.apiCode === 'upload_too_large') {
+      return interaction.editReply({ content: CONNECTOR_UPLOAD_SIZE_MESSAGE });
+    }
     if (error.apiCode === 'quota_exceeded') {
       return interaction.editReply({
         content: "Couldn't create links because an account limit was reached. Check your qURL account usage before trying again.",
@@ -2163,7 +2175,7 @@ async function executeSendPipeline(interaction, {
     // bookkeeping failure cannot hide the dispatch outcome.
     let result = { ok: false };
     try {
-      if (link.expiresAt <= Math.floor(Date.now() / 1000)) throw new Error('Minted link expired before delivery');
+      if (link.expiresAt <= nowEpochSeconds()) throw new Error('Minted link expired before delivery');
       const dmPayload = buildDeliveryPayload({
         senderAlias,
         guildName,
@@ -2988,6 +3000,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
   // #352: reject bad stored requests before expiryToISO can silently default.
   // Keep the retired 7d setting readable; actual link expiry comes from the mint.
   if (!isValidSavedExpiry(sendConfig.expires_in)) {
+    logger.audit(AUDIT_EVENTS.DISPATCH_BLOCKED, { send_id: sendId, reason: 'invalid_expires_in' });
     // warn (not error): a stale/corrupted DDB row is user-recoverable
     // (re-send), not paging-worthy. Matches renderConfirmCardRows's
     // analogous off-EXPIRY_LABELS log level. Forensics-only signal.
@@ -3127,11 +3140,13 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
         // Only a permanent CDN response implies the source is unavailable.
         // Network, connector upload, and mint failures can be retried.
         const isExpired = [403, 404, 410].includes(err.cdnStatus);
-        const msg = isExpired
-          ? 'Original attachment is no longer available. Please create a new send.'
-          : err.apiCode === 'quota_exceeded'
-            ? 'An account limit was reached. Check your qURL account usage before adding recipients.'
-            : 'Failed to prepare links. Please try again, or create a new send if the issue persists.';
+        const msg = err.apiCode === 'upload_too_large'
+          ? CONNECTOR_UPLOAD_SIZE_MESSAGE
+          : isExpired
+            ? 'Original attachment is no longer available. Please create a new send.'
+            : err.apiCode === 'quota_exceeded'
+              ? 'An account limit was reached. Check your qURL account usage before adding recipients.'
+              : 'Failed to prepare links. Please try again, or create a new send if the issue persists.';
         logger.error('addRecipients file re-upload failed', {
           sendId,
           error: err.message,
@@ -3381,7 +3396,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
         personalMessage: sendConfig.personal_message,
       };
       const allEmbeds = cappedLinks.map(link => {
-        if (link.expiresAt <= Math.floor(Date.now() / 1000)) throw new Error('Minted link expired before delivery');
+        if (link.expiresAt <= nowEpochSeconds()) throw new Error('Minted link expired before delivery');
         return buildDeliveryEmbed({
           ...embedArgs,
           qurlLink: link.qurlLink,
@@ -3974,6 +3989,7 @@ function resolveMentionableSelection({ interaction, canMentionEveryone, flow_id 
  *   iterationBoundHit?: boolean,
  *   massMentionDenied?: boolean,
  *   everyoneCacheCold?: boolean,
+ *   partialMemberCache?: {cachedCount: number, totalCount: number} | null,
  *   unavailableRoleCount?: number,
  *   roleMentionsDeniedNames?: string[],
  * }} [opts]
@@ -3988,6 +4004,7 @@ function renderRecipientWarnings({
   iterationBoundHit = false,
   massMentionDenied = false,
   everyoneCacheCold = false,
+  partialMemberCache = null,
   unavailableRoleCount = 0,
   roleMentionsDeniedNames = [],
 } = {}) {
@@ -4047,6 +4064,9 @@ function renderRecipientWarnings({
   }
   if (iterationBoundHit) {
     lines.push('• This selection could not be fully checked — pick individual users or smaller roles.');
+  }
+  if (partialMemberCache) {
+    lines.push(`• Only ${partialMemberCache.cachedCount} of ${partialMemberCache.totalCount} members were cached when resolving \`@everyone\`; some people may be missing.`);
   }
   if (everyoneCacheCold) {
     // Symmetric with droppedFromRoles: surfaced even on partial-valid
@@ -4771,6 +4791,7 @@ async function handleQurlSlashSend(interaction, params) {
       unresolvedIds: resolved.unresolvedIds,
       transientFailureIds: resolved.transientFailureIds,
       droppedBots,
+      partialMemberCache: isDmContext ? null : parsed.partialMemberCache,
       massMentionDenied: parsed.massMentionDenied && !isDmContext,
       roleMentionsDeniedNames,
     });
@@ -5749,7 +5770,7 @@ async function handleConfirmUserSelect(interaction, { flow_id, row }) {
       stage_to: SEND_STAGE_AWAITING_CONFIRM,
       payload: newPayload,
       terminal: false,
-      set_expires_at: Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS,
+      set_expires_at: nowEpochSeconds() + SEND_FLOW_TTL_SECONDS,
     });
   } catch (err) {
     logger.error('handleConfirmUserSelect: transitionFlow threw', {
@@ -6052,7 +6073,7 @@ async function handleConfirmVoiceEveryone(interaction, { flow_id, row }) {
       stage_to: SEND_STAGE_AWAITING_CONFIRM,
       payload: newPayload,
       terminal: false,
-      set_expires_at: Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS,
+      set_expires_at: nowEpochSeconds() + SEND_FLOW_TTL_SECONDS,
     });
   } catch (err) {
     logger.error('handleConfirmVoiceEveryone: transitionFlow threw', {
@@ -6175,7 +6196,7 @@ async function handleConfirmPickManual(interaction, { flow_id, row }) {
       stage_to: SEND_STAGE_AWAITING_CONFIRM,
       payload: newPayload,
       terminal: false,
-      set_expires_at: Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS,
+      set_expires_at: nowEpochSeconds() + SEND_FLOW_TTL_SECONDS,
     });
   } catch (err) {
     logger.error('handleConfirmPickManual: transitionFlow threw', {
@@ -6303,6 +6324,7 @@ async function handleConfirmEveryone(interaction, { flow_id, row }) {
   let senderInCache = false;
   let hasOtherNonBotInCache = false;
   const cache = interaction.guild.members?.cache;
+  const partialMemberCache = getPartialMemberCache(interaction.guild);
   // Guard matches the operation: `for ... of` reads `[Symbol.iterator]`,
   // which both `Map` and discord.js `Collection` provide. Truthy-check
   // alone would NPE on a degraded `{}` cache shape from a partial init.
@@ -6391,7 +6413,7 @@ async function handleConfirmEveryone(interaction, { flow_id, row }) {
     return rejectEveryone(`⚠\u{FE0F} Guild has ${valid.length} non-bot members (max ${config.QURL_SEND_MAX_RECIPIENTS}). Use the picker or @mentions to choose a subset.\n\n`);
   }
 
-  const newWarningsBlock = renderRecipientWarnings({ droppedBots });
+  const newWarningsBlock = renderRecipientWarnings({ droppedBots, partialMemberCache });
   const newRecipients = valid.map(u => ({ id: u.id, alias: resolveRecipientAlias(u, interaction) }));
   // TODO(upstream-contract): Discord caps MentionableSelect default_values at 25,
   // so @everyone replaces any truncated picker selection.
@@ -6408,7 +6430,7 @@ async function handleConfirmEveryone(interaction, { flow_id, row }) {
       stage_to: SEND_STAGE_AWAITING_CONFIRM,
       payload: newPayload,
       terminal: false,
-      set_expires_at: Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS,
+      set_expires_at: nowEpochSeconds() + SEND_FLOW_TTL_SECONDS,
     });
   } catch (err) {
     logger.error('handleConfirmEveryone: transitionFlow threw', {
@@ -6608,7 +6630,7 @@ async function handleConfirmExpirySelect(interaction, { flow_id, row }) {
       stage_to: SEND_STAGE_AWAITING_CONFIRM,
       payload: newPayload,
       terminal: false,
-      set_expires_at: Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS,
+      set_expires_at: nowEpochSeconds() + SEND_FLOW_TTL_SECONDS,
     });
   } catch (err) {
     logger.error('handleConfirmExpirySelect: transitionFlow threw', {
@@ -6671,7 +6693,7 @@ async function handleConfirmSelfDestructSelect(interaction, { flow_id, row }) {
       stage_to: SEND_STAGE_AWAITING_CONFIRM,
       payload: newPayload,
       terminal: false,
-      set_expires_at: Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS,
+      set_expires_at: nowEpochSeconds() + SEND_FLOW_TTL_SECONDS,
     });
   } catch (err) {
     logger.error('handleConfirmSelfDestructSelect: transitionFlow threw', {
@@ -6799,7 +6821,7 @@ async function handleConfirmNoteModal(interaction, { flow_id, row }) {
       stage_to: SEND_STAGE_AWAITING_CONFIRM,
       payload: newPayload,
       terminal: false,
-      set_expires_at: Math.floor(Date.now() / 1000) + SEND_FLOW_TTL_SECONDS,
+      set_expires_at: nowEpochSeconds() + SEND_FLOW_TTL_SECONDS,
     });
   } catch (err) {
     logger.error('handleConfirmNoteModal: transitionFlow threw', {
@@ -6924,7 +6946,7 @@ async function handleConfirmSendClick(interaction, { flow_id, row }) {
   // silently shrink the delivered set with no signal.
   const [resolveResult, apiKeyResult] = await Promise.allSettled([
     resolveRecipientUsers(interaction, recipientIds),
-    db.getGuildApiKey(interaction.guildId),
+    resolveGuildApiKey(interaction.guildId),
   ]);
   if (resolveResult.status === 'rejected') {
     logger.error('handleConfirmSendClick: resolveRecipientUsers threw', {
@@ -7032,7 +7054,7 @@ async function handleConfirmSendClick(interaction, { flow_id, row }) {
   // admin re-runs `/qurl-admin setup` without re-invoking the slash command.
   // Cooldown clears so the user isn't stranded for the 30s window
   // while waiting on the admin.
-  const apiKey = guildApiKey || config.QURL_API_KEY;
+  const apiKey = guildApiKey;
   if (!apiKey) {
     clearCooldown(interaction.user.id);
     return interaction.editReply({
@@ -7171,7 +7193,7 @@ async function handleConfirmCancelClick(interaction, { flow_id, row }) {
     }).catch(logIgnoredDiscordErr);
   }
   // Picker transitions renew expiry; created_at keeps the original dwell time.
-  const now = Math.floor(Date.now() / 1000);
+  const now = nowEpochSeconds();
   const dwell = Number.isSafeInteger(row.created_at) && row.created_at >= 0 && row.created_at <= now
     ? { dwell_seconds: now - row.created_at } : {};
   logger.audit(AUDIT_EVENTS.SEND_CONFIRM_CANCELLED, {

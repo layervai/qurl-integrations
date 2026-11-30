@@ -5091,3 +5091,93 @@ describe('monitorLinkStatus — aggregate reads with source reconciliation', () 
   });
 
 });
+
+describe('send validation diagnostics', () => {
+  test.each([
+    ['attachment_url_ssrf', { attachment: null }, Error],
+    ['invalid_expires_in', { expiresIn: 'bogus' }, TypeError],
+    ['invalid_personal_message', { personalMessage: {} }, TypeError],
+    ['invalid_recipients', { recipients: undefined }, TypeError],
+    ['recipient_cap_exceeded', { recipients: Array.from({ length: require('../src/config').QURL_SEND_MAX_RECIPIENTS + 1 }, (_, i) => ({ id: `u${i}`, username: `u${i}` })) }, RangeError],
+  ])('audits %s once before cloud work', async (reason, params, ErrorCtor) => {
+    const interaction = makeInteraction();
+    await expect(executeSendPipeline(interaction, makePipelineParams(params))).rejects.toThrow(ErrorCtor);
+    expect(logger.audit).toHaveBeenCalledWith('dispatch_blocked', { reason });
+    expect(logger.audit).toHaveBeenCalledTimes(1);
+    expect(interaction.editReply).toHaveBeenCalledTimes(1);
+    expect(mockDownloadAndUpload).not.toHaveBeenCalled();
+    expect(mockUploadJsonToConnector).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
+  });
+
+  test('reports all independent failures and cancels only once', async () => {
+    const interaction = makeInteraction();
+    _test.setCooldown(interaction.user.id);
+    const error = await executeSendPipeline(interaction, makePipelineParams({
+      attachment: { ...DEFAULT_ATTACHMENT, url: 'http://localhost/internal' },
+      expiresIn: 'bogus', personalMessage: { private: 'do-not-log' }, recipients: null,
+    })).catch(err => err);
+    expect(error).toBeInstanceOf(TypeError);
+    expect(error.message).toContain('4 input gates failed');
+    for (const field of ['attachment.url', 'expiresIn', 'personalMessage', 'recipients']) expect(error.message).toContain(field);
+    expect(error.message).toContain('got bogus');
+    expect(error.message).toContain('typeof=object');
+    expect(error.message).not.toContain('do-not-log');
+    expect(logger.audit).toHaveBeenCalledWith('dispatch_blocked', { reason: 'multiple_invalid_inputs' });
+    expect(logger.audit).toHaveBeenCalledTimes(1);
+    expect(interaction.editReply).toHaveBeenCalledTimes(1);
+    expect(_test.isOnCooldown(interaction.user.id)).toBe(false);
+    expect(mockDownloadAndUpload).not.toHaveBeenCalled();
+    expect(mockUploadJsonToConnector).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
+  });
+
+  test('audits a saved Add Recipients expiry rejection before mint or dispatch', async () => {
+    mockDb.getSendConfig.mockResolvedValueOnce({ expires_in: 'bogus' });
+    const result = await handleAddRecipients('send-1', makeUsersCollection([{ id: 'u1', username: 'Alice', bot: false }]), makeInteraction(), 'apikey');
+    expect(result.msg).toMatch(/saved expiry is invalid/);
+    expect(logger.audit).toHaveBeenCalledWith('dispatch_blocked', { send_id: 'send-1', reason: 'invalid_expires_in' });
+    expect(logger.audit).toHaveBeenCalledTimes(1);
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockSendDM).not.toHaveBeenCalled();
+  });
+});
+
+describe('Connector upload-size rejection reaches Discord (#1373)', () => {
+  it.each([['initial send', true], ['add recipients', true], ['initial send', false], ['add recipients', false]])('%s handles the real connector response (known size=%s)', async (path, knownSize) => {
+    const realConnector = jest.requireActual('../src/connector');
+    const originalFetch = globalThis.fetch;
+    const interaction = makeInteraction();
+    globalThis.fetch = jest.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, headers: { get: () => '8' }, arrayBuffer: async () => new ArrayBuffer(8) })
+      .mockResolvedValueOnce({ ok: false, status: 400, text: async () => JSON.stringify({
+        success: false, error: knownSize ? 'File too large, max 7MB' : 'raw-upstream-secret unknown error', token: 'raw-upstream-secret',
+      }) });
+    mockDownloadAndUpload.mockImplementationOnce((...args) => realConnector.downloadAndUpload(...args));
+    let message;
+    try {
+      if (path === 'initial send') {
+        await executeSendPipeline(interaction, makePipelineParams());
+        message = interaction.editReply.mock.calls.at(-1)[0].content;
+      } else {
+        mockDb.getSendConfig.mockResolvedValueOnce({
+          connector_resource_id: 'res-1', expires_in: '30m',
+          attachment_url: 'https://cdn.discordapp.com/x.png',
+          attachment_name: 'x.png', attachment_content_type: 'image/png',
+        });
+        const result = await handleAddRecipients('send-size', makeUsersCollection([{ id: 'u1', username: 'Alice', bot: false }]), interaction, 'apikey');
+        message = result.msg;
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    if (knownSize) expect(message).toMatch(/exceeds.*upload size limit.*smaller file/i);
+    else expect(message).toMatch(/Failed to (create|prepare) links/);
+    expect(message).not.toContain('7MB');
+    expect(message).not.toContain('raw-upstream-secret');
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain('raw-upstream-secret');
+    expect(mockMintLinks).not.toHaveBeenCalled();
+  });
+});

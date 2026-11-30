@@ -84,10 +84,35 @@ proves that every old recipient writer has drained before any counter is
 initialized, or provides a verified reconciliation after the old writers stop.
 Ordinary worker replacement and tests of new workers alone do not prove this.
 
+For the first Sandbox activation:
+
+1. Wait for the managed bot deployment queue to be idle. Record the writer
+   service's task definitions, desired count and autoscaling suspension state.
+   Include every HTTP/event worker and any one-off recipient writer.
+2. Suspend scheduled and dynamic scaling for that writer service, set its
+   desired count to zero, and wait for every old writer task to be STOPPED.
+   A zero desired count or an empty load balancer alone is not proof.
+3. Read the complete send-config counter inventory again after that drain.
+   If any counter already exists, stop this first-activation procedure and
+   qualify reconciliation before starting writers. Do not reset live counters.
+4. Deploy the exact qualified counter-aware image through the managed path
+   while the writer service stays at zero. Terraform ignores this service's
+   desired count, so it does not restore capacity for the operator.
+5. Verify the service points to that exact image, then restore its saved count.
+   Check every running writer image before restoring the saved scaling state.
+6. Check a new send's persisted count and recipient rows, then its retry and
+   revoke behavior. Retain the stopped-task and first-counter timestamps as
+   evidence that the old fleet stopped before initialization.
+
+This is a maintenance cutover, not a normal rolling update. Before the first
+counter write, rollback can restore the prior image and saved service settings.
+After initialization, use only counter-aware images until reconciliation has
+been proved; rolling back to a capacity-blind writer can corrupt the count.
+Keep the production gate separate; a Sandbox receipt does not qualify prod.
+
 Initial configuration writes are create-only so a replay preserves the existing
 capacity and revoke barriers. New sends initialize the counter from their
-persisted recipient batch. Add
-Recipients reserves capacity in the same transaction as its new rows. Failed
+persisted recipient batch. Add Recipients reserves capacity in the same transaction as its new rows. Failed
 DM delivery still consumes that reserved capacity; another committed batch,
 including a retry, consumes additional capacity. Legacy rows use one strongly
 consistent, bounded count of saved recipient rows before counter initialization.
@@ -282,14 +307,31 @@ want for cross-process handoff.
 
 The right shape for the production gateway's SIGTERM handler is therefore:
 
-1. Persist final sequence to the DDB session row.
+1. Drain admitted SQS sends and persist a confirmed sequence to the DDB session row.
 2. Push "you're up" to the standby's control channel; await ACK.
 3. **Exit without closing the WS.** TCP drops without a close frame; Discord
    treats it as an unexpected network disconnect and preserves the session
    in its resume buffer for ~60 s.
 4. The standby's `retrieveSessionInfo` returns the persisted row, the
    library issues `RESUME` on the resume URL, Discord replays buffered
-   events, no event loss.
+   events within the retained replay window.
+
+The SDK updates its session sequence before it emits the corresponding dispatch.
+The session store's `beforePersist` gate lets that dispatch register its SQS send,
+then waits for admitted sends within the existing drain budget before a checkpoint
+write. A pending send delays the write. A failed or dropped send keeps the stream
+unsafe for the process lifetime, including after a later successful send. The
+gateway starts its existing fatal recovery path after a publication failure.
+
+On socket close, the in-memory resume position also rewinds to the last confirmed
+checkpoint. An explicit invalid-session clear stays cleared. Final flush cannot
+advance past an unconfirmed publication. This path is tested through the pinned
+`@discordjs/ws` packet decoder and dispatch implementation, without a live socket.
+
+If the provider replay window expires during a queue/backend outage, REST
+membership reconciliation is required before claiming app-removal cleanup is
+complete. Publication confirmation proves queue delivery, not credential revocation
+or reference-safe webhook deletion; those remain separate lifecycle operations.
 
 The spike's phase1 validates this exact sequence: persist + `process.exit(0)`
 without a `destroy()` call → phase2 in a fresh process picks up the session
