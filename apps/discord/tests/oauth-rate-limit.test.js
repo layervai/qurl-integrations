@@ -31,6 +31,16 @@ describe('OAuth rate-limit store', () => {
     jest.restoreAllMocks();
   });
 
+  it('prevents raw Map writes from bypassing the eviction index', () => {
+    expect(() => Map.prototype.set.call(rateLimitStore, 'bypass', { 'discord-install-entry': [now] }))
+      .toThrow(TypeError);
+    expect(rateLimitStore.size).toBe(0);
+    rateLimitStore.set('indexed', { 'discord-install-entry': [now] });
+    expect([...rateLimitStore]).toEqual([['indexed', { 'discord-install-entry': [now] }]]);
+    expect(rateLimitStore.evictInstallOnlyEntry()).toBe(true);
+    expect(rateLimitStore.size).toBe(0);
+  });
+
   it('sweeps expired buckets independently and preserves a live sibling bucket', () => {
     const expired = now - config.RATE_LIMIT_WINDOW_MS * 2 - 1;
     const recent = now - config.RATE_LIMIT_WINDOW_MS;
@@ -226,7 +236,7 @@ describe('OAuth rate-limit store', () => {
     expect(res.status).toHaveBeenCalledWith(429);
     expect(rateLimitStore.has('new-install')).toBe(false);
     // Stable audit name is the cross-repository CloudWatch filter contract.
-    expect(AUDIT_EVENTS.OAUTH_RATE_LIMIT_HARD_CAP).toBe('oauth_rate_limit_hard_cap');
+    expect(AUDIT_EVENTS.RATE_LIMIT_STORE_HARD_CAP).toBe('oauth_rate_limit_hard_cap');
     expect(rateLimitStore.size).toBe(MAX_RATE_LIMIT_STORE_SIZE);
   });
 
@@ -274,7 +284,7 @@ describe('OAuth rate-limit store', () => {
     shed('shed-3');
     expect(warn).toHaveBeenCalledTimes(2);
     expect(logger.audit).toHaveBeenCalledTimes(2);
-    expect(logger.audit).toHaveBeenLastCalledWith(AUDIT_EVENTS.OAUTH_RATE_LIMIT_HARD_CAP, {
+    expect(logger.audit).toHaveBeenLastCalledWith(AUDIT_EVENTS.RATE_LIMIT_STORE_HARD_CAP, {
       size: MAX_RATE_LIMIT_STORE_SIZE,
       shed_by_bucket: { 'discord-install-entry': 2, callback: 1 },
       since_last_warning_ms: config.RATE_LIMIT_WINDOW_MS,
@@ -314,7 +324,7 @@ describe('OAuth rate-limit store', () => {
     shed('episode-2');
     expect(warn).toHaveBeenCalledTimes(2);
     expect(logger.audit).toHaveBeenCalledTimes(2);
-    expect(logger.audit).toHaveBeenLastCalledWith(AUDIT_EVENTS.OAUTH_RATE_LIMIT_HARD_CAP, {
+    expect(logger.audit).toHaveBeenLastCalledWith(AUDIT_EVENTS.RATE_LIMIT_STORE_HARD_CAP, {
       size: MAX_RATE_LIMIT_STORE_SIZE,
       shed_by_bucket: { 'discord-install-entry': 1 },
       since_last_warning_ms: null,

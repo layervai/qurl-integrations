@@ -164,6 +164,27 @@ channel alias, the local port, and where you'll run it (Docker, Docker Compose,
 ECS/Fargate, or Kubernetes). qURL replies with copy-paste deploy steps tailored
 to that choice, plus a one-shot enrollment token that expires after one hour.
 
+ECS/Fargate output includes separate config YAML, container JSON, and task-volume JSON
+artifacts. The volume sample enables EFS IAM and transit encryption. Replace
+its file-system and access-point placeholders, then create separate per-slug
+state, config, and bootstrap access points as the output describes. Keep one
+active sidecar per state access point; use a different slug and access points
+for concurrent sidecars. Put `share.yaml` at the config access-point root, which
+mounts at `/etc/qurl/share.yaml`. The earlier `/work/qurl-proxy.yaml` layout is
+retired. The temporary enrollment file goes at the bootstrap access-point root;
+keep the state volume after enrollment. The task-volume `rootDirectory` stays
+`/`: the access point supplies the per-slug root.
+
+Seed config/bootstrap files through their access points from a separate
+provisioning principal with mount/write access. Keep the runtime task role
+read-only on those access points. Attach an explicit file-system policy; the
+absent/default policy permits full mount-target access. Scope grants to each
+role and access point, and deny config/bootstrap writes for the task role only,
+without denying the provisioning principal. See the [ECS EFS task volume
+contract](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/specify-efs-config.html),
+[EFS access-point directory rules](https://docs.aws.amazon.com/efs/latest/ug/enforce-root-directory-access-point.html),
+and [EFS IAM/default-policy rules](https://docs.aws.amazon.com/efs/latest/ug/iam-access-control-nfs-efs.html).
+
 **qURL Connector for an S3 hosted website** — for a private S3 static website.
 The guided form asks for the connector ID, optional channel alias, target
 environment, bucket, region, optional prefix, and index document. qURL replies
@@ -271,6 +292,58 @@ workspace's Secure Access Agent deployment has enabled. Run `/qurl help` or
 Running the Secure Access Agent yourself? See [docs/operating.md](docs/operating.md) for
 endpoints, environment variables, Slack app configuration, and local
 development.
+
+The HTTP server uses `PORT` (default `8080`). Set it to an integer from `1` through `65535`, and use the same port in the container mapping and load balancer target group. Invalid values stop boot before any infrastructure clients start.
+
+## Durable lifecycle cleanup
+
+Local runs need disposable AWS resources or compatible local SQS/DynamoDB emulators.
+A loopback HTTP FIFO queue URL is accepted for local tests; use synthetic credentials
+and the exact local table names. The ordinary mocked unit suite needs no cloud setup.
+
+Every runtime requires `SLACK_LIFECYCLE_QUEUE_URL` (an HTTPS FIFO SQS queue)
+and the workspace mapping, channel policy and agent state tables, even when
+agent events are disabled. Lifecycle callbacks return success only after SQS
+accepts a metadata-only job. Publish failure returns 503 so Slack can retry.
+Jobs contain partition IDs and the original event cutoff; they contain no
+Slack tokens, qURL credentials or event bodies.
+
+Two workers use one-message receives, a 90-second work budget and a 120-second
+visibility lease. A job is completed only after all required local stores
+report success. Replays use the original cutoff. FIFO deduplication is a
+five-minute service window, not a permanent exactly-once guarantee. Failed
+jobs retry, then remain in the dead-letter queue for operator repair and
+redrive; both queues retain work for 14 days. Monitor dead letters and queue
+age. Very large partitions can require repair or smaller persisted work units.
+
+The rate-counter reader requires the sparse `rate-limit-partition` index.
+Deploy the index-writing and timestamp preparation first, drain all old writer
+tasks, create the index, and backfill legacy counter metadata. A fresh complete
+verification scan must find zero eligible or malformed counters before this
+consumer is deployed. Keep the old image's Scan permission until those tasks
+are gone. The reader queries 16 workspace shards with bounded pages and keeps
+the conditional timestamp check on each delete. Index reads are eventually
+consistent; TTL remains the backstop for transient counter residue. This does
+not complete upstream key revocation or the separate late-writer fence work.
+
+## Access links in group DMs
+
+The typed `/qurl get` command and the list's **Create qURL** button refuse to
+mint a link when Slack confirms that the source conversation is a group DM
+(`is_mpim`). They use the same conversation check as agent confirmations.
+This prevents a one-time link from being created for an ephemeral response
+whose visibility in a group DM has not been proved. Use a channel, private
+channel or 1:1 DM instead. A typed `get ... dm:true` can send the link directly
+to the requester when direct-message delivery is configured.
+
+Group DMs can have `C` or `G` IDs, so an ID prefix cannot distinguish them
+from channels. The app checks `conversations.info` for non-DM delivery when
+no authoritative Events API channel type is available, with a bounded timeout.
+If metadata is unavailable or `mpim:read` is missing, the existing ephemeral
+fallback stays in place; the app does not post the link into shared history.
+That fallback does not prove group-DM visibility. A `D`-prefixed 1:1 DM needs
+no extra metadata request. Local tests do not establish live Slack rendering
+or notification-prefetch behavior.
 
 ## License
 

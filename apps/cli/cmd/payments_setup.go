@@ -94,7 +94,7 @@ func paidAccessSetupCmd(opts *globalOpts) *cobra.Command {
 			if err := management.UpdateConsumerAccess(ctx, assessment.Input, version, policy); err != nil {
 				return err
 			}
-			return opts.printer().PaidAccessReady(resource.CRID, paidAccessLink(opts, resource.CRID), policy.Version)
+			return opts.printer().PaidAccessReady(resource.CRID, opts.resourceAddress(resource.CRID), policy.Version)
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "app name on Stripe Checkout (defaults to the public CRID name)")
@@ -105,17 +105,6 @@ func paidAccessSetupCmd(opts *globalOpts) *cobra.Command {
 	cmd.Flags().BoolVar(&yes, "yes", false, "allow changes to a test CRID on a production endpoint")
 	cmd.Long = "Set a price and connect Stripe if needed. Turning on paid access makes the CRID private."
 	return cmd
-}
-
-func paidAccessLink(opts *globalOpts, crid string) string {
-	switch {
-	case opts.productionEndpoint():
-		return "https://qurl.link/" + crid
-	case strings.TrimRight(opts.resolvedEndpoint, "/") == "https://api.layerv.xyz":
-		return "https://qurl.link.layerv.xyz/" + crid
-	default:
-		return ""
-	}
 }
 
 func checkPaidAccessRetry(ctx context.Context, payments deviceStripePayments, expected *qurl.CRIDPaymentPolicy, name string, cents int64, interval string, accessSeconds, version int64) error {

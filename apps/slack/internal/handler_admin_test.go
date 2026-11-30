@@ -1485,7 +1485,7 @@ func TestAdminDenialLogIDs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureDefaultSlog(t)
 			h := newAdminTestHandler(t, newAdminTestServers(t))
-			if h.requireAdminSync(httptest.NewRecorder(), tc.team, tc.user, AdminTransferOwnership) {
+			if h.requireAdminSync(t.Context(), httptest.NewRecorder(), tc.team, tc.user, AdminTransferOwnership) {
 				t.Fatal("non-admin allowed")
 			}
 			decoder := json.NewDecoder(strings.NewReader(logs.String()))

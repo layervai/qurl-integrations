@@ -33,16 +33,18 @@ const fieldEmailDomain = "email_domain"
 
 // Policy modes and synchronization states are shared bridge vocabulary.
 const (
-	ModePublic      = "public"
-	ModeEmailDomain = "email_domain"
-	ModeContract    = "contract"
-	ModeReview      = "review"
-	ModeKeys        = "keys"
-	SyncLocal       = "local"
-	SyncSynced      = "synced"
-	SyncPending     = "pending"
-	SyncOffline     = "offline"
-	SyncConflict    = "conflict"
+	ModePublic       = "public"
+	ModeEmailDomain  = "email_domain"
+	ModeEmailCapture = "email_capture"
+	ModeInviteOnly   = "invite_only"
+	ModeContract     = "contract"
+	ModeReview       = "review"
+	ModeKeys         = "keys"
+	SyncLocal        = "local"
+	SyncSynced       = "synced"
+	SyncPending      = "pending"
+	SyncOffline      = "offline"
+	SyncConflict     = "conflict"
 	// UseLocal and UseAccount choose which edit resolves a conflict.
 	UseLocal   = "local"
 	UseAccount = "account"
@@ -50,12 +52,13 @@ const (
 
 // Definition holds only future-publication policy, never recipient grants.
 type Definition struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Mode          string   `json:"mode"`
-	EmailDomain   string   `json:"email_domain,omitempty"`
-	AllowedEmails []string `json:"allowed_emails,omitempty"`
-	ContractID    string   `json:"contract_id,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Mode           string   `json:"mode"`
+	EmailDomain    string   `json:"email_domain,omitempty"`
+	AllowedEmails  []string `json:"allowed_emails,omitempty"`
+	ContractID     string   `json:"contract_id,omitempty"`
+	RequirePasskey *bool    `json:"require_passkey,omitempty"`
 	// Share-time settings. Pointers keep an explicit default (false), so
 	// a library written back holds exactly what was read.
 	// LinkLimits applies to the links a public rule shares; nil shares the
@@ -194,6 +197,9 @@ func (l LinkLimits) ValidateNewExpiry() error {
 }
 
 func (d *Definition) validateSettings() error {
+	if d.RequirePasskey != nil && !EmailAccess(d.Mode) {
+		return errors.New("require_passkey applies only to email access rules")
+	}
 	if l := d.LinkLimits; l != nil {
 		if d.Mode != ModePublic {
 			return errors.New("link limits apply only to public rules")
@@ -228,7 +234,7 @@ func ValidSessionLength(s string) bool {
 }
 
 func (d *Definition) hasSettings() bool {
-	return d.LinkLimits != nil || d.ApprovalExpiresIn != nil
+	return d.LinkLimits != nil || d.ApprovalExpiresIn != nil || d.RequirePasskey != nil
 }
 
 func samePointer[T comparable](a, b *T) bool {
@@ -237,7 +243,7 @@ func samePointer[T comparable](a, b *T) bool {
 
 // sameSettings compares field presence too, since an explicit default round-trips.
 func sameSettings(a, b *Definition) bool {
-	return sameLinkLimits(a.LinkLimits, b.LinkLimits) && samePointer(a.ApprovalExpiresIn, b.ApprovalExpiresIn)
+	return sameLinkLimits(a.LinkLimits, b.LinkLimits) && samePointer(a.ApprovalExpiresIn, b.ApprovalExpiresIn) && samePointer(a.RequirePasskey, b.RequirePasskey)
 }
 
 // SameEffectiveLinkLimits compares what the limits do: durations by length
@@ -274,16 +280,16 @@ var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 
 // Modes is the exact creation vocabulary this binary can enforce.
 func Modes() []string {
-	return []string{ModePublic, ModeKeys, "invite_only", "email_capture", ModeEmailDomain, ModeReview, ModeContract}
+	return []string{ModePublic, ModeKeys, ModeInviteOnly, ModeEmailCapture, ModeEmailDomain, ModeReview, ModeContract}
 }
 
 // BuiltIns returns independent immutable ready-made choices.
 func BuiltIns() []Definition {
 	return []Definition{
 		{ID: "builtin.public", Name: "Anyone with the link", Mode: ModePublic},
-		{ID: "builtin.invite_only", Name: "People you invite", Mode: "invite_only"},
+		{ID: "builtin.invite_only", Name: "People you invite", Mode: ModeInviteOnly},
 		{ID: "builtin.review", Name: "People you approve", Mode: "review"},
-		{ID: "builtin.email_capture", Name: "Anyone with a verified email", Mode: "email_capture"},
+		{ID: "builtin.email_capture", Name: "Anyone with a verified email", Mode: ModeEmailCapture},
 		{ID: "builtin.keys", Name: "Devices you approve", Mode: "keys"},
 	}
 }
@@ -315,10 +321,18 @@ func OnlyFirstPerson() Definition {
 // the connected account is filled in.
 func (d *Definition) Policy(version int64) qurl.ConsumerAccessPolicy {
 	policy := qurl.ConsumerAccessPolicy{Mode: d.Mode, Version: version, ContractID: d.ContractID, EmailDomain: d.EmailDomain, AllowedEmails: slices.Clone(d.AllowedEmails), ApprovalExpiresIn: d.approvalExpiresIn()}
+	if d.RequirePasskey != nil {
+		policy.RequirePasskey = *d.RequirePasskey
+	}
 	if d.Payment != nil {
 		policy.Payment = &qurl.CRIDPaymentPolicy{PriceID: d.Payment.PriceID, AccessSeconds: d.Payment.AccessSeconds}
 	}
 	return policy
+}
+
+// EmailAccess reports whether a policy verifies a mailbox.
+func EmailAccess(mode string) bool {
+	return mode == ModeEmailCapture || mode == ModeEmailDomain || mode == ModeInviteOnly || mode == ModeReview
 }
 
 func (d *Definition) approvalExpiresIn() string {
@@ -510,6 +524,9 @@ func ValidateItems(items []Definition) error {
 // internal/repository/access_rules.go accessRuleSettingsSize; keep identical.
 func settingsSize(d *Definition) int {
 	size := 0
+	if d.RequirePasskey != nil {
+		size += len("require_passkey") + 1
+	}
 	if d.ApprovalExpiresIn != nil {
 		size += len("approval_expires_in") + len(*d.ApprovalExpiresIn)
 	}
@@ -717,7 +734,7 @@ func (d *Definition) UnmarshalJSON(data []byte) error {
 			if !presentWithoutNulls(value, requiredMembers[key]...) {
 				return errors.New("invalid access rule definition")
 			}
-		case "approval_expires_in":
+		case "require_passkey", "approval_expires_in":
 			if bytes.Equal(value, []byte("null")) {
 				return errors.New("invalid access rule definition")
 			}

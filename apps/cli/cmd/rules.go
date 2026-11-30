@@ -383,7 +383,7 @@ func validateRuleSelectionFlags(cmd *cobra.Command) error {
 	if cmd.Flags().Changed(ruleFlag) && cmd.Flags().Changed(ruleFileFlag) {
 		return exitcode.UsageError(errors.New("choose --rule or --rule-file, not both"))
 	}
-	for _, name := range []string{"public", "private", "allow-device-key", "allow-requests", accessFlag, consumerEmailDomainFlag, consumerContract, modeFlag, stripeAccountFlag, stripePriceFlag, paymentAccessSecondsFlag} {
+	for _, name := range []string{"public", "private", "allow-device-key", "allow-requests", accessFlag, requirePasskeyFlag, consumerEmailDomainFlag, consumerContract, modeFlag, stripeAccountFlag, stripePriceFlag, paymentAccessSecondsFlag} {
 		if cmd.Flags().Lookup(name) != nil && cmd.Flags().Changed(name) {
 			return exitcode.UsageError(errors.New("an access rule cannot be combined with other access settings"))
 		}
@@ -439,9 +439,11 @@ var approvalsLast = map[string]string{"1d": "1d", "7d": "7d", "30d": "30d", "90d
 type ruleSettingFlags struct {
 	expiresIn, sessionLength, approvals string
 	oneBrowser                          bool
+	requirePasskey                      bool
 }
 
 func (f *ruleSettingFlags) register(cmd *cobra.Command) {
+	cmd.Flags().BoolVar(&f.requirePasskey, requirePasskeyFlag, false, "email access rules: require a passkey after email verification")
 	cmd.Flags().StringVar(&f.expiresIn, "expires-in", "", "public rules: each shared link expires after this long, such as 1h or 7d (1m to 30d)")
 	cmd.Flags().BoolVar(&f.oneBrowser, "once", false, "public rules: one-time links; only the first person to open each link gets in, anyone else sees that it no longer works (alias --one-browser)")
 	cmd.Flags().StringVar(&f.sessionLength, "stays-open-for", "", "public rules: how long they can use it after opening the link, such as 30m (1s to 24h) (alias --session-length)")
@@ -464,6 +466,12 @@ func (f *ruleSettingFlags) register(cmd *cobra.Command) {
 func (f *ruleSettingFlags) apply(cmd *cobra.Command, d *accessrules.Definition) error {
 	changed := func(names ...string) bool {
 		return slices.ContainsFunc(names, func(name string) bool { return cmd.Flags().Changed(name) })
+	}
+	if changed(requirePasskeyFlag) {
+		if !accessrules.EmailAccess(d.Mode) {
+			return errors.New("--require-passkey applies only to email access rules")
+		}
+		d.RequirePasskey = new(f.requirePasskey)
 	}
 	if changed("expires-in", "once", "stays-open-for") {
 		if d.Mode != accessrules.ModePublic {

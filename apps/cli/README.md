@@ -230,6 +230,19 @@ Account access is optional:
 qurl account setup
 ```
 
+On an SSH server, run `ssh -o ExitOnForwardFailure=yes -L 8765:127.0.0.1:8765 app@your-server` from your
+computer, then `qurl account setup --headless` in that server session. Open the
+printed URL in your computer's browser. Finish within 15 minutes. This uses the
+same PKCE browser flow and loopback callback; it does not use a device code.
+`account recover --headless` uses the same tunnel. Account tokens stay in memory.
+
+Setup reports the linked `account_id`. `qurl whoami -o json` also reports it when
+the service supports account identity echo. `qurl whoami` shows the linked email
+when the service returns `account_email`; JSON retains both fields. The device
+`owner_id` stays unchanged.
+Choose the device in the dashboard's Protected Resources owner selector to manage
+its existing resources. Account linking does not move resources or change CRIDs.
+
 Commands that open device state, including `list` and `whoami`, create a device identity on first use.
 `get <CRID>` manages access to your own resource; it is not a recipient link opener.
 
@@ -334,7 +347,12 @@ Supervisors can use `qurl request METHOD /v1/... --supervision external -o json`
 for the registered device's existing resource operations. It requires the same
 sealed key provider as enrollment and refuses natively supervised namespaces and
 account API-key configuration, so it never enrolls or recovers a device
-implicitly. For POST, PUT and PATCH, pipe an optional JSON body through stdin;
+implicitly. The selected sealed device authorizes this raw request directly:
+there is no preliminary `/v1/me` call, local share-owner lookup, or identity cache.
+The service checks that credential and resource ownership on the requested route;
+login and publish still validate and bind the local share owner. Opening state may
+maintain filesystem locks, but does not enroll, refresh, recover, or change shares.
+For POST, PUT and PATCH, pipe an optional JSON body through stdin;
 when there is no body, redirect stdin from the null device (`/dev/null`, or
 `NUL` on Windows) rather than closing it, because a closed stdin is a read
 error. The CLI sets no timeout, so impose a deadline on the process; it covers
@@ -835,7 +853,7 @@ curl --unix-socket "$STATE_DIR/daemon.sock" -X POST http://localhost/reload
 
 All daemon routes verify the tunnel server certificate with the system trust
 store and the hostname from authenticated NHP admission. The hosted deployment
-uses `connect.layerv.ai` in production and `connect.layerv.xyz` in sandbox.
+uses `connect.layerv.ai` in production and the host from your deployment profile in Sandbox.
 Certificate and key renewal does not require client updates. Runtime origin
 headers are now available on the default per-user daemon without a CA file.
 
@@ -1071,8 +1089,8 @@ To charge pilot credits for a private URL, sign in with a publisher account in
 the environment that serves the CRID. For Sandbox, run:
 
 ```sh
-qurl --endpoint https://api.layerv.xyz publish https://example.com/reports --name "Reports" --credit-price 2
-qurl --endpoint https://api.layerv.xyz access configure "$CRID" --credit-price 2
+qurl --endpoint https://api.sandbox.example.test publish https://example.com/reports --name "Reports" --credit-price 2
+qurl --endpoint https://api.sandbox.example.test access configure "$CRID" --credit-price 2
 ```
 
 Set a whole number from 1 to 10 for one hour of access. The configure command
@@ -1171,7 +1189,7 @@ credential or making a network request.
 
 | Flag | Description |
 |------|-------------|
-| `--name` | Public name recipients see, up to 100 characters. Sandbox HTTPS URLs default to the homepage title or hostname. Local apps default to the Connector ID or directory name |
+| `--name` | Public name recipients see, up to 100 characters. Configured non-production HTTPS profiles can use the homepage title or hostname. Local apps default to the Connector ID or directory name |
 | `--public` | Let anyone who has the CRID open the resource. Without it the resource is private |
 | `--allow-device-key <public-key>` | Allow a recipient's device to open the private resource (repeatable) |
 | `--allow-requests` | Let people ask you for access to the private resource, also when the target is already published; you approve each person by a code they give you |
@@ -1943,6 +1961,32 @@ with code 8 and the reason on stderr.
 `name` omitted when none is set. `--quiet` prints only the name, with any
 non-printing characters escaped, and nothing when none is set.
 
+### Supervised device credential recovery
+
+A supervisor can repair a revoked device credential in its existing sealed
+namespace:
+
+```sh
+qurl login --recovery-token-file /abs/path/to/capability --supervision external
+```
+
+The capability comes from a fresh same-owner sign-in;
+this command does not mint an ordinary account API key or enroll a replacement
+device. It uses the same private token-file and inherited wrapping-key descriptor
+contract as supervised enrollment, requires an existing externally supervised
+owner-scoped device, and is available on macOS and Linux. Windows rejects this
+handoff before opening native state. Ordinary account-key login remains unchanged.
+
+`qurl whoami --local -o json` reads only local public identity metadata without
+contacting the API: `agent_id`, nullable `device_key_id`, `recovery_pending`, and
+`recovery_issue_pending`. It requires the wrapping-key descriptor for sealed
+state and does not assert current server authorization. Preserve the same
+capability while `recovery_issue_pending` is true: replay must keep the secret
+bound to the pending native Issue. A terminal authentication rejection uses exit
+code 4; a new intentional sign-in may authorize a new attempt only after that
+pending Issue has cleared. Successful recovery retains the login JSON identity
+contract; human output identifies recovery rather than enrollment.
+
 ### qurl completion
 
 `qurl completion <shell>` writes a completion script to stdout for
@@ -2150,6 +2194,32 @@ qurl share <CRID> -o json | jq '{link: .qurl, publisher: .publisher}'
 Account setup and recovery return `owner_id` and `status` (`linked` or
 `recovered`) with `-o json`. With `--quiet`, they print only the owner ID.
 
+### Optional passkeys for email access
+
+For `email_capture`, `email_domain`, `invite_only` and `review`, recipients verify
+their email first. They can continue without a passkey or choose to save one.
+Domain, invitation and review checks still apply.
+
+Use `--require-passkey` when the application needs it:
+
+```bash
+qurl publish https://example.com/app --name "Team app" \
+  --access email_domain --email-domain example.com --require-passkey
+qurl rules create "Team access" --mode email_domain \
+  --email-domain example.com --require-passkey
+qurl access configure <CRID> --mode email_domain \
+  --email-domain example.com --version 3 --require-passkey=false
+```
+
+The last command makes passkey setup optional again; pass the current policy
+version with `--version`. When editing an existing email policy without a saved
+rule, omitting this flag keeps its current passkey requirement. A saved rule
+replaces the policy with that rule. Changing the policy ends existing grants,
+including passkey grants; recipients must enroll again.
+Inspect with `qurl inspect <CRID> -o json` to check `consumer_access.require_passkey`.
+An omitted or false value permits email-only access. The server enforces true,
+including for older clients. This needs a service that supports the field.
+
 ### Private CRIDs
 
 A resource is private unless you publish it with `--public`
@@ -2244,19 +2314,19 @@ setup reached serving but link creation failed; that valid publication remains.
 
 In an environment that offers signed identity, you can require it for your own
 private URL or Connector resource. No per-resource operator enablement is needed.
-Production is not enabled yet. The Sandbox endpoint is `https://api.layerv.xyz`.
+Production is not enabled yet. The Sandbox endpoint is `https://api.sandbox.example.test`.
 
 First make your HTTPS origin refuse requests without your secret origin header,
 and verify `X-QURL-Identity` on every request. Then publish with email access:
 
 ```sh
-qurl --endpoint https://api.layerv.xyz publish https://your-app.example.com \
+qurl --endpoint https://api.sandbox.example.test publish https://your-app.example.com \
   --name "My app" --access email_capture --origin-header X-Origin-Secret
 # Enter the origin secret at the hidden prompt. Save the returned CRID.
 CRID='your-crid'
-qurl --endpoint https://api.layerv.xyz identity enable "$CRID"
-qurl --endpoint https://api.layerv.xyz identity status "$CRID"
-printf 'https://qurl.link.layerv.xyz/%s\n' "$CRID"
+qurl --endpoint https://api.sandbox.example.test identity enable "$CRID"
+qurl --endpoint https://api.sandbox.example.test identity status "$CRID"
+printf 'https://link.sandbox.example.test/%s\n' "$CRID"
 ```
 
 Share the printed CRID address. It opens the existing email-access page;
@@ -2265,9 +2335,9 @@ The visitor opens the address and completes email verification. qURL sends a fre
 short-lived signed JWT on each authorized app request, including static assets.
 Email is included only with verified mailbox control and disclosure consent.
 
-Pin the Sandbox issuer `https://qurl.link.layerv.xyz`, your CRID as both audience
+Pin the Sandbox issuer `https://link.sandbox.example.test`, your CRID as both audience
 and `crid`, and your resource owner ID as `tenant_id`. Use public keys from
-`https://api.layerv.xyz/.well-known/jwks.json`. Require `alg=Ed25519` (not legacy
+`https://api.sandbox.example.test/.well-known/jwks.json`. Require `alg=Ed25519` (not legacy
 `EdDSA`) and `typ=qurl-identity+jwt`; verify the signature, required claims and
 `iat`/`nbf`/`exp`. Lifetime is at most 60 seconds, with at most 15 seconds of clock
 leeway. Check `auth_time` against your app's authentication-age requirement.
@@ -2283,7 +2353,7 @@ qURL path; an assertion is a bearer credential until expiry, not a single-use to
 To stop new assertions:
 
 ```sh
-qurl --endpoint https://api.layerv.xyz identity disable "$CRID"
+qurl --endpoint https://api.sandbox.example.test identity disable "$CRID"
 ```
 
 Your app will refuse requests while it still requires signed identity. Disabling
@@ -2291,3 +2361,20 @@ does not revoke already-issued assertions before their short expiry. Setting
 identity does not change grants or login state; an older session may need fresh
 email verification. CLI settings are confirmed by the API; an older service that
 ignores the field is reported as an error, never as successful enablement.
+
+
+The protected anonymous Sandbox journey also needs `QURL_SANDBOX_CRID_CELL_HOST`
+and `QURL_SANDBOX_CRID_LINK_ORIGIN` from its deployment profile. CI reads these
+from `QURL_JOURNEY_CELL0_HOST` and `QURL_JOURNEY_LINK_ORIGIN` in the protected
+environment. Set them before adopting the source change; the journey fails
+before its public-resource creation if either is absent. Keep the existing
+pinned cell key and relay allowlist.
+
+The homepage-title capability requires `QURL_HOMEPAGE_TITLE_API_ORIGIN` to match
+the selected non-production HTTPS API origin. Missing metadata keeps the normal
+name flow. Production and an explicit `--name` never use this opt-in. The protected
+CLI journey supplies this value from its existing endpoint setting.
+
+The custom-domain Sandbox workflow also requires `QURL_JOURNEY_CONNECTOR_DOMAIN`
+in the protected environment. Its test reads `QURL_SANDBOX_CONNECTOR_DOMAIN`
+before it creates a resource; there is no compiled test hostname.

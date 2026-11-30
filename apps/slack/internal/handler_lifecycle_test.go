@@ -106,6 +106,7 @@ func newLifecycleTestHandlerForWorkspace(t *testing.T, workspaceID string) (*Han
 	h.cfg.AuthProvider = provider
 	h.cfg.AgentStore = &slackdata.AgentStore{Client: newMemAgentDDB(), TableName: "agent_state"}
 	seedLifecycleAgentState(t, h.cfg.AgentStore, workspaceID)
+	attachLifecycleTestQueue(h)
 	return h, provider, ts
 }
 
@@ -298,7 +299,7 @@ func TestHandleLifecycleEvent_MultipleWorkspaceIDsPurgeEachID(t *testing.T) {
 	ts.seedPolicyAliasBindings(t, secondTeamID, "C_three", map[string]string{"jenkins": "r_ccc"})
 	seedLifecycleAgentState(t, h.cfg.AgentStore, secondTeamID)
 
-	h.handleLifecycleEvent(&slackEventEnvelope{
+	_ = h.handleLifecycleEvent(context.Background(), &slackEventEnvelope{
 		Type:         slackEnvelopeTypeEventCallback,
 		TeamID:       testAdminTeamID,
 		EnterpriseID: testEnterpriseID,
@@ -380,7 +381,7 @@ func TestHandleLifecycleEvent_PassesEventCutoffToWorkspacePurge(t *testing.T) {
 	eventAt := time.Date(2026, 7, 8, 12, 29, 0, 0, time.UTC)
 	h.now = func() time.Time { return observedAt }
 
-	h.handleLifecycleEvent(&slackEventEnvelope{
+	_ = h.handleLifecycleEvent(context.Background(), &slackEventEnvelope{
 		Type:      slackEnvelopeTypeEventCallback,
 		TeamID:    testAdminTeamID,
 		EventID:   "EvCutoff",
@@ -400,6 +401,7 @@ func TestHandleLifecycleEvent_PassesEventCutoffToWorkspacePurge(t *testing.T) {
 func TestHandleLifecycleEvent_RetainsRowsUpdatedAfterEventCutoff(t *testing.T) {
 	ts := newAdminTestServers(t)
 	h := newAdminTestHandler(t, ts)
+	attachLifecycleTestQueue(h)
 	provider := &recordingStateDeleter{recordingAuthProvider: recordingAuthProvider{apiKey: "test-key"}}
 	h.cfg.AuthProvider = provider
 	h.cfg.AgentStore = &slackdata.AgentStore{Client: newMemAgentDDB(), TableName: "agent_state"}
@@ -412,15 +414,15 @@ func TestHandleLifecycleEvent_RetainsRowsUpdatedAfterEventCutoff(t *testing.T) {
 
 	if err := h.cfg.AdminStore.BindWorkspace(context.Background(), &slackdata.WorkspaceMapping{
 		TeamID:  testAdminTeamID,
-		OwnerID: testAdminOwnerID,
-	}, testAdminUserID); err != nil {
+		OwnerID: testAdminUserID,
+	}); err != nil {
 		t.Fatalf("BindWorkspace fresh row: %v", err)
 	}
 	if err := h.cfg.AdminStore.ExposeResourceToChannel(context.Background(), testAdminTeamID, "C_fresh", "r_fresh"); err != nil {
 		t.Fatalf("ExposeResourceToChannel fresh row: %v", err)
 	}
 
-	h.handleLifecycleEvent(&slackEventEnvelope{
+	_ = h.handleLifecycleEvent(context.Background(), &slackEventEnvelope{
 		Type:      slackEnvelopeTypeEventCallback,
 		TeamID:    testAdminTeamID,
 		EventID:   "EvDelayedUninstall",
@@ -439,9 +441,9 @@ func TestHandleLifecycleEvent_RetainsRowsUpdatedAfterEventCutoff(t *testing.T) {
 	if !slices.Contains(admins, testAdminUserID) {
 		t.Fatalf("admins after delayed purge = %v, want %q retained", admins, testAdminUserID)
 	}
-	allowed, err := h.cfg.AdminStore.AllowedResourceIDsForChannel(context.Background(), testAdminTeamID, "C_fresh")
+	allowed, err := h.cfg.AdminStore.ChannelScopedResourceIDs(context.Background(), testAdminTeamID, "C_fresh")
 	if err != nil {
-		t.Fatalf("AllowedResourceIDsForChannel after delayed purge: %v", err)
+		t.Fatalf("ChannelScopedResourceIDs after delayed purge: %v", err)
 	}
 	if _, ok := allowed["r_fresh"]; !ok {
 		t.Fatalf("fresh policy after delayed purge = %v, want r_fresh retained", allowed)
@@ -566,7 +568,7 @@ func TestRetryLifecyclePurgeStopsOnNonRetryableStoreError(t *testing.T) {
 	var attempts int
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	retryLifecyclePurge(context.Background(), log, "testPurge", func(*slog.Logger) error {
+	_ = retryLifecyclePurge(context.Background(), log, "testPurge", func(*slog.Logger) error {
 		attempts++
 		return &slackdata.Error{
 			StatusCode: http.StatusInternalServerError,
@@ -1240,6 +1242,31 @@ func TestUninstallConfirmClickFreshness(t *testing.T) {
 				t.Fatalf("channel policy changed: entries=%v err=%v", entries, err)
 			}
 			assertLifecycleAgentStatePresent(t, h.cfg.AgentStore, testAdminTeamID)
+		})
+	}
+}
+
+func TestAgentPurgeContextErrorsReachLifecycleClassifier(t *testing.T) {
+	for _, name := range []string{"canceled", "deadline"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			want := context.Canceled
+			if name == "deadline" {
+				cancel()
+				ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+				want = context.DeadlineExceeded
+			} else {
+				cancel()
+			}
+			defer cancel()
+			h := &Handler{cfg: Config{AgentStore: &slackdata.AgentStore{Client: newMemAgentDDB(), TableName: "agent_state"}}}
+			err := h.purgeAgentStatePartition(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), testAdminTeamID)
+			if !errors.Is(err, want) {
+				t.Fatalf("purge error = %v, want %v", err, want)
+			}
+			if lifecyclePurgeErrorIsNonRetryable(err) {
+				t.Fatalf("context error was classified as permanent: %v", err)
+			}
 		})
 	}
 }

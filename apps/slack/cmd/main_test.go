@@ -1312,7 +1312,7 @@ func TestBuildOAuthConfigFailsFastOnInvalidStateStore(t *testing.T) {
 // tests that only need a non-nil to flip the JWKS fail-fast branch.
 type fakeAdminStore struct{}
 
-func (*fakeAdminStore) BindWorkspace(_ context.Context, _ *oauth.WorkspaceMapping, _ string) error {
+func (*fakeAdminStore) BindWorkspace(_ context.Context, _ *oauth.WorkspaceMapping) error {
 	return nil
 }
 
@@ -1579,5 +1579,21 @@ func TestConnectorEndpointErrorMessages(t *testing.T) {
 				t.Fatalf("got %q,%q,%v; want exact error %q", endpoint, api, err, want)
 			}
 		})
+	}
+}
+
+func TestListenAddressFromPort(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{{"", ":8080"}, {"9000", ":9000"}, {"1", ":1"}, {"65535", ":65535"}} {
+		t.Run(tc.raw, func(t *testing.T) {
+			got, err := listenAddressFromPort(tc.raw)
+			if err != nil || got != tc.want {
+				t.Fatalf("listenAddressFromPort(%q) = %q, %v", tc.raw, got, err)
+			}
+		})
+	}
+	for _, raw := range []string{"0", "-1", "65536", "8080junk", "host:8080", " 8080", "999999999999999999999999"} {
+		if _, err := listenAddressFromPort(raw); err == nil {
+			t.Errorf("accepted invalid PORT %q", raw)
+		}
 	}
 }

@@ -4,7 +4,7 @@
 // keyed by the qurl-service auth0 owner_id that authorizes the
 // subscription. Populated from `guild_configs` at boot and refreshed
 // every 30s; the registering replica updates its own map synchronously
-// inside the link/unlink flow so the user who just ran /qurl setup
+// inside the link/unlink flow so the user who just ran /qurl-admin setup
 // doesn't race their own first view.
 //
 // Sibling replicas catch up on the next tick. qurl-service's retry
@@ -35,6 +35,8 @@ const OWNER_DISCOVERY_WARN_PAGE = Math.floor(MAX_OWNER_DISCOVERY_PAGES / 2);
 // Wall-clock budget for one discovery walk, so a degraded qurl-service fails
 // fast with its own code instead of parking work for tens of minutes.
 const OWNER_DISCOVERY_BUDGET_MS = 60_000;
+// Maximum age of a pending walk; completed results are never reused.
+const LINK_OWNER_DISCOVERY_JOIN_MS = 3_000;
 const QURL_PER_REQUEST_TIMEOUT_MS = 10_000;
 // Node/undici network error codes that are transient despite carrying a code.
 const TRANSIENT_NETWORK_CODE_RE = /^(E(CONNRESET|CONNREFUSED|TIMEDOUT|NOTFOUND|AI_AGAIN|PIPE)|UND_ERR_)/;
@@ -80,10 +82,11 @@ let timer = null;
 // at least one) on every refresh tick. Storing the discovered owner_id
 // here keeps the discover/refresh fold idempotent.
 let defaultOwnerId = null;
+let linkOwnerDiscoveryInFlight = null;
 
 // Owners whose entries must survive scanOnce's clear-and-repopulate
 // swap. .clear()'d at the top of each scan; re-applied after the
-// swap so a concurrent /qurl setup whose DDB write landed AFTER the
+// swap so a concurrent /qurl-admin setup whose DDB write landed AFTER the
 // scan crossed its partition isn't silently dropped.
 const upsertsDuringScan = new Set();
 
@@ -352,6 +355,23 @@ async function discoverDefaultOwnerId(options) {
   return discoverOwnerId(config.QURL_API_KEY, options);
 }
 
+function discoverDefaultOwnerForLink(bridgeUrl) {
+  const { QURL_API_KEY: apiKey, QURL_ENDPOINT: endpoint } = config;
+  const pending = linkOwnerDiscoveryInFlight;
+  const startedAt = Date.now();
+  const age = pending ? startedAt - pending.startedAt : -1;
+  if (pending && age >= 0 && age < LINK_OWNER_DISCOVERY_JOIN_MS
+      && pending.apiKey === apiKey && pending.endpoint === endpoint && pending.bridgeUrl === bridgeUrl) {
+    return pending.promise;
+  }
+  const discovery = { apiKey, endpoint, bridgeUrl, startedAt };
+  discovery.promise = discoverDefaultOwnerId({ requiredUrl: bridgeUrl }).finally(() => {
+    if (linkOwnerDiscoveryInFlight === discovery) linkOwnerDiscoveryInFlight = null;
+  });
+  linkOwnerDiscoveryInFlight = discovery;
+  return discovery.promise;
+}
+
 async function persistDefaultGuildOwner(ownerId) {
   try {
     await db.setDefaultGuildOwner(ownerId);
@@ -397,23 +417,24 @@ function recordDefaultDiscoveryFailure(message, fields) {
 // that delivers to another deployment.
 
 async function resolveDefaultOwnerForApiKey(apiKey, { bridgeUrl } = {}) {
+  const defaultApiKey = config.QURL_API_KEY;
   if (!config.QURL_WEBHOOK_SECRET) {
     if (config.QURL_WEBHOOK_PURE_BYOK) return null;
     const err = new Error('resolveDefaultOwnerForApiKey: QURL_WEBHOOK_SECRET is required unless QURL_WEBHOOK_PURE_BYOK=true');
     err.code = 'DEFAULT_WEBHOOK_OWNER_CONFIG';
     throw err;
   }
-  if (!config.QURL_API_KEY || !config.QURL_ENDPOINT) {
+  if (!defaultApiKey || !config.QURL_ENDPOINT) {
     const err = new Error('resolveDefaultOwnerForApiKey: default subscription discovery config is incomplete');
     err.code = 'DEFAULT_WEBHOOK_OWNER_CONFIG';
     throw err;
   }
 
-  // Re-list on every link even when the registry cached the owner. The owner is
-  // stable, but its last subscription can be deleted out of band; accepting a
-  // stale cache would let the per-guild registrar recreate the default path
-  // with a guild-owned secret.
-  const ownerId = await discoverDefaultOwnerId({ requiredUrl: bridgeUrl });
+  // Join only a walk started within 3s; pages may be that old. Errors are
+  // shared and callers only read them. Completed results are never reused:
+  // the last subscription may be deleted out of band. Background refresh uses
+  // different malformed-row rules and must keep its own discovery walk.
+  const ownerId = await discoverDefaultOwnerForLink(bridgeUrl);
   if (!ownerId) {
     const err = new Error('resolveDefaultOwnerForApiKey: default subscription owner could not be discovered');
     err.code = 'DEFAULT_WEBHOOK_OWNER_UNDISCOVERED';
@@ -426,7 +447,7 @@ async function resolveDefaultOwnerForApiKey(apiKey, { bridgeUrl } = {}) {
   await persistDefaultGuildOwner(ownerId);
   defaultOwnerId = ownerId;
 
-  const candidateOwnerId = apiKey === config.QURL_API_KEY
+  const candidateOwnerId = apiKey === defaultApiKey
     ? ownerId
     : await discoverOwnerId(apiKey, { subject: 'CANDIDATE' });
   return candidateOwnerId === ownerId ? ownerId : null;
@@ -580,7 +601,7 @@ async function scanOnce() {
     }
 
     // Snapshot ONLY the in-flight upsert owners — scales with the
-    // few concurrent /qurl setup calls during this scan, not the
+    // few concurrent /qurl-admin setup calls during this scan, not the
     // whole tenant count. A future 10k-tenant cache would otherwise
     // pay an O(tenants) clone every scan tick.
     let liveSnapshot = null;
@@ -706,6 +727,7 @@ function _resetForTesting() {
   consecutiveFailures = 0;
   discoveryConsecutiveFailures = 0;
   defaultOwnerId = null;
+  linkOwnerDiscoveryInFlight = null;
   upsertsDuringScan.clear();
   scanInFlight = false;
   lastScanCompletedAt = 0;
