@@ -59,8 +59,9 @@ const badSigLimiter = createBadSigLimiter({ max: 30, windowMs: 60_000 });
 // (IP, owner). Hashing bounds key size but grants no trust. A 1500/min IP
 // ceiling (ten owner budgets) also catches rotating bogus owners. Both limits
 // run only after an unknown-owner result, so registered NAT siblings bypass them.
-// shortcut: each local 10k-key map can evict history; revisit for strict fleet-wide budgets.
-const unknownOwnerLimiter = createBadSigLimiter({ max: 150, windowMs: 60_000 });
+// shortcut: budgets are process-local; add shared coordination if fleet-wide limits are required.
+// At 10k tracked tuples, every unseen unknown tuple gets 429 until sweep frees space; a sustained flood can hold the map full.
+const unknownOwnerLimiter = createBadSigLimiter({ max: 150, windowMs: 60_000, preserveAtCapacity: true });
 const unknownOwnerIpLimiter = createBadSigLimiter({ max: 1500, windowMs: 60_000 });
 
 // Reason codes returned from verifyAndResolve. Caller maps them to
