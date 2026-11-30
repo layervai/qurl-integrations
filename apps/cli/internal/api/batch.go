@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"time"
 
 	"github.com/layervai/qurl-go/qurl"
@@ -39,7 +40,7 @@ type BatchCreateInput struct {
 func ParseBatchCreateInput(raw []byte) (BatchCreateInput, error) {
 	var input BatchCreateInput
 	if len(raw) > 1<<20 || !validBatchInputObject(raw) {
-		return input, fmt.Errorf("%w: batch input must be one object of at most 1 MiB without null or repeated fields", qurl.ErrInvalidResourceRequest)
+		return input, fmt.Errorf("%w: batch input must be one object of at most 1 MiB without null, repeated or noncanonical fields", qurl.ErrInvalidResourceRequest)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -61,11 +62,14 @@ func ParseBatchCreateInput(raw []byte) (BatchCreateInput, error) {
 	return input, ValidateBatchCreateInput(input)
 }
 
+// Go folds JSON field names; require the API's lowercase ASCII spelling.
+var batchInputFieldPattern = regexp.MustCompile(`^[a-z_]+$`)
+
 func validBatchInputObject(raw []byte) bool {
 	seen := map[string]bool{}
 	valid := true
 	object := objectMembers(raw, func(name string, value json.RawMessage) {
-		if seen[name] || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+		if !batchInputFieldPattern.MatchString(name) || seen[name] || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			valid = false
 		}
 		seen[name] = true

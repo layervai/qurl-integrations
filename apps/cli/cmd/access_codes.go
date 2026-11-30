@@ -90,7 +90,7 @@ func accessCodeRedeemCmd(opts *globalOpts) *cobra.Command {
 			return exitcode.UsageError(errors.New("redemption is anonymous; omit --api-key-auth"))
 		}
 		started := time.Now()
-		code, err := readSecret(opts, "Access code (input hidden): ", "no access code provided")
+		code, err := readSecret(opts, secretInput{prompt: "Access code (input hidden): ", missing: "no access code provided"})
 		if err != nil {
 			return err
 		}

@@ -69,6 +69,18 @@ func TestBatchCreateRetainsAllOutcomesAndOriginalIndexes(t *testing.T) {
 	}
 }
 
+func TestBatchInputRejectsCaseAliases(t *testing.T) {
+	for _, raw := range []string{
+		`{"items":[{"target_url":"https://example.com","private":true,"Private":false}]}`,
+		`{"items":[],"Items":[{"target_url":"https://example.com"}]}`,
+		`{"items":[{"target_url":"https://example.com","max_sessions":1,"max_ſeſſionſ":2}]}`,
+	} {
+		if _, err := ParseBatchCreateInput([]byte(raw)); !errors.Is(err, qurl.ErrInvalidResourceRequest) {
+			t.Errorf("accepted a noncanonical batch field: %s", raw)
+		}
+	}
+}
+
 func TestBatchInputRejectsMistakesBeforeAnyWrite(t *testing.T) {
 	for _, raw := range []string{`{"items":[{"target_url":"https://example.com","private":null}]}`, `{"items":[{"target_url":"https://example.com","target_url":"https://other.example"}]}`, `{"items":[],"items":[{"target_url":"https://example.com"}]}`, `null`, `{}`, `{"items":[]}`, `{"items":[null]}`, `{"items":[{"target_url":"file:///secret"}]}`, `{"items":[{"target_url":"https://user:secret@example.com"}]}`, `{"items":[{"target_url":"https://example.com","typo":true}]}`, `{"items":[{"target_url":"https://example.com","type":"tunnel"}]}`, `{"items":[{"target_url":"https://example.com","max_sessions":1001}]}`, `{"items":[{"target_url":"https://example.com"}],"typo":true}`, `{"items":[{"target_url":"https://example.com"}]} {}`} {
 		if _, err := ParseBatchCreateInput([]byte(raw)); !errors.Is(err, qurl.ErrInvalidResourceRequest) {

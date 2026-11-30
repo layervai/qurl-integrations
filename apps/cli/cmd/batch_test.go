@@ -148,7 +148,7 @@ func TestBatchCommandsPreservePartialResultsAndAccountAuthority(t *testing.T) {
 }
 
 func TestBatchInvalidInputStopsBeforeSignIn(t *testing.T) {
-	for _, raw := range []string{`{}`, `{"items":[{"target_url":"file:///secret"}]}`, strings.Repeat(" ", (1<<20)+1)} {
+	for _, raw := range []string{`{}`, `{"items":[{"target_url":"https://example.com","private":true,"Private":false}]}`, `{"items":[{"target_url":"file:///secret"}]}`, strings.Repeat(" ", (1<<20)+1)} {
 		var stdout, stderr bytes.Buffer
 		root, _ := newRoot("test", &output.Streams{In: strings.NewReader(raw), Out: &stdout, Err: &stderr}, func(g *globalOpts) {
 			g.configDir = t.TempDir()
