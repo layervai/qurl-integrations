@@ -82,6 +82,7 @@ var cliSentinels = map[string]struct {
 	"consume.ErrLinkUnavailable":           {consume.ErrLinkUnavailable, Unavailable},
 	"consume.ErrLinkFetch":                 {consume.ErrLinkFetch, ServerError},
 	"consume.ErrUnopenableLink":            {consume.ErrUnopenableLink, ServerError},
+	"auth.ErrAccountManagementDenied":      {auth.ErrAccountManagementDenied, Forbidden},
 
 	// A link asked for with only a CRID. Not found is one answer whatever the
 	// cause and whatever the device; a closed resource joins the gone family;
