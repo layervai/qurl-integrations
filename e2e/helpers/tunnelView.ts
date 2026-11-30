@@ -2,7 +2,7 @@
  * Headless-browser viewer for the fileviewer reverse-tunnel (render-at-mint).
  *
  * WHY a browser and not `fetch`/curl: infra repo PR #1111
- * decommissioned the legacy EC2 fileviewer host (fileviewer.layerv.xyz). Under
+ * decommissioned the legacy EC2 fileviewer host (fileviewer.sandbox.example.com). Under
  * render-at-mint + the NHP tunnel a recipient NEVER hits a fetchable view URL
  * directly. The flow is entirely JS-driven:
  *
@@ -35,7 +35,7 @@ import { fetchWithTransientRetry } from './http';
 import { checkNativeCleanupConfig, observeBrowserCleanup, nativeCleanupDisposition, type NativeCleanupResult } from './nativeBrowserCleanup';
 
 /** Matches the tunnel view URL on ANY environment:
- *   https://r_<id>.qurl.site<.layerv.xyz|.layerv.ai|…>/views/<mint-id>
+ *   https://r_<id>.<configured tunnel suffix>/views/<mint-id>
  * Pinned to the `.qurl.site` host segment + the `/views/` path so it can't match
  * the `qurl.link` knock redirect or the top-frame SPA. Host-suffix-agnostic so
  * the same helper works against sandbox and prod. The FIRST response matching
@@ -176,7 +176,7 @@ export async function viewViaQurlLink(
           request_ids: probe.requestIDs,
           internal_authorize_403: 'pending_exact_request_id_readback_not_proved_by_wire_denial',
           persisted_target_path: 'pending_independent_native_state_readback',
-        }) + '\n', { mode: 0o600 });
+        }) + '\n', { mode: 0o600, flush: true });
       });
     }
     contentPassed = true;
@@ -192,7 +192,7 @@ export async function viewViaQurlLink(
           event: 'owned_native_cleanup', resource_id: opts.ownership.resource_id,
           qurl_id: opts.ownership.qurl_id, observed_at: new Date().toISOString(),
           ...result, state,
-        }) + '\n', { mode: 0o600 });
+        }) + '\n', { mode: 0o600, flush: true });
       }
     } catch { unresolved = true; }
     finally { await browser?.close(); }
@@ -227,7 +227,7 @@ export async function recordAdmissionAttempt(link: string, child: ViewViaQurlLin
     child_binding: 'pending_independent_readback',
     // TODO(upstream-contract): NHP sessionControlAgentSessionPK hashes the standard-base64 STRING.
     agent_membership_pk: 'AGENT#' + createHash('sha256').update(identity.agent_public_key).digest('hex'),
-  }) + '\n', { mode: 0o600 });
+  }) + '\n', { mode: 0o600, flush: true });
 }
 
 // TODO(upstream-contract): qurl-service GET /v1/me returns data.owner_id.
@@ -248,7 +248,7 @@ export async function checkOwnershipConfig(): Promise<void> {
     if (!process.env[name]) throw new Error(`required ownership receipt configuration missing: ${name}`);
   }
   accessSync(process.env.QURL_OWNERSHIP_VERIFIER!, constants.X_OK);
-  appendFileSync(process.env.QURL_OWNERSHIP_RECEIPTS!, '', { mode: 0o600 });
+  appendFileSync(process.env.QURL_OWNERSHIP_RECEIPTS!, '', { mode: 0o600, flush: true });
   const result = spawnSync(process.env.QURL_OWNERSHIP_VERIFIER!, ['--check-config'], { encoding: 'utf8', timeout: 10_000, maxBuffer: 16_384 });
   if (result.error || result.status !== 0) throw new Error('public ownership configuration failed');
   await readOwner();
