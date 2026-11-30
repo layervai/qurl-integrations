@@ -203,8 +203,8 @@ describe('DDB reserved-words static check — full src scan', () => {
     // interpolate runtime values). Ceiling so a refactor that turns
     // many literals into template-with-substitutions doesn't quietly
     // defeat the check. Today's expected dynamic sites:
-    //   - flow-state.js (a few template-with-expression Filter/Update)
-    //   - ddb-store.js (setGuildDefaultWebhookOwner's audited CAS join)
+    //   - flow-state.js (update builder and payload-fenced update/delete conditions)
+    //   - ddb-store.js (updateSendConfig builder with fixed allowed fields)
     //   - ddb-store.js (setGuildApiKey: qurl_api_key/qurl_owner_id CAS; neither reserved)
     //   - ddb-store.js (webhook head SET/ADD, conditional head guard and composed row CAS;
     //     audited cleanup_state/reference_count/system_reference/webhook_* names; native DDB exercised)
@@ -214,6 +214,6 @@ describe('DDB reserved-words static check — full src scan', () => {
     for (const f of files) {
       dynamic.push(...findViolations(f).filter(v => v.dynamic));
     }
-    expect(dynamic.length).toBeLessThan(12);
+    expect(dynamic.length).toBeLessThan(10);
   });
 });

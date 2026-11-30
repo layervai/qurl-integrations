@@ -106,7 +106,7 @@ function redactAuditSecrets(value, depth = 0, secretKeys = new Set(), insideSecr
     return { value: '[REDACTED]', secretKeys };
   }
   // Never invoke caller-provided toJSON hooks during serialization.
-  if (typeof value === 'function') return { value: '[UNSUPPORTED]', secretKeys };
+  if (typeof value === 'function') return { value: undefined, secretKeys };
   if (value == null || typeof value !== 'object') return { value, secretKeys };
   if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
     return { value: insideSecret ? '[REDACTED]' : `[BINARY ${value.byteLength} bytes]`, secretKeys };
@@ -117,10 +117,12 @@ function redactAuditSecrets(value, depth = 0, secretKeys = new Set(), insideSecr
   if (seen.has(value)) return { value: '[REPEATED]', secretKeys };
   seen.add(value);
   if (Array.isArray(value)) {
-    return {
-      value: value.map(v => redactAuditSecrets(v, depth + 1, secretKeys, insideSecret, seen).value),
-      secretKeys,
-    };
+    // Copy into a plain array without caller-controlled map/species hooks.
+    const out = new Array(value.length);
+    for (let i = 0; i < out.length; i += 1) {
+      out[i] = redactAuditSecrets(value[i], depth + 1, secretKeys, insideSecret, seen).value;
+    }
+    return { value: out, secretKeys };
   }
   const out = {};
   for (const [k, v] of Object.entries(value)) {
@@ -138,7 +140,7 @@ function redactAuditSecrets(value, depth = 0, secretKeys = new Set(), insideSecr
 
 function redact(value, depth = 0, insideSecret = false, seen = new WeakSet()) {
   if (insideSecret && typeof value === 'string' && value.length > 0) return '[REDACTED]';
-  if (typeof value === 'function') return '[UNSUPPORTED]';
+  if (typeof value === 'function') return undefined;
   if (value == null || typeof value !== 'object') return value;
   if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
     return insideSecret ? '[REDACTED]' : `[BINARY ${value.byteLength} bytes]`;
@@ -146,7 +148,11 @@ function redact(value, depth = 0, insideSecret = false, seen = new WeakSet()) {
   if (depth > 5) return '[TRUNCATED]';
   if (seen.has(value)) return '[REPEATED]';
   seen.add(value);
-  if (Array.isArray(value)) return value.map(v => redact(v, depth + 1, insideSecret, seen));
+  if (Array.isArray(value)) {
+    const out = new Array(value.length);
+    for (let i = 0; i < out.length; i += 1) out[i] = redact(value[i], depth + 1, insideSecret, seen);
+    return out;
+  }
   const out = {};
   for (const [k, v] of Object.entries(value)) {
     const secret = shouldRedact(k);
@@ -228,11 +234,11 @@ const logger = {
   audit(event, meta = {}) {
     // Event names are strings; never invoke caller serialization hooks.
     if (typeof event !== 'string') event = 'invalid_audit_event';
-    // Audit dimensions must be an object, not a scalar or array.
-    if (meta == null || typeof meta !== 'object' || Array.isArray(meta)) meta = {};
     // Exact audit-key matching preserves dimensions such as tokens_minted.
     // Normal logs use the broader substring policy instead.
     try {
+      // Array.isArray can throw for a revoked Proxy.
+      if (meta == null || typeof meta !== 'object' || Array.isArray(meta)) meta = {};
       const { value: cleanedMeta, secretKeys } = redactAuditSecrets(meta);
       if (secretKeys.size > 0) {
         // Logged via console.error so it surfaces at error level in
