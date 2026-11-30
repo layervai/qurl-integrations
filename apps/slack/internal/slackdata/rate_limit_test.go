@@ -2,8 +2,10 @@ package slackdata
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"net/http"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -141,7 +143,7 @@ func TestResetRateLimitWindowRejectsBackwardRepair(t *testing.T) {
 	ddb.items[key] = map[string]ddbtypes.AttributeValue{
 		attrSlackTeamID: stringAttr(key), attrRateLimitWindow: numberAttr(future), attrRateLimitCount: numberAttr(7),
 	}
-	ok, err := store.resetRateLimitWindow(context.Background(), key, now, now.Unix(), future)
+	ok, err := store.resetRateLimitWindow(context.Background(), key, rateLimitPartition(testRateLimitTeamID, "a"), now, now.Unix(), future)
 	if err != nil || ok || readNumber(ddb.items[key], attrRateLimitWindow) != future || readNumber(ddb.items[key], attrRateLimitCount) != 7 {
 		t.Fatalf("backward repair changed the counter: %v, %v", ok, err)
 	}
@@ -202,6 +204,9 @@ func TestCheckRateLimit_UsesSyntheticCounterItemAndResetsWindow(t *testing.T) {
 		if !allowed || retry != 0 {
 			t.Fatalf("CheckRateLimit call %d = allowed %v retry %s, want allowed/no retry", i, allowed, retry)
 		}
+		if got := readString(ddb.items[rateLimitKey(testRateLimitTeamID, testRateLimitUserID)], attrRateLimitPartition); got != "7083a9b052bfa93936e9d6bdd90eb21cf52832dad031599bb7e6c507ba927385#a" {
+			t.Fatalf("stored partition on call %d = %q", i, got)
+		}
 	}
 
 	allowed, retry, err := store.CheckRateLimit(context.Background(), testRateLimitUserID, testRateLimitTeamID)
@@ -235,6 +240,9 @@ func TestCheckRateLimit_UsesSyntheticCounterItemAndResetsWindow(t *testing.T) {
 	}
 	if !allowed || retry != 0 {
 		t.Fatalf("CheckRateLimit after rollover = allowed %v retry %s, want allowed/no retry", allowed, retry)
+	}
+	if got := readString(ddb.items[counterKey], attrRateLimitPartition); got != "7083a9b052bfa93936e9d6bdd90eb21cf52832dad031599bb7e6c507ba927385#a" {
+		t.Fatalf("stored partition after reset = %q", got)
 	}
 	if got := readNumber(ddb.items[counterKey], attrRateLimitCount); got != 1 {
 		t.Fatalf("counter after rollover = %d, want reset to 1", got)
@@ -292,156 +300,123 @@ func TestCheckRateLimit_WorkspaceNotBoundDoesNotCreateCounter(t *testing.T) {
 }
 
 func TestPurgeTeamRateLimitCountersBefore(t *testing.T) {
-	t.Run("disabled skips full-table scan", func(t *testing.T) {
-		scanned := false
-		store := newRateLimitStore(&stubDDB{
-			scanFn: func(*dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
-				scanned = true
-				return &dynamodb.ScanOutput{}, nil
-			},
-		})
-
-		if err := store.PurgeTeamRateLimitCountersBefore(context.Background(), "T1", time.Now()); err != nil {
-			t.Fatalf("PurgeTeamRateLimitCountersBefore disabled: %v", err)
-		}
-		if scanned {
-			t.Fatal("disabled rate-limit purge issued a full-table scan")
-		}
-	})
-
-	t.Run("scans prefix and deletes paged counters with cutoff guard", func(t *testing.T) {
-		cutoff := time.Date(2026, 7, 8, 12, 0, 0, 123, time.UTC)
-		prefix := rateLimitTeamPrefix("T1")
-		var scans []*dynamodb.ScanInput
-		var deleted []string
-		store := newRateLimitStore(&stubDDB{
-			scanFn: func(in *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
-				scans = append(scans, in)
-				if aws.ToString(in.TableName) != "workspace_mappings" {
-					t.Fatalf("Scan table = %q, want workspace_mappings", aws.ToString(in.TableName))
-				}
-				if got := aws.ToString(in.FilterExpression); got != "begins_with(#tid, :prefix)" {
-					t.Fatalf("Scan FilterExpression = %q", got)
-				}
-				if got := aws.ToString(in.ProjectionExpression); got != "#tid" {
-					t.Fatalf("Scan ProjectionExpression = %q", got)
-				}
-				if got := in.ExpressionAttributeNames["#tid"]; got != attrSlackTeamID {
-					t.Fatalf("Scan #tid = %q, want %q", got, attrSlackTeamID)
-				}
-				if got := readString(map[string]ddbtypes.AttributeValue{attrSlackTeamID: in.ExpressionAttributeValues[":prefix"]}, attrSlackTeamID); got != prefix {
-					t.Fatalf("Scan :prefix = %q, want %q", got, prefix)
-				}
-				switch len(scans) {
-				case 1:
-					if len(in.ExclusiveStartKey) != 0 {
-						t.Fatalf("first scan ExclusiveStartKey = %v, want empty", in.ExclusiveStartKey)
-					}
-					return &dynamodb.ScanOutput{
-						Items: []map[string]ddbtypes.AttributeValue{
-							{attrSlackTeamID: stringAttr(prefix + "user-a")},
-						},
-						LastEvaluatedKey: map[string]ddbtypes.AttributeValue{attrSlackTeamID: stringAttr(prefix + "user-a")},
-					}, nil
-				case 2:
-					if got := readString(in.ExclusiveStartKey, attrSlackTeamID); got != prefix+"user-a" {
-						t.Fatalf("second scan ExclusiveStartKey = %q, want first page key", got)
-					}
-					return &dynamodb.ScanOutput{
-						Items: []map[string]ddbtypes.AttributeValue{
-							{attrSlackTeamID: stringAttr(prefix + "user-b")},
-						},
-					}, nil
-				default:
-					t.Fatalf("unexpected scan call %d", len(scans))
-					return nil, errors.New("unexpected scan call")
-				}
-			},
-			deleteItemFn: func(in *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
-				key := readString(in.Key, attrSlackTeamID)
-				deleted = append(deleted, key)
-				if got := aws.ToString(in.ConditionExpression); got != purgeCutoffCondition {
-					t.Fatalf("Delete ConditionExpression = %q", got)
-				}
-				if got := in.ExpressionAttributeNames["#updated_at_nano"]; got != attrUpdatedAtNano {
-					t.Fatalf("Delete #updated_at_nano = %q, want %q", got, attrUpdatedAtNano)
-				}
-				if got, want := readNumber(in.ExpressionAttributeValues, ":purge_cutoff_nano"), cutoff.UnixNano(); got != want {
-					t.Fatalf("Delete cutoff = %d, want %d", got, want)
-				}
-				return &dynamodb.DeleteItemOutput{}, nil
-			},
-		})
-		store.RateLimitEnabled = true
-
+	cutoff := time.Unix(1700000000, 0).UTC()
+	prefix := rateLimitTeamPrefix("T1")
+	first := prefix + strings.Repeat("0", 32)
+	second := prefix + "0" + strings.Repeat("1", 31)
+	t.Run("disabled makes no queries or scans", func(t *testing.T) {
+		store := newRateLimitStore(&stubDDB{queryFn: func(*dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+			t.Fatal("disabled cleanup queried DDB")
+			return nil, nil //nolint:nilnil // Exercise a malformed empty SDK response.
+		}, scanFn: func(*dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
+			t.Fatal("cleanup scanned the table")
+			return nil, nil //nolint:nilnil // Exercise a malformed empty SDK response.
+		}})
+		store.RateLimitEnabled = false
 		if err := store.PurgeTeamRateLimitCountersBefore(context.Background(), "T1", cutoff); err != nil {
-			t.Fatalf("PurgeTeamRateLimitCountersBefore: %v", err)
-		}
-		wantDeleted := []string{prefix + "user-a", prefix + "user-b"}
-		if strings.Join(deleted, ",") != strings.Join(wantDeleted, ",") {
-			t.Fatalf("deleted = %v, want %v", deleted, wantDeleted)
+			t.Fatal(err)
 		}
 	})
-
-	t.Run("delete errors do not stop remaining counters", func(t *testing.T) {
-		prefix := rateLimitTeamPrefix("T1")
-		var deleted []string
+	t.Run("queries bounded workspace shards and preserves pagination and cutoff", func(t *testing.T) {
+		queries, deleted := 0, 0
 		store := newRateLimitStore(&stubDDB{
 			scanFn: func(*dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
-				return &dynamodb.ScanOutput{
-					Items: []map[string]ddbtypes.AttributeValue{
-						{attrSlackTeamID: stringAttr(prefix + "fail")},
-						{attrSlackTeamID: stringAttr(prefix + "ok")},
-					},
-				}, nil
+				t.Fatal("cleanup must never scan the table")
+				return nil, nil //nolint:nilnil // Exercise a malformed empty SDK response.
+			},
+			queryFn: func(in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+				queries++
+				if aws.ToString(in.TableName) != "workspace_mappings" || aws.ToString(in.IndexName) != rateLimitIndexName || aws.ToInt32(in.Limit) != 100 || aws.ToBool(in.ConsistentRead) {
+					t.Fatal("wrong index/query budget")
+				}
+				if aws.ToString(in.KeyConditionExpression) != "#partition = :partition AND begins_with(#tid, :prefix)" || aws.ToString(in.ProjectionExpression) != "#tid" {
+					t.Fatal("query escaped its key-only workspace scope")
+				}
+				if readString(in.ExpressionAttributeValues, ":prefix") != prefix {
+					t.Fatal("wrong workspace prefix")
+				}
+				if readString(in.ExpressionAttributeValues, ":partition") != rateLimitPartition("T1", "0") {
+					return &dynamodb.QueryOutput{}, nil
+				}
+				if len(in.ExclusiveStartKey) == 0 {
+					return &dynamodb.QueryOutput{Items: []map[string]ddbtypes.AttributeValue{{attrSlackTeamID: stringAttr(first)}}, LastEvaluatedKey: map[string]ddbtypes.AttributeValue{attrSlackTeamID: stringAttr(first), attrRateLimitPartition: stringAttr(rateLimitPartition("T1", "0"))}}, nil
+				}
+				if readString(in.ExclusiveStartKey, attrSlackTeamID) != first || readString(in.ExclusiveStartKey, attrRateLimitPartition) != rateLimitPartition("T1", "0") {
+					t.Fatal("lost index pagination key")
+				}
+				return &dynamodb.QueryOutput{Items: []map[string]ddbtypes.AttributeValue{{attrSlackTeamID: stringAttr(second)}}}, nil
 			},
 			deleteItemFn: func(in *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
-				key := readString(in.Key, attrSlackTeamID)
-				deleted = append(deleted, key)
-				if strings.HasSuffix(key, "fail") {
-					return nil, errors.New("ddb delete down")
+				deleted++
+				if aws.ToString(in.ConditionExpression) != purgeCutoffCondition || readNumber(in.ExpressionAttributeValues, exprPurgeCutoffNano) != cutoff.UnixNano() {
+					t.Fatal("lost reinstall cutoff guard")
 				}
 				return &dynamodb.DeleteItemOutput{}, nil
 			},
 		})
 		store.RateLimitEnabled = true
-
-		err := store.PurgeTeamRateLimitCountersBefore(context.Background(), "T1", time.Time{})
-		if err == nil {
-			t.Fatal("PurgeTeamRateLimitCountersBefore: want joined delete error")
+		if err := store.PurgeTeamRateLimitCountersBefore(context.Background(), "T1", cutoff); err != nil {
+			t.Fatal(err)
 		}
-		var storeErr *Error
-		if !errors.As(err, &storeErr) || storeErr.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("PurgeTeamRateLimitCountersBefore err = %v, want joined 503 *Error", err)
-		}
-		wantDeleted := []string{prefix + "fail", prefix + "ok"}
-		if strings.Join(deleted, ",") != strings.Join(wantDeleted, ",") {
-			t.Fatalf("deleted = %v, want %v", deleted, wantDeleted)
+		if queries != rateLimitShardCount+1 || deleted != 2 {
+			t.Fatalf("queries=%d deletes=%d", queries, deleted)
 		}
 	})
-
-	t.Run("guarded delete skips counters updated after cutoff", func(t *testing.T) {
-		var deletes int
-		store := newRateLimitStore(&stubDDB{
-			scanFn: func(*dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
-				return &dynamodb.ScanOutput{
-					Items: []map[string]ddbtypes.AttributeValue{
-						{attrSlackTeamID: stringAttr(rateLimitTeamPrefix("T1") + "new")},
-					},
-				}, nil
-			},
-			deleteItemFn: func(*dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
-				deletes++
-				return nil, &ddbtypes.ConditionalCheckFailedException{}
-			},
-		})
+	t.Run("delete errors do not stop siblings or later shards", func(t *testing.T) {
+		deleted := 0
+		store := newRateLimitStore(&stubDDB{queryFn: func(in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+			if readString(in.ExpressionAttributeValues, ":partition") != rateLimitPartition("T1", "0") {
+				return &dynamodb.QueryOutput{}, nil
+			}
+			return &dynamodb.QueryOutput{Items: []map[string]ddbtypes.AttributeValue{{attrSlackTeamID: stringAttr(first)}, {attrSlackTeamID: stringAttr(second)}}}, nil
+		}, deleteItemFn: func(*dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
+			deleted++
+			if deleted == 1 {
+				return nil, errors.New("DDB unavailable")
+			}
+			return &dynamodb.DeleteItemOutput{}, nil
+		}})
 		store.RateLimitEnabled = true
-
-		if err := store.PurgeTeamRateLimitCountersBefore(context.Background(), "T1", time.Now()); err != nil {
-			t.Fatalf("PurgeTeamRateLimitCountersBefore newer row err = %v, want nil", err)
+		if err := store.PurgeTeamRateLimitCountersBefore(context.Background(), "T1", cutoff); err == nil {
+			t.Fatal("lost delete failure")
 		}
-		if deletes != 1 {
-			t.Fatalf("DeleteItem calls = %d, want 1", deletes)
+		if deleted != 2 {
+			t.Fatal("a failed delete stopped sibling cleanup")
+		}
+	})
+	t.Run("newer counter is retained after conditional delete refusal", func(t *testing.T) {
+		store := newRateLimitStore(&stubDDB{queryFn: func(in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+			if readString(in.ExpressionAttributeValues, ":partition") != rateLimitPartition("T1", "0") {
+				return &dynamodb.QueryOutput{}, nil
+			}
+			return &dynamodb.QueryOutput{Items: []map[string]ddbtypes.AttributeValue{{attrSlackTeamID: stringAttr(first)}}}, nil
+		}, deleteItemFn: func(*dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
+			return nil, &ddbtypes.ConditionalCheckFailedException{}
+		}})
+		store.RateLimitEnabled = true
+		if err := store.PurgeTeamRateLimitCountersBefore(context.Background(), "T1", cutoff); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("foreign index row is never deleted", func(t *testing.T) {
+		store := newRateLimitStore(&stubDDB{queryFn: func(*dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+			return &dynamodb.QueryOutput{Items: []map[string]ddbtypes.AttributeValue{{attrSlackTeamID: stringAttr(rateLimitTeamPrefix("T2") + "foreign")}}}, nil
+		}, deleteItemFn: func(*dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
+			t.Fatal("deleted a foreign counter")
+			return nil, nil //nolint:nilnil // Exercise a malformed empty SDK response.
+		}})
+		store.RateLimitEnabled = true
+		if err := store.PurgeTeamRateLimitCountersBefore(context.Background(), "T1", cutoff); err == nil {
+			t.Fatal("foreign index data was accepted")
+		}
+	})
+	t.Run("missing query response is an error", func(t *testing.T) {
+		store := newRateLimitStore(&stubDDB{queryFn: func(*dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+			return nil, nil //nolint:nilnil // Exercise a malformed empty SDK response.
+		}})
+		store.RateLimitEnabled = true
+		if err := store.PurgeTeamRateLimitCountersBefore(context.Background(), "T1", cutoff); err == nil {
+			t.Fatal("missing response accepted")
 		}
 	})
 }
@@ -524,14 +499,16 @@ func (f *rateLimitDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInpu
 		item = map[string]ddbtypes.AttributeValue{attrSlackTeamID: stringAttr(key)}
 	}
 	switch aws.ToString(in.UpdateExpression) {
-	case "SET #updated_at_nano = :now_nano ADD #count :one":
+	case "SET #updated_at_nano = :now_nano, #partition = :partition ADD #count :one":
 		item[attrRateLimitCount] = numberAttr(readNumber(item, attrRateLimitCount) + 1)
 		item[attrUpdatedAtNano] = in.ExpressionAttributeValues[":now_nano"]
-	case "SET #window = :window, #count = :one, #expires_at = :expires_at, #updated_at_nano = :now_nano":
+		item[attrRateLimitPartition] = in.ExpressionAttributeValues[":partition"]
+	case "SET #window = :window, #count = :one, #expires_at = :expires_at, #updated_at_nano = :now_nano, #partition = :partition":
 		item[attrRateLimitWindow] = in.ExpressionAttributeValues[":window"]
 		item[attrRateLimitCount] = in.ExpressionAttributeValues[":one"]
 		item[attrRateLimitExpiresAt] = in.ExpressionAttributeValues[":expires_at"]
 		item[attrUpdatedAtNano] = in.ExpressionAttributeValues[":now_nano"]
+		item[attrRateLimitPartition] = in.ExpressionAttributeValues[":partition"]
 	default:
 		return nil, errors.New("unexpected UpdateExpression: " + aws.ToString(in.UpdateExpression))
 	}
@@ -581,4 +558,68 @@ func cloneRateLimitTestItem(item map[string]ddbtypes.AttributeValue) map[string]
 		out[k] = v
 	}
 	return out
+}
+
+func TestRateLimitIndexGoldenProtocol(t *testing.T) {
+	data, err := os.ReadFile("testdata/rate-limit-partitions.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		TeamID     string `json:"team_id"`
+		UserID     string `json:"user_id"`
+		CounterKey string `json:"counter_key"`
+		Partition  string `json:"index_partition"`
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) == 0 {
+		t.Fatal("migration vectors are empty")
+	}
+	for _, fixture := range cases {
+		key := rateLimitKey(fixture.TeamID, fixture.UserID)
+		scope := strings.TrimPrefix(key, rateLimitTeamPrefix(fixture.TeamID))
+		if key != fixture.CounterKey || rateLimitPartition(fixture.TeamID, scope[:1]) != fixture.Partition {
+			t.Errorf("%s/%s: key=%q partition=%q, want %q / %q", fixture.TeamID, fixture.UserID, key, rateLimitPartition(fixture.TeamID, scope[:1]), fixture.CounterKey, fixture.Partition)
+		}
+	}
+}
+
+func TestLegacyCounterPartitionFollowsOnlySuccessfulWrites(t *testing.T) {
+	for _, future := range []bool{false, true} {
+		for _, exhausted := range []bool{false, true} {
+			name := fmt.Sprintf("future=%t/exhausted=%t", future, exhausted)
+			t.Run(name, func(t *testing.T) {
+				ddb := newRateLimitDDB(true)
+				store := newRateLimitStore(ddb)
+				store.RateLimitEnabled = true
+				window := store.Now().Unix()
+				if future {
+					window += int64(time.Hour / time.Second)
+				}
+				count := int64(1)
+				if exhausted {
+					count = int64(defaultRateLimitLimit)
+				}
+				key := rateLimitKey(testRateLimitTeamID, testRateLimitUserID)
+				ddb.items[key] = map[string]ddbtypes.AttributeValue{
+					attrSlackTeamID: stringAttr(key), attrRateLimitWindow: numberAttr(window),
+					attrRateLimitCount: numberAttr(count), attrRateLimitExpiresAt: numberAttr(window + 7200),
+				}
+				allowed, _, err := store.CheckRateLimit(context.Background(), testRateLimitUserID, testRateLimitTeamID)
+				if err != nil || allowed == exhausted {
+					t.Fatalf("allowed=%t err=%v", allowed, err)
+				}
+				partition := readString(ddb.items[key], attrRateLimitPartition)
+				want := "7083a9b052bfa93936e9d6bdd90eb21cf52832dad031599bb7e6c507ba927385#a"
+				if exhausted {
+					want = ""
+				}
+				if partition != want {
+					t.Fatalf("partition=%q want=%q", partition, want)
+				}
+			})
+		}
+	}
 }
