@@ -63,3 +63,4 @@ proof-1000-runs/
 /proof-1000
 
 !apps/discord/scripts/backfill-credential-references.js
+!apps/discord/scripts/backfill-guild-sender-index.js

@@ -144,8 +144,8 @@ const LOG_EVENTS = Object.freeze({
 // the metric. Always import from here rather than passing literal strings.
 // Adding a new metric event: add the constant here, the call site, AND the
 // terraform filter (in the same merge train, since the filter is a no-op
-// without the emission and vice versa). A query-only forensic event may omit
-// the filter when its entry documents that exception explicitly.
+// without the emission and vice versa). Query-only events live separately in
+// QUERY_ONLY_AUDIT_EVENTS.
 //
 // Scope: this set covers events the qURL service cannot see — transport-
 // layer (DM dispatch), bulk-revoke outcomes (per-link API calls happen
@@ -178,6 +178,12 @@ const LOG_EVENTS = Object.freeze({
 // records. Neither fault record copies the original event or exception text.
 const AUDIT_EVENTS = {
   CREDENTIAL_CLEANUP_FAILED: 'credential_cleanup_failed',
+  // Query-only typed @everyone denials and actual cache expansions at parse time,
+  // not dispatch receipts. Allowed empty/all-bot/cap-full attempts emit neither.
+  // expanded_count is the capped total parsed candidate count, including mixed mentions.
+  // Actor/guild/channel IDs are query context, never metric dimensions; no filter required.
+  MASS_MENTION_ALLOWED: 'mass_mention_allowed',
+  MASS_MENTION_DENIED: 'mass_mention_denied',
   // UPLOAD_SUCCESS fires after upload + mintLinksInBatches + sufficiency
   // check all succeed — i.e. when the send is fully prepared and ready
   // to dispatch. It's not just the connector POST. Name is kept literal
@@ -233,16 +239,6 @@ const AUDIT_EVENTS = {
   REVOKE_SUCCESS: 'revoke_success',
   REVOKE_FAILED: 'revoke_failed',
 
-  // Emitted after an OAuth-minted guild key is persisted. This is a forensic
-  // Logs Insights trail while #1366 is outstanding, not a metric; no Terraform
-  // filter is paired intentionally. The Auth0 subject is represented by a
-  // keyed, pseudonymous fingerprint that changes when its HMAC key rotates.
-  // The low-cardinality key-epoch tag makes that boundary observable; compare
-  // fingerprints only within one epoch. #1366 owns durable identity and
-  // rotation semantics. The other payload fields (guild_id, configured_by,
-  // and the fingerprint) are high cardinality and MUST NOT be promoted to
-  // CloudWatch metric dimensions.
-  QURL_GUILD_KEY_CONFIGURED: 'qurl_guild_key_configured',
 
   // Emitted by gateway-health.js on every /health response that
   // returns 503. Carries `reason: 'not_ready' | 'sampler_threw'`
@@ -482,14 +478,11 @@ const AUDIT_EVENTS = {
   // admin. TODO(upstream-contract): keep the infra repo's
   // qurl_setup_admin_changed CloudWatch filter/alarm in sync with this string
   // (pinned literally in ddb-store.test.js). Scope: an administrator change
-  // only; a same-admin key replacement (e.g. a compromised admin session
-  // swapping in another key) is not covered (see #1455). Best-effort, with
-  // three known blind spots: (1) deleting the configuration first (a whole-row
-  // delete, _removeGuildApiKeyRaw, with no production caller today) leaves no
-  // prior administrator to compare (#1455); (2) a retried or double-submitted
+  // only; key replacements and whole-row deletions have separate events below.
+  // Best-effort, with two known blind spots: (1) a retried or double-submitted
   // write that already landed reads the new admin back as the old one, and the
   // SDK's own retries on throttling or dropped connections make this
-  // infrastructure-driven, not only user-driven; (3) a damaged row that lost
+  // infrastructure-driven, not only user-driven; (2) a damaged row that lost
   // configured_by, rebound by a caller that also omits configuredBy, compares
   // null to null and stays silent. Guild/admin IDs are forensic fields, never
   // CloudWatch metric dimensions. Only human setup flows may call
@@ -498,6 +491,17 @@ const AUDIT_EVENTS = {
   // writer should get its own non-auditing SETUP_VIA door that
   // auditSetupAdminChange skips.
   QURL_SETUP_ADMIN_CHANGED: 'qurl_setup_admin_changed',
+
+  // Successful deletion of an existing guild configuration. TODO(upstream-contract):
+  // keep the infra qurl_setup_config_deleted filter/alarm in sync. All guild-config
+  // deletion paths must emit this event; IDs remain log-only fields.
+  QURL_SETUP_CONFIG_DELETED: 'qurl_setup_config_deleted',
+  // Every successful replacement of an existing key, including same-admin
+  // writes. Forensic log only: retries also replace the key, so do not page.
+  // configured_by is the write's supplied actor, not a readback of stored state.
+  // TODO(upstream-contract): keep the infra setup-deletion runbook's history
+  // event name in sync; no metric filter is intended for this event.
+  QURL_SETUP_KEY_ROTATED: 'qurl_setup_key_rotated',
 
   // qURL webhook receiver — feeds CloudWatch metric filters +
   // alarms managed in the deploying organization's infrastructure
@@ -538,8 +542,9 @@ const AUDIT_EVENTS = {
   // binary (success has its own event below).
   QURL_WEBHOOK_SUBSCRIPTION_REGISTERED: 'qurl_webhook_subscription_registered',
   QURL_WEBHOOK_SUBSCRIPTION_REGISTER_FAILED: 'qurl_webhook_subscription_register_failed',
-  // Peer: the infra repo's install_monitoring.tf.
-  OAUTH_RATE_LIMIT_HARD_CAP: 'oauth_rate_limit_hard_cap',
+  // TODO(upstream-contract): capacity metadata only; keep this wire name aligned
+  // with the infra repo's install_monitoring.tf alert filter.
+  RATE_LIMIT_STORE_HARD_CAP: 'oauth_rate_limit_hard_cap',
   QURL_WEBHOOK_SUBSCRIPTION_DELETE_FAILED: 'qurl_webhook_subscription_delete_failed',
   // Per-row decrypt failure during scanGuildSubscriptions. Sustained
   // rate = KMS key rotation drift, partial migration, or manual DDB
@@ -673,11 +678,21 @@ const AUDIT_EVENTS = {
   QURL_DETECT: 'qurl_detect',
 };
 
-// Frozen so a stray `AUDIT_EVENTS.UPLOAD_SUCCESS = 'oops'` mutation at
-// runtime can't silently break a CloudWatch metric (the literal string
-// would still work but the filter would stop matching). The other
-// constant objects in this file aren't frozen, but AUDIT_EVENTS is the
-// only one whose mutation is undetectable by tests.
+// Forensic logger.audit events; payload fields must not become metric dimensions.
+const QUERY_ONLY_AUDIT_EVENTS = Object.freeze({
+  // Emitted after an OAuth-minted guild key is persisted. This is a forensic
+  // Logs Insights trail while #1366 is outstanding, not a metric; no Terraform
+  // filter is paired intentionally. The Auth0 subject is represented by a
+  // keyed, pseudonymous fingerprint that changes when its HMAC key rotates.
+  // The low-cardinality key-epoch tag makes that boundary observable; compare
+  // fingerprints only within one epoch. #1366 owns durable identity and
+  // rotation semantics. The other payload fields (guild_id, configured_by,
+  // and the fingerprint) are high cardinality and MUST NOT be promoted to
+  // CloudWatch metric dimensions.
+  QURL_GUILD_KEY_CONFIGURED: 'qurl_guild_key_configured',
+});
+
+// Keep event names immutable so mutation cannot disconnect emits from filters or queries.
 Object.freeze(AUDIT_EVENTS);
 
 // Wire-protocol event-type strings for qURL webhook payloads.
@@ -761,6 +776,7 @@ module.exports = {
   GOOD_FIRST_ISSUE_PATTERNS,
   LOG_EVENTS,
   AUDIT_EVENTS,
+  QUERY_ONLY_AUDIT_EVENTS,
   SETUP_VIA,
   normalizeSetupVia,
   describeSetupVia,
