@@ -1,6 +1,6 @@
 // SQS-driven event publisher for the gateway tier (zero-downtime
-// design, Pillar 1). Wired as a `client.on('raw', publish)` listener
-// in src/index.js; every Discord dispatch lands here. The handler
+// design, Queue delivery). Wired by src/index.js through the legacy
+// client raw listener or the RESUME shim dispatch hook. The handler
 // filters to `INTERACTION_CREATE` (the only event type the worker
 // tier handles today — see event-consumer.js's `unhandled
 // eventType` branch) and forwards the raw payload to SQS as the
@@ -86,7 +86,8 @@
 // event-consumer.js's stop()/drain shape — different state, same
 // contract.
 
-const { SQSClient, SendMessageCommand } = require('@aws-sdk/client-sqs');
+const { SendMessageCommand } = require('@aws-sdk/client-sqs');
+const { createSqsClient } = require('./utils/sqs');
 const config = require('./config');
 const logger = require('./logger');
 const { GATEWAY_DISPATCH_TYPES, LOG_KINDS } = require('./constants');
@@ -106,7 +107,7 @@ const { GATEWAY_DISPATCH_TYPES, LOG_KINDS } = require('./constants');
 // key. Re-IDENTIFY (post-reconnect) resets `s` to 1; the LRU
 // tolerates the collision because (a) interactions from the prior
 // session are already expired by Discord (3s TTL), and (b)
-// flow-state OCC owns correctness.
+// flow-state OCC guards row transitions; external effects need their own guards.
 //
 // TODO(sharding-pr): replace the literal '0' with the per-shard
 // value supplied by `@discordjs/ws`'s dispatch callback once PR 13
@@ -130,6 +131,42 @@ const GATEWAY_OP_DISPATCH = 0;
 let running = false;
 let sqsClient = null;
 const inFlightSends = new Set();
+let deliveryFailed = false;
+let failureHandler;
+
+function markDeliveryFailed() {
+  const firstFailure = !deliveryFailed;
+  deliveryFailed = true;
+  if (!firstFailure || !failureHandler) return;
+  try {
+    Promise.resolve(failureHandler()).catch(() => {
+      logger.error('Event publisher: delivery failure shutdown rejected');
+    });
+  } catch {
+    logger.error('Event publisher: delivery failure shutdown threw');
+  }
+}
+
+async function waitForPublishes() {
+  // TODO(upstream-contract): @discordjs/ws emits Dispatch immediately after its
+  // synchronous session update. Let that dispatch register its send before saving.
+  await new Promise(setImmediate);
+  if (deliveryFailed) throw new Error('Gateway dispatch publication is unconfirmed');
+  let timer;
+  try {
+    await Promise.race([
+      Promise.all([...inFlightSends]),
+      new Promise((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('Gateway dispatch publication is pending')), DRAIN_DEADLINE_MS);
+      }),
+    ]);
+    if (deliveryFailed) throw new Error('Gateway dispatch publication is unconfirmed');
+  } catch {
+    throw new Error('Gateway dispatch publication is unconfirmed');
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Drain deadline mirrors event-consumer.js. Resolved via
 // config.QURL_BOT_DRAIN_DEADLINE_MS — same env var, same range,
@@ -148,22 +185,10 @@ function _setSqsClientForTest(client) {
   sqsClient = client;
 }
 
-function createSqsClient() {
-  // Lazy AWS_REGION read mirrors event-consumer.js — see that file's
-  // createSqsClient comment for the rationale (defensive against
-  // shim bootstrappers that set AWS_REGION after module load; also
-  // makes a missing region land in the publish error path rather
-  // than as a sync boot throw inside start()).
-  const region = (process.env.AWS_REGION ?? '').trim();
-  if (!region) {
-    throw new Error('AWS_REGION is required to use the event publisher. Set it in the deployment template (e.g. `us-east-2`).');
-  }
-  return new SQSClient({ region });
-}
 
 /**
- * Handle a raw gateway dispatch. Wired as the `raw` listener on the
- * Discord client in src/index.js. Filters to INTERACTION_CREATE and
+ * Handle a Gateway dispatch from the legacy raw listener or RESUME shim
+ * hook in src/index.js. Filters to INTERACTION_CREATE and
  * forwards as an SQS envelope; everything else is a no-op (single
  * `op` / `t` comparison, no allocation).
  *
@@ -172,10 +197,18 @@ function createSqsClient() {
  * explicitly so a future reader doesn't add an `await` that would
  * stall the WebSocket frame poll.
  *
- * @param {object} packet - The raw gateway packet (discord.js
- *   `raw` event payload). Shape: `{ op, t, s, d }`.
+ * @param {object} packet - Gateway packet from either dispatch path.
+ *   Shape: `{ op, t, s, d }`.
  */
 function publish(packet) {
+  publishPacket(packet);
+}
+
+function publishDispatchProbe(packet, origin) {
+  publishPacket(packet, origin);
+}
+
+function publishPacket(packet, probeOrigin) {
   // Defense against a falsy packet (a future discord.js refactor or
   // test stub passing nothing) — gated once before the filter so
   // every subsequent access can use plain dot-notation. Cheaper
@@ -185,17 +218,20 @@ function publish(packet) {
   // acks, presence updates, etc.). Bail before any work on the
   // non-interaction path. Order: `op` first because the comparison
   // is an integer; `t` second because string-eq is slower.
-  if (packet.op !== GATEWAY_OP_DISPATCH || packet.t !== GATEWAY_DISPATCH_TYPES.INTERACTION_CREATE) {
+  if (packet.op !== GATEWAY_OP_DISPATCH
+    || (probeOrigin ? packet.t !== 'GUILD_MEMBERS_CHUNK'
+      : packet.t !== GATEWAY_DISPATCH_TYPES.INTERACTION_CREATE)) {
     return;
   }
   // Drop dispatches that arrive before start() (race window during
-  // boot: the `raw` listener is registered at module-top, but
-  // start() runs inside index.js's start(); a dispatch that
+  // boot: input wiring precedes publisher startup; a dispatch that
   // sneaked in before start() would have no sqsClient to call).
   // Logged at debug so a real boot bug surfaces but a one-shot
   // race doesn't flood. `running` is also flipped false by stop()
   // so dispatches that arrive during graceful shutdown drop here.
   if (!running) {
+    // Production starts the publisher before connecting; shutdown drops must not trigger a second fatal callback.
+    deliveryFailed = true;
     logger.debug('Event publisher: dispatch received before start() / after stop(), dropping', {
       eventType: packet.t,
     });
@@ -218,6 +254,7 @@ function publish(packet) {
     data: packet.d,
     event_id: `${SHARD_ID}:${packet.s}`,
     published_at_ms: Date.now(),
+    ...(probeOrigin ? { probe_origin: probeOrigin } : {}),
   };
   // Wrap envelope-building + send-dispatch in try/catch so a
   // synchronous throw (rare with @aws-sdk/client-sqs v3 but possible
@@ -236,6 +273,7 @@ function publish(packet) {
     });
     sendPromise = sqsClient.send(cmd);
   } catch (err) {
+    markDeliveryFailed();
     logger.error('Event publisher: SendMessage threw synchronously (interaction lost)', {
       kind: LOG_KINDS.UNHANDLED_REJECTION,
       error: err?.message || String(err),
@@ -255,6 +293,7 @@ function publish(packet) {
   sendPromise.finally(() => {
     inFlightSends.delete(sendPromise);
   }).catch((err) => {
+    markDeliveryFailed();
     logger.error('Event publisher: SendMessage failed (interaction lost)', {
       kind: LOG_KINDS.UNHANDLED_REJECTION,
       error: err?.message || String(err),
@@ -267,11 +306,10 @@ function publish(packet) {
 /**
  * Initialize the publisher. Idempotent: a second call while already
  * running is a no-op (warn-logged so an accidental double-start is
- * visible). Must be called BEFORE `client.login()` so the `raw`
- * listener registered at module-top in index.js has a live sqsClient
- * by the time the first frame arrives.
+ * visible). Start before either Gateway connection so the raw listener
+ * or shim dispatch hook has a live sqsClient for its first frame.
  */
-function start() {
+function start({ onFailure } = {}) {
   if (running) {
     logger.warn('Event publisher: start() called while already running — no-op');
     return;
@@ -286,8 +324,13 @@ function start() {
   if (!config.QURL_BOT_EVENTS_QUEUE_URL) {
     throw new Error('Event publisher: QURL_BOT_EVENTS_QUEUE_URL is not set');
   }
+  if (onFailure !== undefined && typeof onFailure !== 'function') {
+    throw new Error('Event publisher: onFailure must be a function');
+  }
+  if (deliveryFailed) throw new Error('Event publisher: cannot start after a dropped dispatch');
+  failureHandler = onFailure;
   if (!sqsClient) {
-    sqsClient = createSqsClient();
+    sqsClient = createSqsClient('event publisher');
   }
   running = true;
   logger.info('Event publisher: starting', {
@@ -361,6 +404,8 @@ function _resetStateForTest() {
   running = false;
   sqsClient = null;
   inFlightSends.clear();
+  deliveryFailed = false;
+  failureHandler = undefined;
   DRAIN_DEADLINE_MS = INITIAL_DRAIN_DEADLINE_MS;
 }
 
@@ -368,6 +413,8 @@ module.exports = {
   start,
   stop,
   publish,
+  publishDispatchProbe,
+  waitForPublishes,
   _test: {
     _setSqsClientForTest,
     _resetStateForTest,
