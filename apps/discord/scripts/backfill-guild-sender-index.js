@@ -3,6 +3,8 @@ const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
 const { DynamoDBDocumentClient, ScanCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
 const { guildSenderKey } = require('../src/utils/guild-sender-key');
 
+class BackfillInputError extends Error {}
+
 async function backfillGuildSenderIndex(ddb, tableName, { apply = false } = {}) {
   const counts = { scanned: 0, indexed: 0, candidates: 0, updated: 0, unscoped: 0, invalid: 0, conflicting: 0, raced: 0 };
   let ExclusiveStartKey;
@@ -60,7 +62,7 @@ async function backfillGuildSenderIndex(ddb, tableName, { apply = false } = {}) 
       }
     }
     if (page.LastEvaluatedKey && JSON.stringify(page.LastEvaluatedKey) === JSON.stringify(ExclusiveStartKey)) {
-      throw new Error('Backfill scan cursor did not advance');
+      throw new BackfillInputError('Backfill scan cursor did not advance');
     }
     ExclusiveStartKey = page.LastEvaluatedKey;
   } while (ExclusiveStartKey);
@@ -72,7 +74,7 @@ async function main(args = process.argv.slice(2)) {
   const tableArgs = args.filter(arg => arg !== '--apply');
   if (args.length !== tableArgs.length + Number(apply) || tableArgs.length !== 1 ||
       !/^qurl-bot-discord-[a-z0-9-]+-qurl-sends$/.test(tableArgs[0]) || !process.env.AWS_REGION?.trim()) {
-    throw new Error('Usage: AWS_REGION=<region> node scripts/backfill-guild-sender-index.js <qurl-bot-discord-env-qurl-sends> [--apply]');
+    throw new BackfillInputError('Usage: AWS_REGION=<region> node scripts/backfill-guild-sender-index.js <qurl-bot-discord-env-qurl-sends> [--apply]');
   }
   const raw = new DynamoDBClient({ region: process.env.AWS_REGION.trim() });
   try {
@@ -86,7 +88,8 @@ async function main(args = process.argv.slice(2)) {
 
 if (require.main === module) {
   main().catch(error => {
-    console.error('Guild/sender backfill failed; inspect configuration and AWS permissions, then rerun.', { name: error.name, status: error.$metadata?.httpStatusCode });
+    if (error instanceof BackfillInputError) console.error(error.message);
+    else console.error('Guild/sender backfill failed; inspect configuration and AWS permissions, then rerun.', { name: error.name, status: error.$metadata?.httpStatusCode });
     process.exitCode = 1;
   });
 }

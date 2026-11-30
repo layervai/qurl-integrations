@@ -27,109 +27,13 @@ jest.mock('../src/logger', () => ({
 }));
 
 const embedInstances = [];
-const makeEmbed = () => {
-  const embed = {
-    setColor: jest.fn().mockReturnThis(),
-    setTitle: jest.fn().mockReturnThis(),
-    setDescription: jest.fn().mockReturnThis(),
-    setAuthor: jest.fn().mockReturnThis(),
-    addFields: jest.fn().mockReturnThis(),
-    setFooter: jest.fn().mockReturnThis(),
-    setTimestamp: jest.fn().mockReturnThis(),
-    setThumbnail: jest.fn().mockReturnThis(),
-    setURL: jest.fn().mockReturnThis(),
-    _fields: [],
-  };
-  embed.addFields.mockImplementation(function (...args) {
-    embed._fields.push(...args);
-    return embed;
-  });
-  embedInstances.push(embed);
-  return embed;
-};
-
-jest.mock('discord.js', () => {
-  const { makeOptionBuilder, makeComponentChainable } = require('./helpers/discord-mock');
-  return {
-  SlashCommandBuilder: jest.fn().mockImplementation(() => {
-    const subBuilder = () => ({
-      setName: jest.fn().mockReturnThis(),
-      setDescription: jest.fn().mockReturnThis(),
-      addStringOption: jest.fn(function (fn) { if (typeof fn === 'function') fn(makeOptionBuilder()); return this; }),
-      addUserOption: jest.fn(function (fn) { if (typeof fn === 'function') fn(makeOptionBuilder()); return this; }),
-      addAttachmentOption: jest.fn(function (fn) { if (typeof fn === 'function') fn(makeOptionBuilder()); return this; }),
-      addIntegerOption: jest.fn(function (fn) { if (typeof fn === 'function') fn(makeOptionBuilder()); return this; }),
-    });
-    const builder = {
-      setName: jest.fn(function (n) { builder.name = n; return builder; }),
-      setDescription: jest.fn().mockReturnThis(),
-      addSubcommand: jest.fn(function (fn) { if (typeof fn === 'function') fn(subBuilder()); return builder; }),
-      addStringOption: jest.fn(function (fn) { if (typeof fn === 'function') fn(makeOptionBuilder()); return builder; }),
-      addUserOption: jest.fn(function (fn) { if (typeof fn === 'function') fn(makeOptionBuilder()); return builder; }),
-      addAttachmentOption: jest.fn(function (fn) { if (typeof fn === 'function') fn(makeOptionBuilder()); return builder; }),
-      addIntegerOption: jest.fn(function (fn) { if (typeof fn === 'function') fn(makeOptionBuilder()); return builder; }),
-      setDefaultMemberPermissions: jest.fn().mockReturnThis(),
-      toJSON: jest.fn().mockReturnValue({}),
-    };
-    return builder;
-  }),
-  EmbedBuilder: jest.fn().mockImplementation(makeEmbed),
-  PermissionFlagsBits: { ManageRoles: 1n, Administrator: 8n },
-  ActionRowBuilder: jest.fn().mockImplementation(() => {
-    const row = { components: [], addComponents: jest.fn(function (...args) {
-      row.components.push(...args.flat());
-      return row;
-    }) };
-    return row;
-  }),
-  ButtonBuilder: jest.fn().mockImplementation(() => ({
-    setCustomId: jest.fn().mockReturnThis(),
-    setLabel: jest.fn().mockReturnThis(),
-    setEmoji: jest.fn().mockReturnThis(),
-    setStyle: jest.fn().mockReturnThis(),
-    setURL: jest.fn().mockReturnThis(),
-  })),
-  ButtonStyle: { Primary: 1, Secondary: 2, Success: 3, Danger: 4, Link: 5 },
-  ChannelType: { GuildText: 0, GuildVoice: 2, GuildStageVoice: 13 },
-  ComponentType: { Button: 2, StringSelect: 3, UserSelect: 5 },
-  StringSelectMenuBuilder: jest.fn().mockImplementation(() => ({
-    setCustomId: jest.fn().mockReturnThis(),
-    setPlaceholder: jest.fn().mockReturnThis(),
-    addOptions: jest.fn().mockReturnThis(),
-  })),
-  UserSelectMenuBuilder: jest.fn().mockImplementation(() => ({
-    setCustomId: jest.fn().mockReturnThis(),
-    setPlaceholder: jest.fn().mockReturnThis(),
-    setMinValues: jest.fn().mockReturnThis(),
-    setMaxValues: jest.fn().mockReturnThis(),
-    setDefaultValues: jest.fn().mockReturnThis(),
-    addDefaultUsers: jest.fn().mockReturnThis(),
-  })),
-  MentionableSelectMenuBuilder: jest.fn().mockImplementation(() => makeComponentChainable()),
-  ModalBuilder: jest.fn().mockImplementation(() => ({
-    setCustomId: jest.fn().mockReturnThis(),
-    setTitle: jest.fn().mockReturnThis(),
-    addComponents: jest.fn().mockReturnThis(),
-  })),
-  TextInputBuilder: jest.fn().mockImplementation(() => ({
-    setCustomId: jest.fn().mockReturnThis(),
-    setLabel: jest.fn().mockReturnThis(),
-    setPlaceholder: jest.fn().mockReturnThis(),
-    setStyle: jest.fn().mockReturnThis(),
-    setMaxLength: jest.fn().mockReturnThis(),
-    setMinLength: jest.fn().mockReturnThis(),
-    setRequired: jest.fn().mockReturnThis(),
-  })),
-  TextInputStyle: { Short: 1, Paragraph: 2 },
-  };
-});
+jest.mock('discord.js', () => require('./helpers/discord-mock').buildDiscordMock(embedInstances));
 
 const mockDb = {
   getLinkByDiscord: jest.fn(),
   getLinkedDiscordIds: jest.fn(() => new Set()),
   createPendingLink: jest.fn(),
   getLinkByGithub: jest.fn(),
-  deleteLink: jest.fn().mockReturnValue({ changes: 1 }),
   getContributions: jest.fn(() => []),
   getBadges: jest.fn(() => []),
   getStreak: jest.fn(() => null),
@@ -142,6 +46,7 @@ const mockDb = {
   updateSendDMStatus: jest.fn(),
   getGuildApiKey: jest.fn().mockResolvedValue(null),
   setGuildApiKey: jest.fn().mockResolvedValue(undefined),
+  getGuildConfigWithApiKey: jest.fn().mockResolvedValue(undefined),
   getRecentSends: jest.fn(() => []),
   getSendResourceIds: jest.fn(() => []),
   getSendItems: jest.fn(() => []),
@@ -189,6 +94,7 @@ jest.mock('../src/connector', () => ({
 const mockCreateOneTimeLink = jest.fn();
 const mockGetResourceStatus = jest.fn();
 jest.mock('../src/qurl', () => ({
+  getIdentity: jest.fn().mockResolvedValue({ owner_id: 'synthetic-owner', auth_type: 'api_key', api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] } }),
   createOneTimeLink: mockCreateOneTimeLink,
   getResourceStatus: mockGetResourceStatus,
 }));
@@ -211,7 +117,7 @@ jest.mock('../src/flow-state', () => ({
 
 jest.mock('../src/guild-webhook-link', () => ({
   linkGuildWebhookSubscription: jest.fn().mockResolvedValue({ ok: true, action: 'created' }),
-  fireAndForgetLinkGuildWebhookSubscription: jest.fn(),
+  linkGuildWebhookSubscriptionForSetup: jest.fn().mockResolvedValue(true),
 }));
 
 const crypto = require('crypto');
@@ -231,45 +137,15 @@ const {
   sendCooldowns, handleAddRecipients,
 } = _test;
 
+const { makeInteraction: makeBaseInteraction } = require('./helpers/discord-mock');
 function makeInteraction(overrides = {}) {
-  const base = {
-    user: { id: 'user-1', username: 'TestUser' },
-    options: {
-      getSubcommand: jest.fn(() => 'send'),
-      getString: jest.fn(() => null),
-      getUser: jest.fn(() => null),
-      getAttachment: jest.fn(() => null),
-      getInteger: jest.fn(() => null),
-      getFocused: jest.fn(() => ({ name: 'location', value: '' })),
-    },
-    reply: jest.fn().mockResolvedValue({
-      awaitMessageComponent: jest.fn().mockRejectedValue(new Error('timeout')),
-      createMessageComponentCollector: jest.fn(() => ({
-        on: jest.fn(),
-      })),
-    }),
-    editReply: jest.fn().mockResolvedValue(undefined),
-    deferReply: jest.fn().mockResolvedValue(undefined),
-    followUp: jest.fn().mockResolvedValue(undefined),
-    channel: {
-      awaitMessageComponent: jest.fn().mockRejectedValue(new Error('timeout')),
-      members: new Map(),
-    },
-    channelId: 'ch-1',
-    guildId: 'guild-1',
-    guild: {
-      members: { fetch: jest.fn().mockResolvedValue(undefined) },
-      voiceStates: { cache: new Map() },
-    },
-    replied: false,
-    deferred: false,
-    isChatInputCommand: jest.fn(() => true),
-    isAutocomplete: jest.fn(() => false),
-    commandName: 'qurl',
-    respond: jest.fn().mockResolvedValue(undefined),
-  };
-  return { ...base, ...overrides };
+  return makeBaseInteraction({ guildId: 'guild-1', ...overrides });
 }
+
+afterAll(() => {
+  crypto.randomBytes = originalRandomBytes;
+  crypto.randomUUID = originalRandomUUID;
+});
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -314,6 +190,27 @@ describe('registerCommands', () => {
     expect(rest.put).toHaveBeenCalled();
   });
 
+  it('resolves the authenticated application when a resumed session has no READY metadata', async () => {
+    const rest = { get: jest.fn().mockResolvedValue({ id: '1491271781716197426' }), put: jest.fn().mockResolvedValue([]) };
+    expect(await registerCommands({ rest, appId: null })).toBe(true);
+    expect(rest.get).toHaveBeenCalledWith('/oauth2/applications/@me', { signal: expect.any(AbortSignal) });
+    expect(rest.put).toHaveBeenCalledWith(expect.stringContaining('/applications/1491271781716197426/'), expect.any(Object));
+  });
+
+  it.each([{}, { id: null }, { id: '../other-application' }])('does not register without a valid authenticated application: %j', async application => {
+    const rest = { get: jest.fn().mockResolvedValue(application), put: jest.fn() };
+    expect(await registerCommands({ rest, appId: null })).toBe(false);
+    expect(require('../src/logger').error).toHaveBeenCalledWith('Failed to register commands', expect.objectContaining({ error: expect.any(String) }));
+    expect(rest.put).not.toHaveBeenCalled();
+  });
+
+  it('does not register if authenticated application lookup fails', async () => {
+    const rest = { get: jest.fn().mockRejectedValue(new Error('unavailable')), put: jest.fn() };
+    expect(await registerCommands({ rest, appId: null })).toBe(false);
+    expect(require('../src/logger').error).toHaveBeenCalledWith('Failed to register commands', expect.objectContaining({ error: expect.any(String) }));
+    expect(rest.put).not.toHaveBeenCalled();
+  });
+
   it('logs error when rest.put rejects', async () => {
     const logger = require('../src/logger');
     const rest = {
@@ -345,7 +242,7 @@ describe('handleCommand', () => {
     await handleCommand(interaction);
     expect(interaction.reply).toHaveBeenCalledWith(expect.objectContaining({
       content: expect.stringContaining('no longer available'),
-      ephemeral: true,
+      flags: 64,
     }));
   });
 
@@ -356,7 +253,7 @@ describe('handleCommand', () => {
     await handleCommand(interaction);
 
     expect(interaction.reply).toHaveBeenCalledWith(
-      expect.objectContaining({ content: expect.stringContaining('error'), ephemeral: true }),
+      expect.objectContaining({ content: expect.stringContaining('error'), flags: 64 }),
     );
   });
 
@@ -621,6 +518,12 @@ describe('/qurl help subcommand', () => {
     }
   }
 
+  it.each([false, true])('describes verified status for OAuth=%s', async (qurlOAuth) => {
+    const content = await renderHelp({ qurlOAuth, discordInstall: false });
+    expect(content).toContain('`/qurl-admin status` — verify the saved key and show its prefix and scopes (admin only)');
+    expect(content).not.toContain('check if qURL is configured');
+  });
+
   it('replies with help text', async () => {
     const cmd = commands.find(c => c.data.name === 'qurl');
     const interaction = makeInteraction({
@@ -635,8 +538,8 @@ describe('/qurl help subcommand', () => {
 
     expect(interaction.reply).toHaveBeenCalledWith(
       expect.objectContaining({
-        content: expect.stringContaining('qURL Bot'),
-        ephemeral: true,
+        content: expect.stringContaining('qURL — Help'),
+        flags: 64,
       }),
     );
   });
@@ -665,7 +568,7 @@ describe('/qurl help subcommand', () => {
   it('does not advertise Add to Discord when only qURL OAuth is configured', async () => {
     const content = await renderHelp({ qurlOAuth: true, discordInstall: false });
 
-    expect(content).toContain('`/qurl setup` — connect qURL via OAuth');
+    expect(content).toContain('`/qurl-admin setup` — connect qURL via OAuth');
     expect(content).not.toContain('Adding the bot to a new server');
     expect(content).not.toContain('Add to Discord');
   });
@@ -673,7 +576,7 @@ describe('/qurl help subcommand', () => {
   it('keeps legacy setup copy and no install CTA before qURL OAuth is configured', async () => {
     const content = await renderHelp({ qurlOAuth: false, discordInstall: false });
 
-    expect(content).toContain('`/qurl setup` — configure your API key');
+    expect(content).toContain('`/qurl-admin setup` — configure your API key');
     expect(content).not.toContain('connect qURL via OAuth');
     expect(content).not.toContain('Add to Discord');
   });
@@ -697,9 +600,41 @@ describe('/qurl revoke subcommand', () => {
     mockSupersedeOrCreate.mockResolvedValue({ created: true, version: 1 });
   });
 
+  it.each(['guild-a', 'guild-b'])('passes the current server to the multi-tenant revoke query: %s', async (guildId) => {
+    const config = require('../src/config');
+    config.isMultiTenant = true;
+    mockDb.getRecentSends.mockReturnValue([]);
+    try {
+      const interaction = makeInteraction({
+        guildId,
+        options: { ...makeInteraction().options, getSubcommand: jest.fn(() => 'revoke') },
+      });
+      await commands.find(c => c.data.name === 'qurl').execute(interaction);
+      expect(mockDb.getRecentSends).toHaveBeenCalledWith(interaction.user.id, 5, guildId);
+    } finally {
+      config.isMultiTenant = false;
+    }
+  });
+
+  it('does not read an unscoped history for a multi-tenant direct message', async () => {
+    const config = require('../src/config');
+    config.isMultiTenant = true;
+    try {
+      const interaction = makeInteraction({
+        guildId: null,
+        options: { ...makeInteraction().options, getSubcommand: jest.fn(() => 'revoke') },
+      });
+      await commands.find(c => c.data.name === 'qurl').execute(interaction);
+      expect(mockDb.getRecentSends).not.toHaveBeenCalled();
+      expect(interaction.editReply).toHaveBeenCalledWith({ content: 'Use this command in a server.' });
+    } finally {
+      config.isMultiTenant = false;
+    }
+  });
+
   it.each([
-    [true, null, { guildId: 'guild-1' }],
-    [true, 'legacy', { guildId: null }],
+    [true, null, 'guild-1'],
+    [true, 'legacy', null],
     [false, null, undefined],
   ])('selects history without mixing guilds (multiTenant=%p, choice=%p)', async (multiTenant, choice, scope) => {
     const config = require('../src/config');
@@ -711,7 +646,7 @@ describe('/qurl revoke subcommand', () => {
       interaction.options.getSubcommand.mockReturnValue('revoke');
       interaction.options.getString.mockImplementation(name => name === 'history' ? choice : null);
       await commands.find(c => c.data.name === 'qurl').execute(interaction);
-      if (scope) expect(mockDb.getRecentSends).toHaveBeenCalledWith('user-1', 5, scope);
+      if (scope !== undefined) expect(mockDb.getRecentSends).toHaveBeenCalledWith('user-1', 5, scope);
       else expect(mockDb.getRecentSends).toHaveBeenCalledWith('user-1', 5);
     } finally {
       config.isMultiTenant = old;
@@ -904,7 +839,7 @@ describe('/qurl revoke subcommand', () => {
     await cmd.execute(interaction);
 
     const siblingCall = interaction.editReply.mock.calls.find(
-      (c) => /qurl setup/.test(c[0]?.content || ''),
+      (c) => /qurl-admin setup/.test(c[0]?.content || ''),
     );
     expect(siblingCall).toBeDefined();
   });
@@ -938,7 +873,7 @@ describe('/qurl revoke subcommand', () => {
     await cmd.execute(interaction);
 
     const siblingCall = interaction.editReply.mock.calls.find(
-      (c) => /qurl setup.*button/.test(c[0]?.content || ''),
+      (c) => /qurl-admin setup.*button/.test(c[0]?.content || ''),
     );
     expect(siblingCall).toBeDefined();
   });
@@ -1120,7 +1055,7 @@ describe('handleRevokeSelect (dispatcher path)', () => {
 
     await expect(handleRevokeSelect(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' })).resolves.toBeUndefined();
 
-    expect(mockRevokeMintedLinks).toHaveBeenCalledWith('res-1', ['q_u_1'], expect.anything());
+    expect(mockRevokeMintedLinks).toHaveBeenCalledWith('res-1', ['q_u_1'], expect.anything(), { signal: expect.any(AbortSignal) });
     expect(require('../src/logger').warn).toHaveBeenCalledWith(
       'Revoke select acknowledgement failed; revoking without a result message',
       { sendId: 'send-1', error: 'Unknown interaction' },
@@ -1237,11 +1172,11 @@ describe('handleRevokeSelect (dispatcher path)', () => {
       content: expect.stringContaining('Revoked 2/2 users.'),
     }));
     expect(mockRevokeMintedLinks).toHaveBeenCalledTimes(4);
-    expect(mockDb.markSendRevoked).toHaveBeenCalledWith('send-retry', 'user-1');
+    expect(mockDb.markSendRevoked).toHaveBeenCalledWith('send-retry', 'user-1', { signal: expect.any(AbortSignal) });
   });
 });
 
-describe('/qurl setup subcommand (legacy modal-paste path)', () => {
+describe('/qurl-admin setup subcommand (legacy modal-paste path)', () => {
   const originalKEK = process.env.KEY_ENCRYPTION_KEY;
   const originalAuthDomain = process.env.AUTH0_DOMAIN;
   beforeAll(() => {
@@ -1324,13 +1259,13 @@ describe('/qurl setup subcommand (legacy modal-paste path)', () => {
       expect(mockSupersedeOrCreate).not.toHaveBeenCalled();
       expect(interaction.reply).toHaveBeenCalledWith({
         content: expect.stringContaining('qURL setup is temporarily unavailable'),
-        ephemeral: true,
+        flags: 64,
       });
       expect(interaction.reply.mock.calls[0][0].content)
         .not.toContain('AUTH0_EMAIL_CONNECTION');
       const logger = require('../src/logger');
       expect(logger.warn).toHaveBeenCalledWith(
-        'Refusing /qurl setup: AUTH0_EMAIL_CONNECTION was rejected at boot',
+        'Refusing /qurl-admin setup: AUTH0_EMAIL_CONNECTION was rejected at boot',
       );
       expect(logger.error).not.toHaveBeenCalled();
     } finally {
@@ -1352,7 +1287,7 @@ describe('/qurl setup subcommand (legacy modal-paste path)', () => {
       // setup-only policy block.
       expect(interaction.reply).toHaveBeenCalledWith({
         content: expect.stringContaining('Attachment is missing or malformed'),
-        ephemeral: true,
+        flags: 64,
       });
       expect(interaction.reply.mock.calls[0][0].content)
         .not.toContain('temporarily unavailable');
@@ -1420,7 +1355,7 @@ describe('/qurl setup subcommand (legacy modal-paste path)', () => {
     await cmd.execute(interaction);
 
     const blockedCall = interaction.editReply.mock.calls.find(
-      (c) => /already have a `\/qurl setup` modal open/.test(c[0]?.content || ''),
+      (c) => /already have a `\/qurl-admin setup` modal open/.test(c[0]?.content || ''),
     );
     expect(blockedCall).toBeDefined();
   });
@@ -1530,7 +1465,7 @@ describe('handleSetupButton (dispatcher path)', () => {
       expect(interaction.showModal).not.toHaveBeenCalled();
       expect(interaction.reply).toHaveBeenCalledWith({
         content: expect.stringContaining('qURL setup is temporarily unavailable'),
-        ephemeral: true,
+        flags: 64,
       });
     } finally {
       config.isAuth0EmailConnectionRejected = originalRejected;
@@ -1638,7 +1573,7 @@ describe('handleSetupButton (dispatcher path)', () => {
     );
     expect(interaction.reply).toHaveBeenCalledWith(
       expect.objectContaining({
-        content: expect.stringContaining('please run `/qurl setup` again'),
+        content: expect.stringContaining('please run `/qurl-admin setup` again'),
       }),
     );
   });
@@ -1683,6 +1618,7 @@ describe('handleSetupModal (dispatcher path)', () => {
 
   function makeModalInteraction(overrides = {}) {
     return {
+      id: 'setup-modal-123',
       user: { id: 'user-1' },
       guildId: 'guild-1',
       channelId: 'ch-1',
@@ -1702,7 +1638,10 @@ describe('handleSetupModal (dispatcher path)', () => {
   });
   beforeEach(() => {
     mockDeleteFlow.mockResolvedValue({ deleted: true });
-    global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200 });
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200,
+      json: async () => ({ data: { owner_id: 'owner-verified', auth_type: 'api_key',
+        api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] } } }),
+    });
   });
   afterAll(() => {
     global.fetch = originalFetch;
@@ -1722,13 +1661,56 @@ describe('handleSetupModal (dispatcher path)', () => {
       expect(mockDb.setGuildApiKey).not.toHaveBeenCalled();
       expect(interaction.reply).toHaveBeenCalledWith({
         content: expect.stringContaining('qURL setup is temporarily unavailable'),
-        ephemeral: true,
+        flags: 64,
       });
       expect(interaction.reply.mock.calls[0][0].content)
         .not.toContain('AUTH0_EMAIL_CONNECTION');
     } finally {
       config.isAuth0EmailConnectionRejected = originalRejected;
     }
+  });
+
+  it('refuses a pasted key from a different stored owner', async () => {
+    mockDb.getGuildConfigWithApiKey.mockResolvedValueOnce({ qurl_owner_id: 'another-owner', qurl_api_key: 'saved' });
+    const interaction = makeModalInteraction();
+    await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
+    expect(mockDb.setGuildApiKey).not.toHaveBeenCalled();
+    expect(interaction.editReply).toHaveBeenCalledWith({ content: expect.stringContaining('ownership could not be verified') });
+  });
+
+  it('reports a temporary identity outage without claiming an owner conflict', async () => {
+    mockDb.getGuildConfigWithApiKey.mockResolvedValueOnce({ qurl_api_key: 'saved-key' });
+    require('../src/qurl').getIdentity
+      .mockResolvedValueOnce({ owner_id: 'synthetic-owner', auth_type: 'api_key', api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] } })
+      .mockRejectedValueOnce(Object.assign(new Error('Unavailable'), { status: 503 }));
+    const interaction = makeModalInteraction();
+    await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
+    expect(mockDb.setGuildApiKey).not.toHaveBeenCalled();
+    expect(interaction.editReply).toHaveBeenCalledWith({ content: expect.stringContaining('temporarily unavailable') });
+  });
+
+  it.each([
+    { code: 'GUILD_SETUP_CHANGED' },
+    { name: 'ConditionalCheckFailedException' },
+  ])('asks for a retry after a concurrent setup change (%p)', async (failure) => {
+    mockDb.setGuildApiKey.mockRejectedValueOnce(Object.assign(new Error('raced'), failure));
+    const interaction = makeModalInteraction();
+    await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
+    const content = interaction.editReply.mock.calls.at(-1)[0].content;
+    expect(content).toContain('Server setup changed');
+    expect(content).toContain('Run `/qurl setup` again');
+    expect(content).not.toContain('contact the bot operator');
+  });
+
+  it.each([401, 403])('keeps a legacy saved-key rejection %s distinct from a bad submitted key', async (status) => {
+    mockDb.getGuildConfigWithApiKey.mockResolvedValueOnce({ qurl_api_key: 'saved-key' });
+    require('../src/qurl').getIdentity
+      .mockResolvedValueOnce({ owner_id: 'synthetic-owner', auth_type: 'api_key', api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] } })
+      .mockRejectedValueOnce(Object.assign(new Error('old key rejected'), { status }));
+    const interaction = makeModalInteraction();
+    await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
+    expect(mockDb.setGuildApiKey).not.toHaveBeenCalled();
+    expect(interaction.editReply.mock.calls.at(-1)[0].content).toContain('ownership could not be verified');
   });
 
   it('validates key + persists + replies success', async () => {
@@ -1739,15 +1721,42 @@ describe('handleSetupModal (dispatcher path)', () => {
       '0:1#guild-1#ch-1#user-1',
       { stage: 'awaiting_setup_modal', reason: 'terminal' },
     );
-    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(require('../src/qurl').getIdentity).toHaveBeenCalledTimes(1);
+    expect(require('../src/qurl').getIdentity).toHaveBeenCalledWith(VALID_KEY, 'guild-1');
     expect(mockDb.setGuildApiKey).toHaveBeenCalledWith(
       'guild-1', VALID_KEY, 'user-1', 'paste',
+      { ownerId: 'synthetic-owner', expectedApiKey: null }, 'setup-modal-123'
     );
     expect(interaction.editReply).toHaveBeenCalledWith(
       expect.objectContaining({
         content: expect.stringContaining('qURL is now configured'),
       }),
     );
+  });
+
+  it('rejects a read-only key with an actionable setup message', async () => {
+    require('../src/qurl').getIdentity.mockResolvedValueOnce({
+      owner_id: 'owner-verified', auth_type: 'api_key',
+      api_key: { kind: 'api_key', scopes: ['qurl:read'] },
+    });
+    const interaction = makeModalInteraction();
+    await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
+    expect(mockDb.setGuildApiKey).not.toHaveBeenCalled();
+    expect(interaction.editReply).toHaveBeenCalledWith({
+      content: expect.stringContaining('read and write access'),
+    });
+  });
+
+  it('distinguishes modal submissions that reuse a flow slot while preserving owner binding', async () => {
+    const params = { flow_id: '0:1#guild-1#ch-1#user-1' };
+    await handleSetupModal(makeModalInteraction({ id: 'setup-modal-first' }), params);
+    await handleSetupModal(makeModalInteraction({ id: 'setup-modal-second' }), params);
+    expect(mockDb.setGuildApiKey.mock.calls.map(call => call[5])).toEqual(['setup-modal-first', 'setup-modal-second']);
+    expect(mockDb.setGuildApiKey.mock.calls.every(call => call[4]?.ownerId === 'synthetic-owner')).toBe(true);
+    for (const id of ['setup-modal-first', 'setup-modal-second']) {
+      expect(require('../src/logger').info).toHaveBeenCalledWith('Guild API key configured', expect.objectContaining({ setup_session_id: id }));
+    }
   });
 
   it('skips work when deleteFlow loses dedup race', async () => {
@@ -1776,11 +1785,11 @@ describe('handleSetupModal (dispatcher path)', () => {
     expect(mockDb.setGuildApiKey).not.toHaveBeenCalled();
     const replyArg = interaction.reply.mock.calls.at(-1)[0];
     expect(replyArg.content).toContain('Invalid API key format');
-    expect(replyArg.content).toContain('Run `/qurl setup` again');
+    expect(replyArg.content).toContain('Run `/qurl-admin setup` again');
   });
 
-  it('surfaces 401 from qURL API as invalid-key message', async () => {
-    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 401 });
+  it.each([401, 403])('surfaces submitted-key rejection %s as invalid-key message', async (status) => {
+    require('../src/qurl').getIdentity.mockRejectedValueOnce(Object.assign(new Error('rejected'), { status }));
     const interaction = makeModalInteraction();
 
     await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
@@ -1797,7 +1806,7 @@ describe('handleSetupModal (dispatcher path)', () => {
   });
 
   it('redacts network-error details from user-facing reply', async () => {
-    global.fetch = jest.fn().mockRejectedValue(
+    require('../src/qurl').getIdentity.mockRejectedValueOnce(
       new Error('connect ECONNREFUSED 10.0.0.5:8080'),
     );
     const interaction = makeModalInteraction();
@@ -1812,7 +1821,7 @@ describe('handleSetupModal (dispatcher path)', () => {
   });
 
   it('surfaces non-2xx non-401 as generic API error', async () => {
-    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 503 });
+    require('../src/qurl').getIdentity.mockRejectedValueOnce(Object.assign(new Error('Unavailable'), { status: 503 }));
     const interaction = makeModalInteraction();
 
     await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
@@ -1823,6 +1832,18 @@ describe('handleSetupModal (dispatcher path)', () => {
         content: expect.stringContaining('503'),
       }),
     );
+  });
+
+  it('keeps the saved key and shows partial success when view counting is not confirmed', async () => {
+    const links = require('../src/guild-webhook-link');
+    const { GUILD_WEBHOOK_PENDING_NOTICE } = require('../src/constants');
+    links.linkGuildWebhookSubscriptionForSetup.mockResolvedValueOnce(false);
+    const interaction = makeModalInteraction();
+    await handleSetupModal(interaction, { flow_id: '0:1#guild-1#ch-1#user-1' });
+    expect(mockDb.setGuildApiKey).toHaveBeenCalled();
+    expect(interaction.editReply).toHaveBeenCalledWith(expect.objectContaining({
+      content: `${_test.SETUP_SUCCESS_MSG}\n${GUILD_WEBHOOK_PENDING_NOTICE}`,
+    }));
   });
 
   it('swallows Discord errors on the post-persist success reply', async () => {
@@ -1887,7 +1908,7 @@ describe('MAP_COMMAND_ENABLED=false (flag-off behavior)', () => {
     expect(replyArg).toBeDefined();
     expect(replyArg.content).not.toContain('/qurl map');
     expect(replyArg.content).toContain('/qurl send');
-    expect(replyArg.content).toContain('qURL Bot — Help');
+    expect(replyArg.content).toContain('qURL — Help');
     expect(replyArg.content).toContain('Share files securely');
     expect(replyArg.content).not.toContain('Share resources securely');
   });
@@ -1902,7 +1923,7 @@ describe('MAP_COMMAND_ENABLED=false (flag-off behavior)', () => {
     await handleCommand(interaction);
     expect(interaction.reply).toHaveBeenCalledWith({
       content: _test.QURL_MAP_DISABLED_REPLY,
-      ephemeral: true,
+      flags: 64,
     });
     expect(interaction.deferReply).not.toHaveBeenCalled();
   });
@@ -1917,7 +1938,7 @@ describe('MAP_COMMAND_ENABLED=false (flag-off behavior)', () => {
     await handleCommand(interaction);
     expect(interaction.reply).toHaveBeenCalledWith({
       content: _test.QURL_DETECT_DISABLED_REPLY,
-      ephemeral: true,
+      flags: 64,
     });
     expect(interaction.deferReply).not.toHaveBeenCalled();
   });
@@ -1949,7 +1970,7 @@ describe('MAP_COMMAND_ENABLED=false (flag-off behavior)', () => {
     await handleCommand(interaction);
     expect(interaction.reply).toHaveBeenCalledWith({
       content: expect.stringMatching(/`\/qurl file` has been renamed to `\/qurl send`/),
-      ephemeral: true,
+      flags: 64,
     });
     expect(interaction.deferReply).not.toHaveBeenCalled();
   });
