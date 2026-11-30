@@ -2241,6 +2241,7 @@ describe('handleAddRecipients — file path failure modes', () => {
       makeInteraction(), 'apikey',
     );
 
+    expect(mockMintLinks).toHaveBeenCalledTimes(1);
     expect(result.msg).toBe('Failed to prepare links. Please try again, or create a new send if the issue persists.');
     expect(result.msg).not.toMatch(/resource pool|exhausted/);
   });
