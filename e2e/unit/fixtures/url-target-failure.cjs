@@ -18,13 +18,13 @@ jest.mock('playwright', () => ({ chromium: { async launch() {
   return { async close() {} };
 } } }));
 global.fetch = async (url, options) => {
-  if (url === 'https://api.layerv.xyz/v1/qurls' && options.method === 'POST') {
+  if (url === 'https://api.sandbox.example.test/v1/qurls' && options.method === 'POST') {
     posts++;
     target = JSON.parse(options.body).target_url;
     if (mode === 'mint') return new Response('not JSON', { status: 502 });
     return Response.json({ resource_id: 'owned-fixture', qurl_id: 'q_fixture', expires_at: '2030-01-01T00:00:00Z', qurl_link: 'invalid' }, { status: 201 });
   }
-  if (url === 'https://api.layerv.xyz/v1/qurls/q_fixture' && !options.method) {
+  if (url === 'https://api.sandbox.example.test/v1/qurls/q_fixture' && !options.method) {
     reads++;
     if (mode === 'readback' || mode === 'retry-readback' && reads === 1) return new Response('not JSON', { status: 502 });
     return Response.json({ resource_id: 'owned-fixture', target_url: target,
