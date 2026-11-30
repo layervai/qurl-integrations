@@ -230,6 +230,7 @@ function publishPacket(packet, probeOrigin) {
   // race doesn't flood. `running` is also flipped false by stop()
   // so dispatches that arrive during graceful shutdown drop here.
   if (!running) {
+    // Production starts the publisher before connecting; shutdown drops must not trigger a second fatal callback.
     deliveryFailed = true;
     logger.debug('Event publisher: dispatch received before start() / after stop(), dropping', {
       eventType: packet.t,
@@ -326,6 +327,7 @@ function start({ onFailure } = {}) {
   if (onFailure !== undefined && typeof onFailure !== 'function') {
     throw new Error('Event publisher: onFailure must be a function');
   }
+  if (deliveryFailed) throw new Error('Event publisher: cannot start after a dropped dispatch');
   failureHandler = onFailure;
   if (!sqsClient) {
     sqsClient = createSqsClient('event publisher');

@@ -17,7 +17,7 @@ async function main() {
   process.env.DDB_TABLE_PREFIX = `flow-warning-smoke-${randomUUID()}-`;
   process.env.KEY_ENCRYPTION_KEY = randomBytes(32).toString('base64');
   const { claimFlowWarning, transitionFlow } = require('../src/flow-state');
-  const { encryptStrict } = require('../src/utils/crypto');
+  const { encrypt } = require('../src/utils/crypto');
   const client = DynamoDBDocumentClient.from(new DynamoDBClient({
     endpoint, region: 'us-east-2', maxAttempts: 1,
     credentials: { accessKeyId: 'localflowwarning', secretAccessKey: 'localflowwarning' },
@@ -29,7 +29,7 @@ async function main() {
   const expires = Math.floor(Date.now() / 1000) + 600;
   const makeRow = (sendNonce = nonce, version = 7) => ({
     flow_id, version, stage: 'awaiting_confirm', expires_at: expires,
-    payload: encryptStrict(JSON.stringify({ sendNonce, expiresIn: value, selfDestructSeconds: 60 })),
+    payload: encrypt(JSON.stringify({ sendNonce, expiresIn: value, selfDestructSeconds: 60 })),
   });
   const put = Item => client.send(new PutCommand({ TableName: table, Item }));
   const read = async () => (await client.send(new GetCommand({ TableName: table, Key: { flow_id }, ConsistentRead: true }))).Item;
@@ -109,11 +109,11 @@ async function main() {
     }
 
     const legacy = makeRow();
-    legacy.payload = encryptStrict(JSON.stringify({ expiresIn: value }));
+    legacy.payload = encrypt(JSON.stringify({ expiresIn: value }));
     await put(legacy);
     assert.equal(await claimFlowWarning(flow_id, undefined, 'expiry', value), 'claimed');
     assert.equal(await claimFlowWarning(flow_id, undefined, 'expiry', value), 'seen');
-    await put({ ...legacy, version: 1, payload: encryptStrict(JSON.stringify({ expiresIn: value })) });
+    await put({ ...legacy, version: 1, payload: encrypt(JSON.stringify({ expiresIn: value })) });
     assert.equal(await claimFlowWarning(flow_id, undefined, 'expiry', value), 'claimed');
     assert.equal((await read()).expires_at, expires);
     process.stdout.write('PASS local conditional claims: one concurrent winner; no version/TTL/payload changes; lifecycle, transition, expiry and deletion races; legacy reuse.\n');

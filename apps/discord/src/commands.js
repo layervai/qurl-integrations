@@ -1,3 +1,4 @@
+const { resolveGuildApiKey } = require('./utils/guild-api-key');
 const sendSlash = require('./qurl-send-slash');
 const {
   SELF_DESTRUCT_NO_TIMER_CHOICE,
@@ -109,6 +110,8 @@ const {
 } = require('./utils/autocomplete-rate-limit');
 const config = require('./config');
 const db = require('./store');
+const { prepareGuildOwnerBinding } = require('./guild-owner');
+const { qurlKeyOwner } = require('./utils/qurl-key-owner');
 const logger = require('./logger');
 const {
   MAX_FILE_SIZE,
@@ -117,6 +120,7 @@ const {
   GUILD_WEBHOOK_PENDING_NOTICE,
 } = require('./constants');
 const {
+  nowEpochSeconds,
   expiryToISO,
   SELF_DESTRUCT_PRESETS,
   settlesWithin,
@@ -142,7 +146,6 @@ const {
 const {
   linkGuildWebhookSubscriptionForSetup,
 } = require('./guild-webhook-link');
-const { prepareGuildOwnerBinding } = require('./guild-owner');
 const {
   flowIdForInteraction,
   registerFlow,
@@ -169,7 +172,6 @@ const {
 const {
   renderViewCounter,
 } = require('./view-counter-render');
-
 
 
 const {
@@ -442,13 +444,13 @@ async function handleRevokeSelect(interaction, { flow_id }) {
   // at-least-once redelivery would then bill or trigger the side
   // effect once per duplicate, defeating the dedup gate's purpose.
   const [guildApiKey, deleteResult] = await Promise.all([
-    interaction.guildId ? db.getGuildApiKey(interaction.guildId) : null,
+    resolveGuildApiKey(interaction.guildId),
     deleteFlow(flow_id, {
       stage: REVOKE_STAGE_AWAITING_SELECT,
       reason: 'terminal',
     }),
   ]);
-  const apiKey = guildApiKey || config.QURL_API_KEY;
+  const apiKey = guildApiKey;
 
   if (!deleteResult.deleted) {
     // Another worker already completed (or admin_cleanup'd) this flow.
@@ -628,7 +630,7 @@ async function handleSetupButton(interaction, { flow_id, row }) {
   const result = await transitionFlow(flow_id, row.version, {
     stage_to: SETUP_STAGE_AWAITING_MODAL,
     terminal: false,
-    set_expires_at: Math.floor(Date.now() / 1000) + SETUP_MODAL_TTL_SECONDS,
+    set_expires_at: nowEpochSeconds() + SETUP_MODAL_TTL_SECONDS,
   });
 
   // Early-return branches below use `interaction.reply` directly
@@ -801,6 +803,8 @@ async function handleSetupModal(interaction, { flow_id }) {
   const logFields = {
     guild_id: interaction.guildId,
     configured_by: interaction.user.id,
+    // flow_id is a reusable slot; the modal interaction ID identifies this attempt.
+    setup_session_id: interaction.id,
   };
 
   // `String(...)` coerces any non-string return shape (a hypothetical
@@ -839,9 +843,13 @@ async function handleSetupModal(interaction, { flow_id }) {
   let identity;
   try {
     identity = await getIdentity(submittedKey, interaction.guildId);
+    qurlKeyOwner({ data: identity });
   } catch (err) {
     const status = qurlApiErrorStatus(err);
     logger.warn('Submitted guild key validation failed', { ...logFields, status, errorType: err?.name });
+    if (err?.code === 'QURL_KEY_OWNER_INVALID') {
+      return interaction.editReply({ content: 'Could not verify this API key. Use an ordinary qURL API key with read and write access, then run `/qurl setup` again.' });
+    }
     if (status === 401 || status === 403) {
       return interaction.editReply({ content: '❌ **Invalid API key.** Double-check your key at **https://layerv.ai**.' });
     }
@@ -852,7 +860,7 @@ async function handleSetupModal(interaction, { flow_id }) {
 
   try {
     const binding = await prepareGuildOwnerBinding(interaction.guildId, identity.owner_id);
-    await db.setGuildApiKey(interaction.guildId, submittedKey, interaction.user.id, SETUP_VIA.PASTE, binding);
+    await db.setGuildApiKey(interaction.guildId, submittedKey, interaction.user.id, SETUP_VIA.PASTE, binding, interaction.id);
   } catch (err) {
     const status = qurlApiErrorStatus(err);
     const changed = err?.code === 'GUILD_SETUP_CHANGED' || err?.name === 'ConditionalCheckFailedException';
@@ -1930,7 +1938,7 @@ const commands = [
       // docstring documents the contract explicitly.
       let resolvedApiKey = null;
       if (API_KEY_GATED_SUBCOMMANDS.has(sub)) {
-        const guildApiKey = interaction.guildId ? await db.getGuildApiKey(interaction.guildId) : null;
+        const guildApiKey = await resolveGuildApiKey(interaction.guildId);
         if (!guildApiKey && !config.QURL_API_KEY) {
           return interaction.reply({
             content: '❌ **qURL is not configured for this server.**\n\n' +
@@ -1939,7 +1947,7 @@ const commands = [
             flags: MessageFlags.Ephemeral,
           });
         }
-        resolvedApiKey = guildApiKey || config.QURL_API_KEY;
+        resolvedApiKey = guildApiKey;
       }
 
       // /qurl send and /qurl map deliberately don't accept the
@@ -2065,7 +2073,7 @@ const commands = [
       .setDescription('Manage qURL setup and configuration status')
       .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
       .addSubcommand(sub => sub.setName('setup').setDescription('Configure qURL for this server'))
-      .addSubcommand(sub => sub.setName('status').setDescription("Verify the saved qURL key, prefix, and scopes")),
+      .addSubcommand(sub => sub.setName('status').setDescription("Check this server's qURL configuration")),
     async execute(interaction) {
       const sub = interaction.options.getSubcommand();
       if (sub !== 'setup' && sub !== 'status') {
@@ -2113,6 +2121,15 @@ async function registerCommands({ rest, appId }) {
   });
 
   try {
+    if (!appId) {
+      // A resumed session has no READY metadata; use the bot token's application.
+      const application = await rest.get(Routes.oauth2CurrentApplication(), { signal: AbortSignal.timeout(5000) });
+      if (typeof application?.id !== 'string' || !/^\d{17,20}$/.test(application.id)) {
+        throw new Error('Discord did not return a valid application ID for command registration');
+      }
+      appId = application.id;
+    }
+
     if (config.GUILD_ID) {
       // Guild-scoped registration: commands appear instantly in just this
       // guild. Used by single-guild deployments where fast command
@@ -2136,8 +2153,10 @@ async function registerCommands({ rest, appId }) {
       });
     }
     logger.info('Slash commands registered.');
+    return true;
   } catch (error) {
     logger.error('Failed to register commands', { error: error.message });
+    return false;
   }
 }
 

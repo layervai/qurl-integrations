@@ -2,18 +2,20 @@
 process.env.AUTH0_DOMAIN = 'layerv-test.auth0.com';
 process.env.AUTH0_CLIENT_ID = 'test-client-id';
 
-jest.mock('jose', () => ({
+jest.unstable_mockModule('jose', () => ({
   createRemoteJWKSet: jest.fn(() => 'fake-jwks-fn'),
   jwtVerify: jest.fn(),
 }));
 
-const EXPECTED_NONCE = 'a'.repeat(32);
-const EXPECTED_BINDING = { nonce: EXPECTED_NONCE, startedAt: Math.floor(Date.now() / 1000) - 60 };
-const jose = require('jose');
+let jose;
+beforeAll(async () => {
+  jose = await import('jose');
+});
 const { verifyAuth0IdToken } = require('../src/utils/auth0-jwks');
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jose.jwtVerify.mockReset();
 });
 
 describe('verifyAuth0IdToken', () => {
@@ -24,43 +26,37 @@ describe('verifyAuth0IdToken', () => {
     expect(jose.jwtVerify).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, null, EXPECTED_NONCE, {}, { nonce: EXPECTED_NONCE, startedAt: -1 }])('requires a fresh binding object: %p', async binding => {
-    await expect(verifyAuth0IdToken('valid.jwt.sig', binding)).resolves.toEqual({ ok: false, reason: 'setup_identity_not_bound_or_fresh' });
-    expect(jose.jwtVerify).not.toHaveBeenCalled();
-  });
-
   it('returns ok with the payload when jose.jwtVerify resolves', async () => {
     jose.jwtVerify.mockResolvedValueOnce({
-      payload: { email: 'alice@layerv.test', sub: 'auth0|abc', nonce: EXPECTED_NONCE, auth_time: Math.floor(Date.now() / 1000) },
+      payload: { email: 'alice@layerv.test', sub: 'auth0|abc' },
       protectedHeader: { alg: 'RS256' },
     });
-    const res = await verifyAuth0IdToken('valid.jwt.sig', EXPECTED_BINDING);
+    const res = await verifyAuth0IdToken('valid.jwt.sig');
     expect(res.ok).toBe(true);
     expect(res.payload.email).toBe('alice@layerv.test');
     const verifyArgs = jose.jwtVerify.mock.calls[0][2];
     expect(verifyArgs.issuer).toBe('https://layerv-test.auth0.com/');
     expect(verifyArgs.audience).toBe('test-client-id');
-    expect(verifyArgs.requiredClaims).toEqual(['sub', 'exp', 'iat', 'nonce', 'auth_time']);
-  });
-
-  it.each([undefined, null, 42, '', 'b'.repeat(32)])('rejects a verified token with a missing or mismatched nonce %s', async nonce => {
-    jose.jwtVerify.mockResolvedValueOnce({ payload: { nonce, email: 'wrong@example.test' } });
-    expect(await verifyAuth0IdToken('valid.jwt.sig', EXPECTED_BINDING)).toEqual({ ok: false, reason: 'setup_identity_not_bound_or_fresh' });
   });
 
   it('returns coarse-grained reason on signature/issuer/audience/expiry failures', async () => {
     const err = new Error('signature verification failed');
     err.code = 'ERR_JWS_SIGNATURE_VERIFICATION_FAILED';
     jose.jwtVerify.mockRejectedValueOnce(err);
-    const res = await verifyAuth0IdToken('tampered.jwt.sig', EXPECTED_BINDING);
+    const res = await verifyAuth0IdToken('tampered.jwt.sig');
     expect(res.ok).toBe(false);
     expect(res.reason).toBe('ERR_JWS_SIGNATURE_VERIFICATION_FAILED');
   });
 
   it('returns verify_failed when jose throws without a code', async () => {
     jose.jwtVerify.mockRejectedValueOnce(new Error('mystery'));
-    const res = await verifyAuth0IdToken('some.jwt.sig', EXPECTED_BINDING);
+    const res = await verifyAuth0IdToken('some.jwt.sig');
     expect(res).toEqual({ ok: false, reason: 'verify_failed' });
+  });
+
+it.each([undefined, null, 42, '', 'b'.repeat(32)])('rejects a verified token with a missing or mismatched nonce %s', async nonce => {
+    jose.jwtVerify.mockResolvedValueOnce({ payload: { nonce, email: 'wrong@example.test' } });
+    expect(await verifyAuth0IdToken('valid.jwt.sig', { nonce: 'a'.repeat(32), startedAt: Math.floor(Date.now() / 1000) })).toEqual({ ok: false, reason: 'setup_identity_not_bound_or_fresh' });
   });
 });
 

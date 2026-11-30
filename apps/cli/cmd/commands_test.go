@@ -179,14 +179,14 @@ func TestSharingCopyStatesTheDeviceAccessRule(t *testing.T) {
 	)
 	for _, surface := range []struct {
 		name, text string
-		// setAtCreation is how the surface says that privacy cannot change.
+		// setAtCreation says a publish retry preserves privacy.
 		setAtCreation string
 		// notYetCount is how often the surface says that the shipped
 		// deployment does not offer the request. The README says it here and
 		// in its section about get.
 		notYetCount int
 	}{
-		{"qurl publish --help", publishHelp, "Privacy is set at creation and cannot be changed later.", 1},
+		{"qurl publish --help", publishHelp, "Privacy is set at creation; a publish retry cannot change it.", 1},
 		{"README", readme, "Privacy is set at creation; a retry cannot change it.", 2},
 	} {
 		for _, want := range []string{
@@ -484,17 +484,17 @@ func TestDaemonHubOverrideIsExactAndAllOrNone(t *testing.T) {
 		port int
 		key  string
 	}{
-		{host: "hub.sandbox.layerv.xyz"},
+		{host: "sandbox-hub.example.layerv.ai"},
 		{port: 443},
 		{key: key},
-		{host: "hub.sandbox.layerv.xyz", port: 443},
+		{host: "sandbox-hub.example.layerv.ai", port: 443},
 	} {
 		if _, _, err := exactDaemonHubOverride(test.host, test.port, test.key); err == nil || !strings.Contains(err.Error(), "must be set together") {
 			t.Fatalf("partial daemon Hub override %#v error = %v", test, err)
 		}
 	}
-	got, present, err := exactDaemonHubOverride("hub.sandbox.layerv.xyz", 443, key)
-	if err != nil || !present || got.Host != "hub.sandbox.layerv.xyz" || got.Port != 443 || got.ServerPublicKeyB64 != key {
+	got, present, err := exactDaemonHubOverride("sandbox-hub.example.layerv.ai", 443, key)
+	if err != nil || !present || got.Host != "sandbox-hub.example.layerv.ai" || got.Port != 443 || got.ServerPublicKeyB64 != key {
 		t.Fatalf("exact daemon Hub override = (%#v, %t, %v)", got, present, err)
 	}
 	if _, _, err := exactDaemonHubOverride("127.0.0.1", 443, key); err == nil {
