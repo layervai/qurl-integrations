@@ -1955,6 +1955,7 @@ async function executeSendPipeline(interaction, {
       // check at the increment point to keep the cap honest.
       if (activeFileSends >= MAX_CONCURRENT_FILE_SENDS) {
         logger.audit(AUDIT_EVENTS.UPLOAD_REJECTED_CAPACITY, {
+          user_id: interaction.user.id, stage: 'slot_claim',
           active_file_sends: activeFileSends, max_concurrent: MAX_CONCURRENT_FILE_SENDS,
         });
         clearCooldown(interaction.user.id);
@@ -5242,6 +5243,7 @@ async function handleQurlSend(interaction) {
   // capacity rejection would be punitive.
   if (activeFileSends >= MAX_CONCURRENT_FILE_SENDS) {
     logger.audit(AUDIT_EVENTS.UPLOAD_REJECTED_CAPACITY, {
+      user_id: interaction.user.id, stage: 'entry',
       active_file_sends: activeFileSends, max_concurrent: MAX_CONCURRENT_FILE_SENDS,
     });
     // Log at INFO so capacity-tuning has a trend signal — a sudden

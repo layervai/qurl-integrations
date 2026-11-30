@@ -4579,7 +4579,7 @@ describe('executeSendPipeline — channel notification on @everyone / voice mode
   });
 });
 
-test('slot-claim capacity rejection emits the count-only audit signal', async () => {
+test('slot-claim capacity rejection emits one actor and stage audit signal', async () => {
   const originalActive = _test.getActiveFileSends();
   try {
     _test.setActiveFileSends(5);
@@ -4589,8 +4589,9 @@ test('slot-claim capacity rejection emits the count-only audit signal', async ()
       content: 'The bot is processing too many file sends right now. Please try again in a moment.',
       components: [],
     });
+    expect(logger.audit.mock.calls.filter(([event]) => event === 'upload_rejected_capacity')).toHaveLength(1);
     expect(logger.audit).toHaveBeenCalledWith('upload_rejected_capacity', {
-      active_file_sends: 5, max_concurrent: 5,
+      user_id: interaction.user.id, stage: 'slot_claim', active_file_sends: 5, max_concurrent: 5,
     });
     expect(_test.getActiveFileSends()).toBe(5);
   } finally {
