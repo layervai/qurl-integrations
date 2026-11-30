@@ -962,6 +962,19 @@ describe('resolveRecipientUsers', () => {
     );
   });
 
+  test('failed early lookups leave later cached and fetched humans in parsed order', async () => {
+    const ids = Array.from({ length: 5 }, (_, i) => `10000000000000000${i}`);
+    const int = makeInteraction({
+      guildMembers: { [ids[1]]: {}, [ids[4]]: {} },
+      guildFetchByID: { [ids[0]]: 'ratelimit', [ids[2]]: 'unknown', [ids[3]]: makeUser(ids[3]) },
+    });
+    const result = await resolveRecipientUsers(int, ids);
+    expect(result.users.map(user => user.id)).toEqual([ids[1], ids[3], ids[4]]);
+    expect(result.transientFailureIds).toEqual([ids[0]]);
+    expect(result.unresolvedIds).toEqual([ids[2]]);
+    expect(int.guild.members.fetch).toHaveBeenCalledTimes(3);
+  });
+
   test('no guild → everything unresolved', async () => {
     const int = makeInteraction({ guildId: null });
     const r = await resolveRecipientUsers(int, ['100000000000000001', '100000000000000002']);
