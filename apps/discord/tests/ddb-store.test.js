@@ -89,6 +89,41 @@ afterAll(async () => {
 });
 
 describe('guild configs', () => {
+  test.each(['owner', undefined])('unlinked webhook cleanup retains encrypted capability for owner %p without key revocation', async (webhookOwnerId) => {
+    ddbMock.on(PutCommand).resolves({});
+    const jobId = await store.enqueueGuildWebhookCleanup({
+      guildId: 'g', apiKey: 'still-active-key', webhookId: 'wh', webhookOwnerId, webhookSecret: 'current-webhook-secret',
+    });
+    const input = ddbMock.commandCalls(PutCommand)[0].args[0].input;
+    expect(input.TableName).toBe('test-prefix-credential-lifecycle');
+    expect(input.Item).toMatchObject({ job_id: jobId, reason: 'unlinked_webhook',
+      webhook_id: 'wh', webhook_owner_id: webhookOwnerId ?? null,
+      qurl_key_kind: 'shared', revoke_key: false, cleanup_state: 'pending' });
+    expect(input.Item.qurl_api_key).toBe(mockCiphertext('still-active-key'));
+    expect(input.Item.webhook_secret).toBe(mockCiphertext('current-webhook-secret'));
+    expect(input.Item).not.toHaveProperty('expires_at');
+    expect(input.ConditionExpression).toBe('attribute_not_exists(pk)');
+  });
+
+  test('unlinked webhook jobs refuse a missing encryption key', async () => {
+    mockEncrypt.mockImplementationOnce(() => { throw new Error('Encryption required'); });
+    await expect(store.enqueueGuildWebhookCleanup({ guildId: 'g', apiKey: 'key', webhookId: 'wh' }))
+      .rejects.toThrow('Encryption required');
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+  });
+
+  test.each([
+    { guildId: '', apiKey: 'key', webhookId: 'wh' },
+    { guildId: 'g', apiKey: '', webhookId: 'wh' },
+    { guildId: 'g', apiKey: 'key', webhookId: '' },
+    { guildId: 'g', apiKey: 'key', webhookId: 'wh', webhookOwnerId: 123 },
+    { guildId: 'g', apiKey: 'key', webhookId: 'wh', webhookSecret: 123 },
+    { guildId: 'g', apiKey: 'key', webhookId: 'wh', webhookSecret: '' },
+  ])('unlinked webhook jobs reject incomplete target %j', async (target) => {
+    await expect(store.enqueueGuildWebhookCleanup(target)).rejects.toThrow();
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+  });
+
   test('setup history event names match the infra contract', () => {
     expect(AUDIT_EVENTS.QURL_SETUP_CONFIG_DELETED).toBe('qurl_setup_config_deleted');
     expect(AUDIT_EVENTS.QURL_SETUP_KEY_ROTATED).toBe('qurl_setup_key_rotated');

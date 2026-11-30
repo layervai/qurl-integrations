@@ -1003,3 +1003,17 @@ facts first; elapsed flow TTL does not prove credential provenance.
 Key rotation must also re-encrypt both secret fields in pending lifecycle jobs.
 Keep the previous wrapping key until those retained facts use the current key;
 they have no TTL and cannot be declared drained by elapsed flow lifetime.
+
+If webhook linking cannot save its local record, it queues reference-aware
+cleanup instead of deleting the remote subscription. This also applies to a
+newly created subscription: another guild may have linked it concurrently.
+The cleanup-only job cannot revoke the active key. If the queue write fails,
+the cleanup-enqueue failure audit requires operator reconciliation using the
+saved guild credential. A missing webhook owner requires owner verification
+before deletion. Automatic deletion still requires the reference migration
+and cleanup worker; these records alone do not enable it.
+
+Cleanup-only jobs also retain any returned webhook secret in encrypted form.
+A failed local write must not discard a newly rotated secret needed for
+operator reconciliation. These retained facts do not enable automatic repair
+or remote deletion before the reference migration and live checks finish.
