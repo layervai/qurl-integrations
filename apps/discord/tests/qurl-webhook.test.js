@@ -824,7 +824,7 @@ describe('signed delivery attempt freshness', () => {
     ['bad signature', 0, { 'QURL-Signature-V2': 'a'.repeat(64) }, 401],
     ['changed signed timestamp', -301, { 'QURL-Timestamp': '1793638800' }, 401],
   ];
-  it.each(cases)('%s', async (_name, offset, overrides, status) => {
+  it.each(cases)('%s', async (name, offset, overrides, status) => {
     const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
     try {
       const raw = JSON.stringify(VALID_PAYLOAD);
@@ -836,10 +836,12 @@ describe('signed delivery attempt freshness', () => {
       expect(res.status).toBe(status);
       if (status === 200) expect(mockRecordQurlView).toHaveBeenCalledTimes(1);
       else expect(mockRecordQurlView).not.toHaveBeenCalled();
-      if (['expired attempt', 'future attempt'].includes(_name)) {
-        expect(mockAudit).toHaveBeenCalledWith('qurl_webhook_replay_rejected', expect.any(Object));
+      if (['expired attempt', 'future attempt'].includes(name)) {
+        expect(mockAudit).toHaveBeenCalledWith('qurl_webhook_replay_rejected', expect.objectContaining({ result: 'replay_rejected' }));
       } else if (status === 401) {
-        expect(mockAudit).toHaveBeenCalledWith('qurl_webhook_signature_invalid', expect.any(Object));
+        expect(mockAudit).toHaveBeenCalledWith('qurl_webhook_signature_invalid', expect.objectContaining({
+          result: ['bad signature', 'changed signed timestamp'].includes(name) ? 'sig_invalid' : 'attempt_headers_invalid',
+        }));
         expect(mockAudit).not.toHaveBeenCalledWith('qurl_webhook_replay_rejected', expect.any(Object));
       }
     } finally { clock.mockRestore(); }

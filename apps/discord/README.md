@@ -982,8 +982,7 @@ An authenticated attempt outside the window emits `qurl_webhook_replay_rejected`
 Missing or malformed attempt headers emit `qurl_webhook_signature_invalid` with
 `result=attempt_headers_invalid`. These failures do not consume the bad-signature
 IP limit; a bad v2 HMAC still does. Monitor both audit results and signature 429s.
-Event-ID deduplication
-still applies inside the freshness window.
+Event-ID deduplication still applies inside the freshness window.
 
 Deploy and verify the sender preparation before this receiver. Each retry must
 sign a new attempt timestamp while retaining the original event timestamp and
@@ -994,4 +993,3 @@ Do not use the original event timestamp to decide attempt freshness. A sender
 rollback requires a coordinated receiver rollback; the strict receiver rejects
 legacy-only attempts. No deployment or production release is authorized by
 these source changes.
-
