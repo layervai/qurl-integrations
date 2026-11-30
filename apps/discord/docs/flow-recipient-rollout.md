@@ -48,6 +48,13 @@ legacy flow's renewable lifetime and configured grace have elapsed. Do not infer
 fleet adoption from merged source or green CI. No deployment or release is part
 of the reader change.
 
+After canonical writes begin, rollback images must retain the canonical reader.
+If atomic recipient counters are active, rollback images must also retain the
+counter-aware writer; a reader-only image is not a safe rollback. Reconcile
+counters through the controlled cutover procedure before using an older writer.
+Malformed legacy recipient IDs fail closed during conversion; they are not
+silently discarded.
+
 ## Local proof
 
 Run `DDB_TEST_ENDPOINT=http://127.0.0.1:<port> node scripts/smoke-flow-recipients.js`
