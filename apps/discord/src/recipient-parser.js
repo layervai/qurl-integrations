@@ -563,7 +563,8 @@ function parseRecipientMentions(raw, interaction, opts = {}) {
     partialMemberCache = getPartialMemberCache(guild);
     const everyoneMembers = guild?.members?.cache;
     if (everyoneMembers) {
-      // Synchronous walk: gateway events cannot mutate this snapshot mid-loop.
+      // TODO(upstream-contract): discord.js members.cache is keyed by member ID
+      // and keeps insertion order; this synchronous walk cannot interleave gateway events.
       // The caller caps only after user resolution.
       // A partial cache still expands only the members it contains.
       for (const [memberId, member] of everyoneMembers) {

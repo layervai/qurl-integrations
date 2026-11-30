@@ -4767,7 +4767,8 @@ async function handleQurlSlashSend(interaction, params) {
     }
 
     const { valid: eligible, droppedBots } = partitionRecipients(resolved.users, interaction.user.id);
-    // Explicit mentions come first, then cache insertion order; cache churn can change the subset.
+    // TODO(upstream-contract): discord.js caches preserve insertion order.
+    // Explicit mentions come first; cache churn can change the remaining selected subset.
     const valid = eligible.slice(0, config.QURL_SEND_MAX_RECIPIENTS);
     const cappedCount = eligible.length - valid.length;
     const selfIncluded = valid.some(user => user.id === interaction.user.id);
@@ -4809,7 +4810,7 @@ async function handleQurlSlashSend(interaction, params) {
     const roleMentionsDeniedNames = resolveRoleNames(interaction.guild, parsed.roleMentionsDenied);
     const warningsBlock = renderRecipientWarnings({
       invalidTokens: parsed.invalidTokens,
-      cappedCount: cappedCount,
+      cappedCount,
       unresolvedIds: resolved.unresolvedIds,
       transientFailureIds: resolved.transientFailureIds,
       droppedBots,
