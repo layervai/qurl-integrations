@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +106,7 @@ func newLifecycleTestHandlerForWorkspace(t *testing.T, workspaceID string) (*Han
 	h.cfg.AuthProvider = provider
 	h.cfg.AgentStore = &slackdata.AgentStore{Client: newMemAgentDDB(), TableName: "agent_state"}
 	seedLifecycleAgentState(t, h.cfg.AgentStore, workspaceID)
+	attachLifecycleTestQueue(h)
 	return h, provider, ts
 }
 
@@ -297,7 +299,7 @@ func TestHandleLifecycleEvent_MultipleWorkspaceIDsPurgeEachID(t *testing.T) {
 	ts.seedPolicyAliasBindings(t, secondTeamID, "C_three", map[string]string{"jenkins": "r_ccc"})
 	seedLifecycleAgentState(t, h.cfg.AgentStore, secondTeamID)
 
-	h.handleLifecycleEvent(&slackEventEnvelope{
+	_ = h.handleLifecycleEvent(context.Background(), &slackEventEnvelope{
 		Type:         slackEnvelopeTypeEventCallback,
 		TeamID:       testAdminTeamID,
 		EnterpriseID: testEnterpriseID,
@@ -379,7 +381,7 @@ func TestHandleLifecycleEvent_PassesEventCutoffToWorkspacePurge(t *testing.T) {
 	eventAt := time.Date(2026, 7, 8, 12, 29, 0, 0, time.UTC)
 	h.now = func() time.Time { return observedAt }
 
-	h.handleLifecycleEvent(&slackEventEnvelope{
+	_ = h.handleLifecycleEvent(context.Background(), &slackEventEnvelope{
 		Type:      slackEnvelopeTypeEventCallback,
 		TeamID:    testAdminTeamID,
 		EventID:   "EvCutoff",
@@ -399,6 +401,7 @@ func TestHandleLifecycleEvent_PassesEventCutoffToWorkspacePurge(t *testing.T) {
 func TestHandleLifecycleEvent_RetainsRowsUpdatedAfterEventCutoff(t *testing.T) {
 	ts := newAdminTestServers(t)
 	h := newAdminTestHandler(t, ts)
+	attachLifecycleTestQueue(h)
 	provider := &recordingStateDeleter{recordingAuthProvider: recordingAuthProvider{apiKey: "test-key"}}
 	h.cfg.AuthProvider = provider
 	h.cfg.AgentStore = &slackdata.AgentStore{Client: newMemAgentDDB(), TableName: "agent_state"}
@@ -411,15 +414,15 @@ func TestHandleLifecycleEvent_RetainsRowsUpdatedAfterEventCutoff(t *testing.T) {
 
 	if err := h.cfg.AdminStore.BindWorkspace(context.Background(), &slackdata.WorkspaceMapping{
 		TeamID:  testAdminTeamID,
-		OwnerID: testAdminOwnerID,
-	}, testAdminUserID); err != nil {
+		OwnerID: testAdminUserID,
+	}); err != nil {
 		t.Fatalf("BindWorkspace fresh row: %v", err)
 	}
 	if err := h.cfg.AdminStore.ExposeResourceToChannel(context.Background(), testAdminTeamID, "C_fresh", "r_fresh"); err != nil {
 		t.Fatalf("ExposeResourceToChannel fresh row: %v", err)
 	}
 
-	h.handleLifecycleEvent(&slackEventEnvelope{
+	_ = h.handleLifecycleEvent(context.Background(), &slackEventEnvelope{
 		Type:      slackEnvelopeTypeEventCallback,
 		TeamID:    testAdminTeamID,
 		EventID:   "EvDelayedUninstall",
@@ -438,9 +441,9 @@ func TestHandleLifecycleEvent_RetainsRowsUpdatedAfterEventCutoff(t *testing.T) {
 	if !slices.Contains(admins, testAdminUserID) {
 		t.Fatalf("admins after delayed purge = %v, want %q retained", admins, testAdminUserID)
 	}
-	allowed, err := h.cfg.AdminStore.AllowedResourceIDsForChannel(context.Background(), testAdminTeamID, "C_fresh")
+	allowed, err := h.cfg.AdminStore.ChannelScopedResourceIDs(context.Background(), testAdminTeamID, "C_fresh")
 	if err != nil {
-		t.Fatalf("AllowedResourceIDsForChannel after delayed purge: %v", err)
+		t.Fatalf("ChannelScopedResourceIDs after delayed purge: %v", err)
 	}
 	if _, ok := allowed["r_fresh"]; !ok {
 		t.Fatalf("fresh policy after delayed purge = %v, want r_fresh retained", allowed)
@@ -565,7 +568,7 @@ func TestRetryLifecyclePurgeStopsOnNonRetryableStoreError(t *testing.T) {
 	var attempts int
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	retryLifecyclePurge(context.Background(), log, "testPurge", func(*slog.Logger) error {
+	_ = retryLifecyclePurge(context.Background(), log, "testPurge", func(*slog.Logger) error {
 		attempts++
 		return &slackdata.Error{
 			StatusCode: http.StatusInternalServerError,
@@ -885,7 +888,7 @@ func TestSlashCommandUninstallBareVerbOnlyConfirms(t *testing.T) {
 // card is the only place a workspace learns what it is about to lose, and that
 // "uninstall" does NOT delete their protected resources.
 func TestUninstallConfirmBlocksStateWhatIsClearedAndKept(t *testing.T) {
-	rendered, err := json.Marshal(uninstallConfirmBlocks(commandUser, []string{testAdminTeamID}))
+	rendered, err := json.Marshal(uninstallConfirmBlocks(commandUser, []string{testAdminTeamID}, time.Now()))
 	if err != nil {
 		t.Fatalf("marshal confirm blocks: %v", err)
 	}
@@ -898,6 +901,7 @@ func TestUninstallConfirmBlocksStateWhatIsClearedAndKept(t *testing.T) {
 		"not* affected", // resources survive
 		"--rotate",      // the non-destructive alternative
 		uninstallConfirmActionID,
+		strconv.FormatInt(int64(uninstallConfirmTTL/time.Minute), 10) + " minutes",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("confirmation card missing %q: %s", want, got)
@@ -1154,5 +1158,115 @@ func TestUninstallConfirmFailedTeardownReportsNoCleanup(t *testing.T) {
 	// No teardown ran, so the admin must NOT be told data was left behind.
 	if strings.Contains(got, "could not be verified from this click") {
 		t.Fatalf("failed teardown leaked the left-behind-data caveat: %q", got)
+	}
+}
+
+func TestUninstallConfirmClickFreshness(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		expiresIn  time.Duration
+		rawValue   string
+		wantDelete bool
+		stranger   bool
+	}{
+		{name: "last valid second", expiresIn: time.Second, wantDelete: true},
+		{name: "expiry boundary"},
+		{name: "expired", expiresIn: -time.Second},
+		{name: "expired stranger", expiresIn: -time.Second, stranger: true},
+		{name: "future clock outside allowance", expiresIn: uninstallConfirmTTL + uninstallConfirmClockSkew + time.Second},
+		{name: "legacy card", rawValue: testAdminTeamID},
+		{name: "malformed expiry", rawValue: "not-a-time|" + testAdminTeamID},
+		{name: "oversized expiry", rawValue: "9223372036854775808|" + testAdminTeamID},
+		{name: "empty scope", rawValue: "1776686700|"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, provider, _ := newLifecycleTestHandler(t)
+			value, ok := uninstallConfirmButtonValue(t, h, testAdminTeamID, testAdminUserID, uninstallGridContext{})
+			if !ok {
+				t.Fatal("missing confirmation card")
+			}
+			scope, fresh := uninstallConfirmationScope(value, fixedNow)
+			if !fresh || scope != testAdminTeamID {
+				t.Fatalf("new card = %q, want fresh team-scoped confirmation", value)
+			}
+			// A fresh signed click can carry a card rendered long before the click.
+			value = strconv.FormatInt(fixedNow.Add(tc.expiresIn).Unix(), 10) + "|" + scope
+			if tc.rawValue != "" {
+				value = tc.rawValue
+			}
+			wantOwner, wantAdmins, err := h.cfg.AdminStore.ListAdmins(context.Background(), testAdminTeamID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			userID := testAdminUserID
+			if tc.stranger {
+				userID = "USTRANGER000"
+			}
+			captured := &capturedResponseURL{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				captured.record(b)
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(srv.Close)
+			body := exposeBlockActionsBodyWithEnterprise(t, testAdminTeamID, "", userID, testExposeChannel, srv.URL, uninstallConfirmActionID, value)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, newSignedRequest(t, pathSlackInteractions, body, body))
+			if w.Code != http.StatusOK {
+				t.Fatalf("click ack = %d, want 200", w.Code)
+			}
+			reply := parseSlackText(t, captured.waitForBody(t, 2*time.Second))
+			h.Wait()
+			if tc.wantDelete {
+				if provider.deleteCalls != 1 {
+					t.Fatalf("DeleteAPIKey calls = %d, want 1", provider.deleteCalls)
+				}
+				return
+			}
+			if provider.deleteCalls != 0 || provider.deleteStateCalls != 0 {
+				t.Fatal("invalid confirmation deleted workspace data")
+			}
+			wantReply := "confirmation has expired"
+			if tc.stranger {
+				wantReply = "can disconnect it"
+			}
+			if !strings.Contains(reply, wantReply) {
+				t.Fatalf("reply = %q, want %q", reply, wantReply)
+			}
+			owner, admins, err := h.cfg.AdminStore.ListAdmins(context.Background(), testAdminTeamID)
+			if err != nil || owner != wantOwner || !slices.Equal(admins, wantAdmins) {
+				t.Fatalf("admin roster changed: owner=%q admins=%v err=%v", owner, admins, err)
+			}
+			entries, err := h.cfg.AdminStore.GetChannelPolicy(context.Background(), testAdminTeamID, "C_one")
+			if err != nil || len(entries) == 0 {
+				t.Fatalf("channel policy changed: entries=%v err=%v", entries, err)
+			}
+			assertLifecycleAgentStatePresent(t, h.cfg.AgentStore, testAdminTeamID)
+		})
+	}
+}
+
+func TestAgentPurgeContextErrorsReachLifecycleClassifier(t *testing.T) {
+	for _, name := range []string{"canceled", "deadline"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			want := context.Canceled
+			if name == "deadline" {
+				cancel()
+				ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+				want = context.DeadlineExceeded
+			} else {
+				cancel()
+			}
+			defer cancel()
+			h := &Handler{cfg: Config{AgentStore: &slackdata.AgentStore{Client: newMemAgentDDB(), TableName: "agent_state"}}}
+			err := h.purgeAgentStatePartition(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), testAdminTeamID)
+			if !errors.Is(err, want) {
+				t.Fatalf("purge error = %v, want %v", err, want)
+			}
+			if lifecyclePurgeErrorIsNonRetryable(err) {
+				t.Fatalf("context error was classified as permanent: %v", err)
+			}
+		})
 	}
 }
