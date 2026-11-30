@@ -1,8 +1,9 @@
 const {
   handleConfirmNoteModal,
   makeInteraction,
-  mockTransitionFlow,
+  mockTransitionFlow, mockLoadFlow, SEND_STAGE_AWAITING_CONFIRM,
 } = require('./helpers/qurl-send-fixtures');
+const { PERSONAL_MESSAGE_INPUT_MAX } = require('../src/qurl-send-slash');
 
 describe('handleConfirmNoteModal', () => {
   const basePayload = {
@@ -114,6 +115,101 @@ describe('handleConfirmNoteModal', () => {
     await handleConfirmNoteModal(int, { flow_id: 'fid', row: { payload: basePayload, version: 1 } });
     expect(int.editReply).toHaveBeenCalledWith(expect.objectContaining({
       content: expect.stringMatching(/expired/i),
+    }));
+  });
+
+  test.each(['conflict', 'not_found'])('%s privately recovers the typed note without changing the version fence', async (result) => {
+    mockTransitionFlow.mockResolvedValueOnce({ result });
+    const raw = '**my note**\n@everyone <@123> `literal`';
+    const int = makeModalInteraction({ inputValue: raw });
+    await handleConfirmNoteModal(int, { flow_id: 'fid', row: { payload: basePayload, version: 7 } });
+    expect(mockTransitionFlow).toHaveBeenCalledTimes(1);
+    expect(mockTransitionFlow).toHaveBeenCalledWith('fid', 7, expect.anything());
+    expect(int.editReply).toHaveBeenCalledWith(expect.objectContaining({ components: [] }));
+    expect(int.followUp).toHaveBeenCalledTimes(1);
+    expect(int.followUp).toHaveBeenCalledWith({
+      content: `Your typed note (copy and paste it when you retry):\n\`\`\`\n${raw}\n\`\`\``,
+      flags: 64,
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  test.each(['conflict', 'not_found'])('%s preserves code fences exactly in a private text attachment', async (result) => {
+    mockTransitionFlow.mockResolvedValueOnce({ result });
+    const raw = '```js\nconst x = "@everyone";\n```\n[my link](https://example.com)';
+    const int = makeModalInteraction({ inputValue: raw });
+    await handleConfirmNoteModal(int, { flow_id: 'fid', row: { payload: basePayload, version: 1 } });
+    const recovery = int.followUp.mock.calls[0][0];
+    expect(recovery.flags).toBe(64);
+    expect(recovery.allowedMentions).toEqual({ parse: [] });
+    expect(recovery.content).not.toContain(raw);
+    expect(recovery.files).toHaveLength(1);
+    expect(recovery.files[0].name).toBe('note.txt');
+    expect(recovery.files[0].buf.toString('utf8')).toBe(raw);
+  });
+
+  test('a maximum-length Unicode note stays within the Discord message limit', async () => {
+    mockTransitionFlow.mockResolvedValueOnce({ result: 'conflict' });
+    const raw = '🌍'.repeat(PERSONAL_MESSAGE_INPUT_MAX);
+    const int = makeModalInteraction({ inputValue: raw });
+    await handleConfirmNoteModal(int, { flow_id: 'fid', row: { payload: basePayload, version: 1 } });
+    const recovery = int.followUp.mock.calls[0][0];
+    expect(recovery.content).toContain(raw);
+    expect(recovery.content.length).toBeLessThanOrEqual(2000);
+  });
+
+  test.each(['conflict', 'not_found'])('%s does not recover an empty or invisible note', async (result) => {
+    for (const inputValue of ['', '  \n\t', '\u200b\u200b']) {
+      mockTransitionFlow.mockResolvedValueOnce({ result });
+      const int = makeModalInteraction({ inputValue });
+      await handleConfirmNoteModal(int, { flow_id: 'fid', row: { payload: payloadWithNote, version: 1 } });
+      expect(int.editReply).toHaveBeenCalled();
+      expect(int.followUp).not.toHaveBeenCalled();
+    }
+  });
+
+  test('note recovery still runs when the superseded-card edit fails', async () => {
+    mockTransitionFlow.mockResolvedValueOnce({ result: 'conflict' });
+    const int = makeModalInteraction({ inputValue: 'keep this note' });
+    int.editReply.mockRejectedValueOnce(new Error('Unknown message'));
+    await handleConfirmNoteModal(int, { flow_id: 'fid', row: { payload: basePayload, version: 1 } });
+    expect(int.followUp).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('keep this note'), flags: 64 }));
+  });
+
+  test('failed recovery follow-up does not escape the handler', async () => {
+    mockTransitionFlow.mockResolvedValueOnce({ result: 'not_found' });
+    const int = makeModalInteraction({ inputValue: 'keep this note' });
+    int.followUp.mockRejectedValueOnce(new Error('Discord unavailable'));
+    await expect(handleConfirmNoteModal(int, { flow_id: 'fid', row: { payload: basePayload, version: 1 } })).resolves.toBeUndefined();
+  });
+
+  test('a note conflict preserves the fresh card and original payload fence while recovering raw input', async () => {
+    const payload = { ...basePayload, sendNonce: '0123456789abcdef' };
+    const snapshot = JSON.stringify(payload);
+    mockTransitionFlow.mockResolvedValueOnce({ result: 'conflict' });
+    mockLoadFlow.mockResolvedValueOnce({ stage: SEND_STAGE_AWAITING_CONFIRM, version: 8,
+      payload: { ...payload, expiresIn: '30d' } });
+    const int = makeModalInteraction({ inputValue: 'my conflicting private note' });
+    await handleConfirmNoteModal(int, { flow_id: 'fid', row: { payload, payloadSnapshot: snapshot, version: 7 } });
+    expect(mockTransitionFlow).toHaveBeenCalledTimes(1);
+    expect(mockTransitionFlow).toHaveBeenCalledWith('fid', 7, expect.objectContaining({ expectedPayload: snapshot }));
+    const card = int.editReply.mock.calls.at(-1)[0];
+    expect(card.components.length).toBeGreaterThan(0);
+    expect(card.content).toContain('30d');
+    expect(JSON.stringify(int.editReply.mock.calls)).not.toContain('my conflicting private note');
+    expect(int.followUp).toHaveBeenCalledWith(expect.objectContaining({
+      content: expect.stringContaining('my conflicting private note'), flags: 64, allowedMentions: { parse: [] },
+    }));
+  });
+
+  test('a failed conflict refresh still privately recovers the note without clearing the card', async () => {
+    mockTransitionFlow.mockResolvedValueOnce({ result: 'conflict' });
+    mockLoadFlow.mockRejectedValueOnce(new Error('temporary read error'));
+    const int = makeModalInteraction({ inputValue: 'keep this private note' });
+    await handleConfirmNoteModal(int, { flow_id: 'fid', row: { payload: basePayload, version: 7 } });
+    expect(int.editReply).not.toHaveBeenCalled();
+    expect(int.followUp).toHaveBeenCalledWith(expect.objectContaining({
+      content: expect.stringContaining('keep this private note'), flags: 64, allowedMentions: { parse: [] },
     }));
   });
 

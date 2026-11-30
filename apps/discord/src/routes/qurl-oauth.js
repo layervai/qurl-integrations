@@ -11,7 +11,7 @@ const { qurlKeyOwner } = require('../utils/qurl-key-owner');
 const logger = require('../logger');
 const { prepareGuildOwnerBinding } = require('../guild-owner');
 const { qurlApiErrorStatus } = require('../utils/qurl-errors');
-const { AUDIT_EVENTS, SETUP_VIA, GUILD_WEBHOOK_PENDING_NOTICE } = require('../constants');
+const { QUERY_ONLY_AUDIT_EVENTS, SETUP_VIA, GUILD_WEBHOOK_PENDING_NOTICE } = require('../constants');
 const { sendDM } = require('../discord');
 const {
   verifyQurlOAuthState,
@@ -523,7 +523,7 @@ router.get('/callback', rateLimit, async (req, res) => {
   }
   // Audit fingerprints remain optional; authorization uses the durable owner ID.
   try {
-    logger.audit(AUDIT_EVENTS.QURL_GUILD_KEY_CONFIGURED, {
+    logger.audit(QUERY_ONLY_AUDIT_EVENTS.QURL_GUILD_KEY_CONFIGURED, {
       guild_id: guildId,
       configured_by: discordUserId,
       setup_session_id: keyId,

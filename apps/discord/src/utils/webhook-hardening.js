@@ -22,6 +22,7 @@ function createBadSigLimiter({
   perIpCap,
   sweepMs = 5 * 60 * 1000,
   globalCap = 10_000,
+  preserveAtCapacity = false,
 } = {}) {
   // perIpCap defaults to max * 4 so a caller bumping max=60 doesn't
   // leave the per-IP array sized for max=30.
@@ -41,11 +42,15 @@ function createBadSigLimiter({
     // Skip the .filter() allocation when there's no prior entry — the
     // happy path of legit traffic never has a bad-sig history.
     shouldThrottle(ip) {
+      // At capacity, reject new unknown tuples from every IP until sweep frees space.
+      if (preserveAtCapacity && attempts.size >= globalCap && !attempts.has(ip)) return true;
       const list = attempts.get(ip);
       if (!list) return false;
       return list.filter(t => t > Date.now() - windowMs).length >= max;
     },
+    // Returns max without recording when a new key is refused at capacity.
     recordBadSig(ip) {
+      if (preserveAtCapacity && attempts.size >= globalCap && !attempts.has(ip)) return max;
       const now = Date.now();
       let list = (attempts.get(ip) || []).filter(t => t > now - windowMs);
       list.push(now);
