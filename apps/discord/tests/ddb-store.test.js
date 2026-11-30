@@ -3249,17 +3249,29 @@ describe('revoke menu batched config reads', () => {
 
   test('one batch preserves GSI order and retry priority despite unordered results', async () => {
     ddbMock.on(BatchGetCommand).resolves({ Responses: { [table]: [
-      { send_id: 'send-99', revoking_at: 'time' },
+      { send_id: 'send-9', revoking_at: 'time' },
       { send_id: 'send-0' },
     ] } });
     const rows = await store.getRecentSends('sender', 5);
-    expect(rows.map(row => row.send_id)).toEqual(['send-99', 'send-0', 'send-1', 'send-2', 'send-3']);
+    expect(rows.map(row => row.send_id)).toEqual(['send-9', 'send-0', 'send-1', 'send-2', 'send-3']);
     const calls = ddbMock.commandCalls(BatchGetCommand);
     expect(calls).toHaveLength(1);
-    expect(calls[0].args[0].input.RequestItems[table].Keys).toHaveLength(100);
+    expect(calls[0].args[0].input.RequestItems[table].Keys).toHaveLength(10);
     expect(calls[0].args[0].input.RequestItems[table].ConsistentRead).toBe(true);
     expect(calls[0].args[0].input.RequestItems[table].ProjectionExpression).not.toMatch(/token|attachment_url/);
     expect(ddbMock.commandCalls(GetCommand)).toHaveLength(0);
+  });
+
+  test('hidden sends in a mixed page do not fill the remaining read window', async () => {
+    ddbMock.on(BatchGetCommand).callsFake(input => ({ Responses: { [table]:
+      input.RequestItems[table].Keys.map(({ send_id }) => ({ send_id,
+        ...(Number(send_id.split('-')[1]) < 7 ? { revoke_acknowledged_at: 'time' } : {}),
+      })),
+    } }));
+    const rows = await store.getRecentSends('sender', 5);
+    expect(rows.map(row => row.send_id)).toEqual(['send-7', 'send-8', 'send-9', 'send-10', 'send-11']);
+    expect(ddbMock.commandCalls(BatchGetCommand).map(call =>
+      call.args[0].input.RequestItems[table].Keys.length)).toEqual([10, 7]);
   });
 
   test('retries only unprocessed keys and does not expose a finalized send', async () => {

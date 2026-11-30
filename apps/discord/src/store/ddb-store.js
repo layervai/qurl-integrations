@@ -866,26 +866,31 @@ async function getRecentSends(senderDiscordId, limit = 10, guildId, { acknowledg
     const configs = new Map();
     const configRead = { ConsistentRead: !acknowledgedOnly,
       ProjectionExpression: 'send_id, sender_discord_id, revoking_at, revoked_at, revoke_acknowledged_at, attachment_name, location_name, personal_message' };
-    let unread = { Keys: newIds.map(send_id => ({ send_id })), ...configRead };
-    for (let attempt = 0; unread.Keys.length; attempt++) {
-      const result = await ddb.send(new BatchGetCommand({
-        RequestItems: { [TABLES.qurl_send_configs]: unread },
-      }));
-      for (const row of result.Responses?.[TABLES.qurl_send_configs] || []) configs.set(row.send_id, row);
-      unread = result.UnprocessedKeys?.[TABLES.qurl_send_configs];
-      if (!unread?.Keys?.length) break;
-      if (attempt === 2) throw new Error('getRecentSends: config reads remain incomplete');
-      await new Promise(resolve => setTimeout(resolve, 50 * Math.pow(2, attempt)));
-      unread = { ...unread, ...configRead };
+    // Read only the remaining window; hidden sends leave room for the next chunk.
+    for (let offset = 0; offset < newIds.length && sendIdOrder.length < TARGET_UNIQUE_SENDS;) {
+      const ids = newIds.slice(offset, offset + Math.min(100, TARGET_UNIQUE_SENDS - sendIdOrder.length));
+      offset += ids.length;
+      let unread = { Keys: ids.map(send_id => ({ send_id })), ...configRead };
+      for (let attempt = 0; unread.Keys.length; attempt++) {
+        const result = await ddb.send(new BatchGetCommand({
+          RequestItems: { [TABLES.qurl_send_configs]: unread },
+        }));
+        for (const row of result.Responses?.[TABLES.qurl_send_configs] || []) configs.set(row.send_id, row);
+        unread = result.UnprocessedKeys?.[TABLES.qurl_send_configs];
+        if (!unread?.Keys?.length) break;
+        if (attempt === 2) throw new Error('getRecentSends: config reads remain incomplete');
+        await new Promise(resolve => setTimeout(resolve, 50 * Math.pow(2, attempt)));
+        unread = { ...unread, ...configRead };
+      }
+      ids.forEach(id => {
+        const cfg = configs.get(id);
+        configBySendId.set(id, cfg);
+        const eligible = acknowledgedOnly
+          ? cfg?.sender_discord_id === senderDiscordId && Boolean(cfg.revoke_acknowledged_at)
+          : !cfg?.revoked_at && !cfg?.revoke_acknowledged_at;
+        if (eligible) sendIdOrder.push(id);
+      });
     }
-    newIds.forEach(id => {
-      const cfg = configs.get(id);
-      configBySendId.set(id, cfg);
-      const eligible = acknowledgedOnly
-        ? cfg?.sender_discord_id === senderDiscordId && Boolean(cfg.revoke_acknowledged_at)
-        : !cfg?.revoked_at && !cfg?.revoke_acknowledged_at;
-      if (eligible) sendIdOrder.push(id);
-    });
     ExclusiveStartKey = sendsRes.LastEvaluatedKey;
     if (!ExclusiveStartKey) break;
   }
