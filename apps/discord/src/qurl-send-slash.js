@@ -1,4 +1,5 @@
 const QURL_MAP_DISABLED_REPLY = '❌ Maps sharing has been retired. Use `/qurl send` to share files. Existing links can still be revoked.';
+const { guildSenderKey } = require('./utils/guild-sender-key');
 const { resolveGuildApiKey } = require('./utils/guild-api-key');
 const { classifyMintFailure, emitMintFailureAudit } = require('./mint-failure-audit');
 const {
@@ -1699,6 +1700,13 @@ async function executeSendPipeline(interaction, {
     addGateFailure(TypeError, `executeSendPipeline: unsupported resourceType ${String(resourceType)}`, 'unsupported_resource_type');
   }
 
+  // Validate the future index identity before minting any live links.
+  try {
+    guildSenderKey(interaction.guildId === '' ? null : interaction.guildId ?? null, interaction.user.id);
+  } catch (error) {
+    addGateFailure(TypeError, error.message, 'invalid_history_identity');
+  }
+
   // Defense-in-depth SSRF re-check. `/qurl send`'s front-half
   // validates attachment.url against isAllowedSourceUrl BEFORE
   // calling the pipeline; this gate catches a future caller that
@@ -2814,6 +2822,11 @@ function recipientLimitMessage(remaining) {
 // user's send.
 async function handleAddRecipients(sendId, usersCollection, originalInteraction, apiKey) {
   const senderDiscordId = originalInteraction.user.id;
+  try {
+    guildSenderKey(originalInteraction.guildId === '' ? null : originalInteraction.guildId ?? null, senderDiscordId);
+  } catch {
+    return { msg: 'Cannot add recipients — sender identity is invalid.', newLinks: [], delivered: 0, failed: 0, newRecipients: [] };
+  }
   const sendConfig = await db.getSendConfig(sendId, senderDiscordId);
   if (!sendConfig) {
     return { msg: 'Send configuration not found.', newLinks: [], delivered: 0, failed: 0, newRecipients: [] };
