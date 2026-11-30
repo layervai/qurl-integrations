@@ -1,4 +1,3 @@
-const mockUploadJsonToConnector = jest.fn();
 const { resourceIdLogRef } = require('../src/utils/resource-id');
 
 jest.mock('../src/config', () => ({

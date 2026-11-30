@@ -1,6 +1,7 @@
 const { resolveGuildApiKey } = require('./utils/guild-api-key');
 const sendSlash = require('./qurl-send-slash');
 const {
+  QURL_MAP_RETIRED_REPLY,
   SELF_DESTRUCT_NO_TIMER_CHOICE,
   CONFIRM_USER_SELECT_CUSTOM_ID,
   SEND_STAGE_AWAITING_CONFIRM,
@@ -907,11 +908,10 @@ const {
 // Cached Maps commands bypass key lookup and receive the retirement reply.
 const API_KEY_GATED_SUBCOMMANDS = new Set(['send', 'revoke']);
 
-const QURL_MAP_DISABLED_REPLY = '❌ Maps sharing has been retired. Use `/qurl send` to share files. Existing links can still be revoked.';
 
 // User-facing reply for stale /qurl detect submissions when DETECT_COMMAND_ENABLED
 // is off — a Discord client routing a cached `detect` submission after the
-// registration dropped it. Mirrors QURL_MAP_DISABLED_REPLY.
+// registration dropped it. Mirrors QURL_MAP_RETIRED_REPLY.
 const QURL_DETECT_DISABLED_REPLY = '❌ `/qurl detect` is currently disabled.';
 const SELF_DESTRUCT_CHOICES = [
   { name: 'No timer (default)', value: SELF_DESTRUCT_NO_TIMER_CHOICE },
@@ -1915,7 +1915,10 @@ const commands = [
         }
         return handleQurlDetect(interaction);
       }
-      if (sub === 'map') return interaction.reply({ content: QURL_MAP_DISABLED_REPLY, flags: MessageFlags.Ephemeral });
+      if (sub === 'map') {
+        logger.debug('qurl_map_retired_reply', { user_id: interaction.user?.id, guild_id: interaction.guildId });
+        return interaction.reply({ content: QURL_MAP_RETIRED_REPLY, flags: MessageFlags.Ephemeral });
+      }
       if (sub === 'revoke') return handleRevoke(interaction, resolvedApiKey);
       if (sub === 'help') {
         // Section order: user-facing flow first (Getting started → How it
@@ -1945,18 +1948,16 @@ const commands = [
           : '';
         // `cmd` is used in two spots (Terms + Large servers); a
         // single token keeps them in lockstep across copy edits.
-        const mapCopy = {
+        const fileCopy = {
             sectionVerb: 'Share files',
-            bullet: '',
             runLine: '\t1. Run `/qurl send` (attach a file)\n',
             resource: 'the file',
             cmd: '`/qurl send`',
           };
         return interaction.reply({
           content: '**qURL — Help**\n\n' +
-            `**Getting started — ${mapCopy.sectionVerb} securely via one-time links:**\n` +
+            `**Getting started — ${fileCopy.sectionVerb} securely via one-time links:**\n` +
             '  `/qurl send` — share a file with users via one-time qURL links\n' +
-            mapCopy.bullet +
             '  `/qurl revoke` — revoke links from a previous send\n' +
             '  `/qurl help` — show this message\n\n' +
             '**How it works:**\n' +
@@ -1966,17 +1967,17 @@ const commands = [
             // misalign "1." with "2.", "3.", "4."). The tab indent now
             // matches the two-space indent below, but bypasses the list
             // auto-formatter.
-            mapCopy.runLine +
+            fileCopy.runLine +
             '  2. Optionally `recipients:@a @b @role` (up to 25 users via @mentions or role expansion) — '
               + 'leave blank to pick from a menu (up to 10 at a time)\n' +
             '  3. Confirm the card, then click **Send**\n' +
             '  4. Recipients get a one-time link by DM that self-destructs on first access (or when the expiry elapses)\n\n' +
             oauthSetupSection +
             discordInstallSection +
-            `**Terms:** a *protected resource* is ${mapCopy.resource} you're sharing. ` +
+            `**Terms:** a *protected resource* is ${fileCopy.resource} you're sharing. ` +
             'A *qurl* (or *access link*) is the single-use URL that delivers it. ' +
-            `You create a qurl for a protected resource each time you run ${mapCopy.cmd}.\n\n` +
-            `**Large servers (~1000+ members):** ${mapCopy.cmd} with role @mentions ` +
+            `You create a qurl for a protected resource each time you run ${fileCopy.cmd}.\n\n` +
+            `**Large servers (~1000+ members):** ${fileCopy.cmd} with role @mentions ` +
             'may skip members the bot has not yet cached locally (the bot fetches members lazily, ' +
             'and very large servers may not be fully populated). ' +
             'If you need to reach a specific person for sure, use an explicit user @mention instead of a role.\n\n' +
@@ -2359,7 +2360,7 @@ module.exports = {
     _test: {
       buildQurlCommandData,
       logSafeApiDetail,
-          sanitizeFilename,
+      sanitizeFilename,
       sanitizeMessage,
       isAllowedFileType,
       isOnCooldown,
@@ -2471,15 +2472,11 @@ module.exports = {
       selfDestructOptionToSeconds,
       renderRecipientWarnings,
       renderConfirmCardContent,
-                  // Disabled-state reply for stale /qurl map submissions. Exported
-      // so flag-off tests pin against the production string.
-      QURL_MAP_DISABLED_REPLY,
+      // Shared retirement reply for cached Maps submissions.
+      QURL_MAP_RETIRED_REPLY,
       QURL_DETECT_DISABLED_REPLY,
       handleAutocomplete,
-      // Test-only reset: the autocomplete-failure burst counter is
-      // module-level state that accumulates across tests within a
-      // file unless explicitly cleared.
-          SEND_STAGE_AWAITING_CONFIRM,
+      SEND_STAGE_AWAITING_CONFIRM,
       // Every confirm-card customId is exported so the contract test
       // in qurl-send-helpers.test.js can pin every wire value — a typo
       // in any of these silently breaks routing for in-flight confirm

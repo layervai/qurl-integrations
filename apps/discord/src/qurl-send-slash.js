@@ -1,4 +1,3 @@
-const QURL_MAP_DISABLED_REPLY = '❌ Maps sharing has been retired. Use `/qurl send` to share files. Existing links can still be revoked.';
 const { guildSenderKey } = require('./utils/guild-sender-key');
 const { resolveGuildApiKey } = require('./utils/guild-api-key');
 const { classifyMintFailure, emitMintFailureAudit } = require('./mint-failure-audit');
@@ -175,6 +174,8 @@ function logSafeApiDetail(error) {
 // Extracted to deduplicate ~13 identical `.catch(err => logger.warn(...))`
 // one-liners across this file.
 const logIgnoredDiscordErr = (err) => logger.warn('Discord API op failed (ignored)', { error: err.message });
+
+const QURL_MAP_RETIRED_REPLY = '❌ Maps sharing has been retired. Use `/qurl send` to share files. Existing links can still be revoked.';
 
 // --- qURL send helpers ---
 
@@ -1688,7 +1689,7 @@ async function executeSendPipeline(interaction, {
 
   if (resourceType === RESOURCE_TYPES.MAPS) {
     clearCooldown(interaction.user.id);
-    return interaction.editReply({ content: QURL_MAP_DISABLED_REPLY, components: [] });
+    return interaction.editReply({ content: QURL_MAP_RETIRED_REPLY, components: [] });
   }
 
   const failures = [];
@@ -1835,68 +1836,68 @@ async function executeSendPipeline(interaction, {
   };
   try {
 
-      // Atomic claim. The earlier cap-check at file acceptance is UX-only
-      // (told the user upfront the system was busy); five users could each
-      // pass that check while activeFileSends == 0, then all sit in the
-      // 3-min Step-3 form loop, then all increment here past the cap. Re-
-      // check at the increment point to keep the cap honest.
-      if (activeFileSends >= MAX_CONCURRENT_FILE_SENDS) {
-        logger.audit(AUDIT_EVENTS.UPLOAD_REJECTED_CAPACITY, {
-          user_id: interaction.user.id, stage: 'slot_claim',
-          active_file_sends: activeFileSends, max_concurrent: MAX_CONCURRENT_FILE_SENDS,
-        });
-        clearCooldown(interaction.user.id);
-        logger.warn('File send rejected at slot-claim: concurrency cap reached', {
-          activeFileSends, sendId, sendNonce, userId: interaction.user.id,
-        });
-        return interaction.editReply({
-          content: 'The bot is processing too many file sends right now. Please try again in a moment.',
-          components: [],
-        });
-      }
-      activeFileSends++;
-      fileSendSlotClaimed = true;
-      slotWatchdog = setTimeout(() => {
-        if (fileSendSlotClaimed) {
-          logger.error('activeFileSends slot watchdog fired — slot force-released', { sendId, sendNonce, userId: interaction.user.id });
-          activeFileSends--;
-          fileSendSlotClaimed = false;
-        }
-      }, 5 * 60 * 1000);
-      slotWatchdog.unref();
-      const filename = sanitizeFilename(attachment.name);
-      const expiresAt = expiryToISO(expiresIn);
-
-      const { resource_id: resourceId } = await downloadAndUpload(attachment.url, filename, attachment.contentType, apiKey, selfDestructSeconds);
-      connectorResourceId = resourceId;
-      const allLinks = await mintLinksInBatches({
-        sendId,
-        initialResourceId: resourceId,
-        expiresAt,
-        recipientCount: recipients.length,
-        apiKey,
-        selfDestructSeconds,
-        // Guild-scope the mint so watermark attribution (/qurl detect,
-        // #1101) can resolve back to this guild. interaction.guildId is
-        // guaranteed non-null here — the /qurl send + /qurl map entry
-        // points both DM-reject before reaching the pipeline.
-        guildId: interaction.guildId,
+    // Atomic claim. The earlier cap-check at file acceptance is UX-only
+    // (told the user upfront the system was busy); five users could each
+    // pass that check while activeFileSends == 0, then all sit in the
+    // 3-min Step-3 form loop, then all increment here past the cap. Re-
+    // check at the increment point to keep the cap honest.
+    if (activeFileSends >= MAX_CONCURRENT_FILE_SENDS) {
+      logger.audit(AUDIT_EVENTS.UPLOAD_REJECTED_CAPACITY, {
+        user_id: interaction.user.id, stage: 'slot_claim',
+        active_file_sends: activeFileSends, max_concurrent: MAX_CONCURRENT_FILE_SENDS,
       });
-
-      if (allLinks.length < recipients.length) {
-        logger.error('mintLinks returned fewer links than expected', { expected: recipients.length, got: allLinks.length });
-        clearCooldown(interaction.user.id);
-        return interaction.editReply({ content: `Only ${allLinks.length} of ${recipients.length} links could be created. Please try again.` });
+      clearCooldown(interaction.user.id);
+      logger.warn('File send rejected at slot-claim: concurrency cap reached', {
+        activeFileSends, sendId, sendNonce, userId: interaction.user.id,
+      });
+      return interaction.editReply({
+        content: 'The bot is processing too many file sends right now. Please try again in a moment.',
+        components: [],
+      });
+    }
+    activeFileSends++;
+    fileSendSlotClaimed = true;
+    slotWatchdog = setTimeout(() => {
+      if (fileSendSlotClaimed) {
+        logger.error('activeFileSends slot watchdog fired — slot force-released', { sendId, sendNonce, userId: interaction.user.id });
+        activeFileSends--;
+        fileSendSlotClaimed = false;
       }
+    }, 5 * 60 * 1000);
+    slotWatchdog.unref();
+    const filename = sanitizeFilename(attachment.name);
+    const expiresAt = expiryToISO(expiresIn);
 
-      qurlLinks = recipients.map((r, i) => ({
-        recipientId: r.id,
-        qurlLink: allLinks[i].qurl_link,
-        expiresAt: Math.floor(Date.parse(allLinks[i].expires_at) / 1000),
-        qurlId: allLinks[i].qurl_id,
-        resourceId: allLinks[i].resourceId,
-      }));
-      logger.audit(AUDIT_EVENTS.UPLOAD_SUCCESS, { send_id: sendId, kind: 'file' });
+    const { resource_id: resourceId } = await downloadAndUpload(attachment.url, filename, attachment.contentType, apiKey, selfDestructSeconds);
+    connectorResourceId = resourceId;
+    const allLinks = await mintLinksInBatches({
+      sendId,
+      initialResourceId: resourceId,
+      expiresAt,
+      recipientCount: recipients.length,
+      apiKey,
+      selfDestructSeconds,
+      // Guild-scope the mint so watermark attribution (/qurl detect,
+      // #1101) can resolve back to this guild. interaction.guildId is
+      // guaranteed non-null here — the /qurl send + /qurl map entry
+      // points both DM-reject before reaching the pipeline.
+      guildId: interaction.guildId,
+    });
+
+    if (allLinks.length < recipients.length) {
+      logger.error('mintLinks returned fewer links than expected', { expected: recipients.length, got: allLinks.length });
+      clearCooldown(interaction.user.id);
+      return interaction.editReply({ content: `Only ${allLinks.length} of ${recipients.length} links could be created. Please try again.` });
+    }
+
+    qurlLinks = recipients.map((r, i) => ({
+      recipientId: r.id,
+      qurlLink: allLinks[i].qurl_link,
+      expiresAt: Math.floor(Date.parse(allLinks[i].expires_at) / 1000),
+      qurlId: allLinks[i].qurl_id,
+      resourceId: allLinks[i].resourceId,
+    }));
+    logger.audit(AUDIT_EVENTS.UPLOAD_SUCCESS, { send_id: sendId, kind: 'file' });
 
   } catch (error) {
     // Audit for the CloudWatch metric filter + alarm at the infrastructure repository
@@ -7295,6 +7296,7 @@ async function revokeAllLinks(sendId, senderDiscordId, apiKey, senderAlias = DIS
 }
 
 module.exports = {
+  QURL_MAP_RETIRED_REPLY,
   SELF_DESTRUCT_NO_TIMER_CHOICE,
   CONFIRM_USER_SELECT_CUSTOM_ID,
   SEND_STAGE_AWAITING_CONFIRM,

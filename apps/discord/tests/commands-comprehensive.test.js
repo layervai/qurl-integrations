@@ -1877,7 +1877,7 @@ describe('Maps is retired even with the legacy flag enabled', () => {
     expect(replyArg.content).not.toContain('Share resources securely');
   });
 
-  it('dispatcher replies with QURL_MAP_DISABLED_REPLY for /qurl map (stale-client safety net)', async () => {
+  it('dispatcher replies with QURL_MAP_RETIRED_REPLY for /qurl map (stale-client safety net)', async () => {
     const interaction = makeInteraction({
       options: {
         ...makeInteraction().options,
@@ -1886,7 +1886,7 @@ describe('Maps is retired even with the legacy flag enabled', () => {
     });
     await handleCommand(interaction);
     expect(interaction.reply).toHaveBeenCalledWith({
-      content: _test.QURL_MAP_DISABLED_REPLY,
+      content: _test.QURL_MAP_RETIRED_REPLY,
       flags: 64,
     });
     expect(interaction.deferReply).not.toHaveBeenCalled();
@@ -1960,7 +1960,7 @@ describe('Maps is retired even with the legacy flag enabled', () => {
       });
       await handleCommand(interaction);
       const allReplies = interaction.reply.mock.calls.map(([arg]) => arg?.content || '');
-      expect(allReplies).toEqual([_test.QURL_MAP_DISABLED_REPLY]);
+      expect(allReplies).toEqual([_test.QURL_MAP_RETIRED_REPLY]);
     } finally {
       configMock.QURL_API_KEY = origQurlApiKey;
     }

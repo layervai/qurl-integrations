@@ -1,10 +1,10 @@
-const { isInfraSeedSentinel } = require('./utils/webhook-secret');
 // Pure helpers computing which env-vars the bot refuses to boot without.
 // Extracted from index.js so they can be unit-tested without importing
 // the full bot (which would side-effect client.login()). The lists are
 // the highest-risk branch in the module: a regression here could either
 // boot in prod with missing secrets OR die on a spurious false-positive.
 
+const { isInfraSeedSentinel } = require('./utils/webhook-secret');
 const { MIN_STATE_SECRET_LENGTH } = require('./utils/oauth-state');
 const {
   IPV4_LITERAL_RE,

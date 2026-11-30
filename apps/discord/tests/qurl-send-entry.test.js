@@ -1223,9 +1223,7 @@ test('slash-text @everyone shows the dropped-recipient warning before confirmati
 
 describe('send-confirm open audit', () => {
   test.each(['file'])('%s records only card metadata after successful delivery', async kind => {
-    const int = makeInteraction({ options: kind === 'file'
-      ? { attachment: VALID_ATTACHMENT, 'personal-message': 'private message' }
-      : { _sub: 'map', location: 'https://maps.app.goo.gl/abcXYZ' } });
+    const int = makeInteraction({ options: { attachment: VALID_ATTACHMENT, 'personal-message': 'private message' } });
     await handleQurlSend(int);
     expect(logger.audit).toHaveBeenCalledWith('send_confirm_opened', {
       flow_id: expect.any(String), user_id: SENDER_ID, send_nonce: expect.stringMatching(/^[a-f0-9]{16}$/), resource_type: kind,
