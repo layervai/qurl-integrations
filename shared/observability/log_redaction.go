@@ -234,6 +234,10 @@ func redactMap(value any, rv reflect.Value, depth int) (any, bool) {
 }
 
 func redactStruct(value any, rv reflect.Value, depth int) (any, bool) {
+	// Do not marshal a parent before suppressing its matched container fields.
+	if containsMatchedContainer(rv, depth) {
+		return redactStructFields(rv, depth)
+	}
 	if !structNeedsRedaction(rv, depth) {
 		return value, false
 	}
@@ -249,6 +253,63 @@ func redactStruct(value any, rv reflect.Value, depth int) (any, bool) {
 	// walk so sensitive exported fields are still not emitted in the clear.
 	reflected, _ := redactStructFields(rv, depth)
 	return reflected, true
+}
+
+// Inspect ordinary containers without invoking their JSON methods. Custom
+// marshalers on unmatched values retain their existing encoding contract.
+func containsMatchedContainer(rv reflect.Value, depth int) bool {
+	if depth > maxRedactionDepth || !rv.IsValid() {
+		return false
+	}
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return false
+		}
+		rv = rv.Elem()
+	}
+	matched := func(name string, field reflect.Value) bool {
+		return field.CanInterface() && shouldRedactKey(name) && isSuppressibleContainer(field.Interface())
+	}
+	if rv.Kind() == reflect.Struct {
+		return structContainsMatchedContainer(rv, depth)
+	}
+	if rv.Kind() == reflect.Map {
+		if rv.Type().Key().Kind() != reflect.String {
+			return false
+		}
+		iter := rv.MapRange()
+		for iter.Next() {
+			if matched(iter.Key().String(), iter.Value()) || containsMatchedContainer(iter.Value(), depth+1) {
+				return true
+			}
+		}
+	}
+	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+		for i := 0; i < rv.Len(); i++ {
+			if containsMatchedContainer(rv.Index(i), depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func structContainsMatchedContainer(rv reflect.Value, depth int) bool {
+	rt := rv.Type()
+	for i := 0; i < rv.NumField(); i++ {
+		field := rt.Field(i)
+		name := logFieldName(&field)
+		if name == "" || !rv.Field(i).CanInterface() {
+			continue
+		}
+		if !anonymousJSONFieldIsFlattened(&field) && shouldRedactKey(name) && isSuppressibleContainer(rv.Field(i).Interface()) {
+			return true
+		}
+		if containsMatchedContainer(rv.Field(i), depth+1) {
+			return true
+		}
+	}
+	return false
 }
 
 func structNeedsRedaction(rv reflect.Value, depth int) bool {

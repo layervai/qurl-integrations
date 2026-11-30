@@ -1355,3 +1355,25 @@ func TestRedactingJSONHandlerSuppressesMatchedContainerBeforeMarshaling(t *testi
 		t.Fatalf("token = %#v, want redacted", got)
 	}
 }
+
+func TestRedactingJSONHandlerSuppressesNestedMatchedContainerBeforeMarshaling(t *testing.T) {
+	type payload struct {
+		Token panicSecretContainer `json:"token"`
+		Count int                  `json:"count"`
+	}
+	secret := payload{Token: panicSecretContainer{Value: testRealToken}, Count: 7}
+	for name, value := range map[string]any{"struct": secret, "nested": struct{ Detail payload }{secret}, "map": struct{ Detail map[string]any }{map[string]any{"token": secret.Token}}, "slice": struct{ Detail []payload }{[]payload{secret}}} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() != nil {
+					t.Fatal("nested secret marshaler was invoked")
+				}
+			}()
+			var buf bytes.Buffer
+			slog.New(NewRedactingJSONHandler(&buf, nil)).Info("nested", slog.Any("payload", value))
+			if !bytes.Contains(buf.Bytes(), []byte(redactedLogValue)) || bytes.Contains(buf.Bytes(), []byte(testRealToken)) {
+				t.Fatalf("unsafe output: %s", buf.String())
+			}
+		})
+	}
+}
