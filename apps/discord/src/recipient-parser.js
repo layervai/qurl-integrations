@@ -77,7 +77,9 @@
 //     ids:                  [<user_id>, ...],   // all deduped candidates
 //     invalidTokens:        [<raw_token>, ...], // pre-escaped (see above)
 //     cappedCount:          0,                  // deprecated; caller caps after resolution
-//     partialMemberCache:   { cachedCount, totalCount } | null,
+//     partialMemberCache:   { cachedCount, totalCount } | null, // non-null when a group
+//                                               // expansion sees an incomplete cache
+//     roleMentionsDenied:   [<role_id>, ...],    // roles rejected by permission gates
 //     massMentionDenied:    <boolean>,          // true when @everyone
 //                                               // appeared but the caller
 //                                               // denied via the
