@@ -432,7 +432,7 @@ async function recordQURLSendBatch(sends, options = {}) {
       if (maxRecipients === undefined) return { ConditionCheck: guard };
       return { Update: {
         ...guard, UpdateExpression: 'ADD recipient_count :adding',
-        ConditionExpression: guard.ConditionExpression + ' AND recipient_count <= :remaining',
+        ConditionExpression: 'sender_discord_id = :sender AND attribute_not_exists(revoking_at) AND attribute_not_exists(revoked_at) AND recipient_count <= :remaining',
         ExpressionAttributeValues: { ...guard.ExpressionAttributeValues,
           ':adding': recipientAdds.get(sendId), ':remaining': maxRecipients - recipientAdds.get(sendId) },
       } };
