@@ -52,6 +52,14 @@ describe('handleConfirmEveryone', () => {
     expect(int.editReply).not.toHaveBeenCalled();
   });
 
+  test.each([4, 10])('everyone button shows partial counts only when needed (total=%s)', async (memberCount) => {
+    const int = makeEveryoneInteraction({ memberCount });
+    await handleConfirmEveryone(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
+    const payload = mockTransitionFlow.mock.calls[0][2].payload;
+    expect(payload.warningsBlock.includes('Only 4 of 10 members')).toBe(memberCount === 10);
+    if (memberCount === 10) expect(int.editReply.mock.calls.some(([reply]) => reply.content?.includes('Only 4 of 10 members'))).toBe(true);
+  });
+
   test('happy path → expands to all non-bot members, transitions flow', async () => {
     const int = makeEveryoneInteraction();
     await handleConfirmEveryone(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
