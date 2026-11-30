@@ -6,8 +6,8 @@ test('cached Maps autocomplete returns no choices', async () => {
   expect(interaction.respond).toHaveBeenCalledWith([]);
 });
 
-test('expired cached autocomplete is contained', async () => {
-  const interaction = { isAutocomplete: () => true, respond: jest.fn().mockRejectedValue(new Error('Unknown interaction')) };
+test.each([[new Error('Unknown interaction'), 'Unknown interaction'], [null, undefined], [undefined, undefined], ['expired', undefined]])('expired cached autocomplete is contained (%p)', async (failure, message) => {
+  const interaction = { isAutocomplete: () => true, respond: jest.fn().mockRejectedValue(failure) };
   await expect(handleAutocomplete(interaction)).resolves.toBeUndefined();
-  expect(logger.debug).toHaveBeenCalledWith('Retired Maps autocomplete acknowledgement failed', { error: 'Unknown interaction' });
+  expect(logger.debug).toHaveBeenCalledWith('Autocomplete acknowledgement failed', { error: message });
 });
