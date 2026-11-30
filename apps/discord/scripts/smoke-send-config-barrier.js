@@ -66,7 +66,7 @@ async function main() {
     await assert.rejects(store.recordQURLSendBatch([{
       sendId: recoveryId, senderDiscordId: sender, recipientDiscordId: 'synthetic-recipient',
       resourceId: 'synthetic-resource', resourceType: 'file', qurlLink: 'https://example.test/#synthetic',
-      expiresIn: '24h', channelId: 'synthetic-channel', targetType: 'user',
+      expiresAt: Math.floor(Date.now() / 1000) + 86400, expiresIn: '24h', channelId: 'synthetic-channel', targetType: 'user',
     }], { requireSendConfigUnrevoked: true }), { code: 'SEND_CONFIG_REVOKED' });
     const recipient = await ddb.send(new GetCommand({
       TableName: `${process.env.DDB_TABLE_PREFIX}qurl-sends`,
@@ -80,9 +80,12 @@ async function main() {
 
     const menuSender = 'synthetic-menu-sender';
     const liveId = randomUUID();
+    const guildAIds = new Set();
     for (let i = 0; i <= 100; i++) {
       const hidden = i < 100;
       const id = hidden ? randomUUID() : liveId;
+      const guildId = i % 2 === 0 ? 'guild-a' : 'guild-b';
+      if (guildId === 'guild-a' && hidden) guildAIds.add(id);
       await ddb.send(new PutCommand({ TableName: table, Item: {
         send_id: id, sender_discord_id: menuSender,
         ...(hidden ? { revoking_at: 'retained', revoke_acknowledged_at: 'retained' } : {}),
@@ -90,13 +93,16 @@ async function main() {
       await ddb.send(new PutCommand({ TableName: `${process.env.DDB_TABLE_PREFIX}qurl-sends`, Item: {
         send_id: id, sender_discord_id: menuSender, recipient_discord_id: 'synthetic-recipient',
         created_at: hidden ? '2026-01-01T00:00:00.000Z' : '2000-01-01T00:00:00.000Z',
-        resource_type: 'file', target_type: 'user', expires_in: '24h',
+        resource_type: 'file', target_type: 'user', expires_in: '24h', guild_id: guildId,
       } }));
     }
     assert.deepEqual((await store.getRecentSends(menuSender, 5)).map(row => row.send_id), [liveId]);
-    const history = await store.getRecentSends(menuSender, 5, { acknowledgedOnly: true });
+    const history = await store.getRecentSends(menuSender, 5, undefined, { acknowledgedOnly: true });
     assert.equal(history.length, 5);
     assert(history.every(row => row.send_id !== liveId && !row.revocation_confirmed));
+    const guildHistory = await store.getRecentSends(menuSender, 5, 'guild-a', { acknowledgedOnly: true });
+    assert.equal(guildHistory.length, 5);
+    assert(guildHistory.every(row => guildAIds.has(row.send_id)), 'Acknowledged history stays inside the requested guild');
     console.log('Barrier writes, owner-only acknowledgement, blocked Add transaction, later retry, and pagination past 100 hidden sends passed.');
   } finally {
     try {

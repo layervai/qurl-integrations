@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -185,5 +186,30 @@ func TestAnonymousLoginQuietSuppressesEnrollmentNote(t *testing.T) {
 	})
 	if res.code != 0 || strings.Contains(res.stderr.String(), msgAnonymousSupervisedDevice) {
 		t.Fatalf("exit %d: %s", res.code, res.stderr.String())
+	}
+}
+
+func TestAnonymousLoginDoesNotRepairRejectedDeviceCredential(t *testing.T) {
+	srv := apitest.NewServer(t)
+	srv.Script(http.MethodGet, "/v1/me", func(w http.ResponseWriter, _ *http.Request) {
+		apitest.WriteProblem(t, w, http.StatusUnauthorized, "api_key_invalid", "Rejected", "device credential rejected")
+	})
+	repaired := false
+	runtime := &bootstrapNativeRuntime{
+		store: &bootstrapAgentStateStore{state: bootstrapRegisteredState(t)},
+		recoverDeviceAuthorizationFailure: func(context.Context, int, string, func(context.Context) (string, error)) error {
+			repaired = true
+			return errors.New("anonymous login attempted recovery")
+		},
+	}
+	res := runCLI(t, &runOpts{
+		args: []string{"login", "--anonymous", "--supervision", "external", "--endpoint", srv.URL},
+		env:  externalLoginEnv(),
+		openNativeRuntime: func(context.Context, connectorshare.NativeRuntimeConfig) (registeredNativeRuntime, error) {
+			return runtime, nil
+		},
+	})
+	if res.code != 4 || repaired {
+		t.Fatalf("exit=%d repaired=%v: %s", res.code, repaired, res.stderr.String())
 	}
 }

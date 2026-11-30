@@ -6,7 +6,7 @@ afterEach(() => { phase.setActiveFileSends(0); });
 
 test('prepare mints recipient links without persisting or dispatching', async () => {
   const result = await phase.prepareSendResources(phase.interaction, phase.params);
-  expect(result).toEqual({ ...phase.prepared, sendId: expect.any(String) });
+  expect(result).toEqual({ ...phase.prepared, sendId: expect.any(String), confirmationNonce: undefined, recipients: phase.params.recipients });
   expect(phase.connector.mintLinks).toHaveBeenCalled();
   expect(phase.db.recordQURLSendBatch).not.toHaveBeenCalled();
   expect(phase.sendDM).not.toHaveBeenCalled();

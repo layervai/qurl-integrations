@@ -30,7 +30,7 @@ const sender = 'synthetic-sender';
 const rows = (sendId, count) => Array.from({ length: count }, (_, i) => ({
   sendId, senderDiscordId: sender, recipientDiscordId: `recipient-${i}`,
   resourceId: `synthetic-resource-${i}`, resourceType: 'file',
-  qurlLink: 'https://example.test/#synthetic', expiresIn: '24h', targetType: 'user',
+  qurlLink: 'https://example.test/#synthetic', expiresAt: Math.floor(Date.now() / 1000) + 86400, expiresIn: '24h', targetType: 'user',
 }));
 const readConfig = async sendId => (await ddb.send(new GetCommand({
   TableName: process.env.DDB_TABLE_PREFIX + 'qurl-send-configs', Key: { send_id: sendId }, ConsistentRead: true,
@@ -99,11 +99,13 @@ async function main() {
     assert((await readConfig(closedId)).initial_persistence_pending);
 
     const completeId = randomUUID();
-    await store.saveSendConfig({ sendId: completeId, senderDiscordId: sender, initialSend: true });
+    await store.saveSendConfig({ sendId: completeId, senderDiscordId: sender, recipientCount: 199, initialSend: true });
     await store.recordQURLSendBatch(rows(completeId, 199), { initialSend: true });
     assert.equal((await store.getSendItems(completeId, sender, { consistentRead: true })).length, 199);
     assert.equal((await readConfig(completeId)).initial_persistence_pending, undefined);
-    await store.recordQURLSendBatch([{ ...rows(completeId, 1)[0], recipientDiscordId: 'added-recipient' }]);
+    await store.recordQURLSendBatch([{ ...rows(completeId, 1)[0], recipientDiscordId: 'added-recipient' }], { requireSendConfigUnrevoked: true, maxRecipients: 200 });
+    assert.equal((await readConfig(completeId)).recipient_count, 200);
+    await assert.rejects(store.recordQURLSendBatch([{ ...rows(completeId, 1)[0], recipientDiscordId: 'over-cap' }], { requireSendConfigUnrevoked: true, maxRecipients: 200 }), { code: 'SEND_RECIPIENT_LIMIT' });
     assert.equal((await store.getSendItems(completeId, sender, { consistentRead: true })).length, 200);
     console.log('Committed config replay succeeds; revoke snapshot 99 stays 99; later initial chunk rejected. A complete 199-row send clears preparation and permits guarded Add.');
   } finally {

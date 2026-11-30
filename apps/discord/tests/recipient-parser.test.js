@@ -31,7 +31,7 @@ function makeInteraction({ senderId = '900000000000000001', users = {}, roles = 
   for (const [roleId, spec] of Object.entries(roles)) {
     const isObjectSpec = spec && typeof spec === 'object' && !Array.isArray(spec);
     const memberIds = isObjectSpec ? (spec.members || []) : spec;
-    const mentionable = isObjectSpec ? spec.mentionable !== false : true;
+    const mentionable = isObjectSpec && spec.mentionable === true;
     const roleMembers = new Map();
     for (const mid of memberIds) {
       const existing = memberCache.get(mid) ?? { user: { id: mid, bot: false } };
@@ -167,7 +167,7 @@ describe('parseRecipientMentions — role mentions', () => {
   test('expands a role to its current members', () => {
     const int = makeInteraction({
       users: { '101': {}, '102': {}, '103': {} },
-      roles: { '7000': ['101', '102', '103'] },
+      roles: { '7000': { members: ['101', '102', '103'], mentionable: true } },
     });
     expect(parseRecipientMentions('<@&7000>', int))
       .toMatchObject({ ids: ['101', '102', '103'], invalidTokens: [], cappedCount: 0 });
@@ -176,7 +176,7 @@ describe('parseRecipientMentions — role mentions', () => {
   test('merges role expansion with direct user mentions, deduped', () => {
     const int = makeInteraction({
       users: { '101': {}, '102': {}, '103': {} },
-      roles: { '7000': ['101', '102'] },
+      roles: { '7000': { members: ['101', '102'], mentionable: true } },
     });
     expect(parseRecipientMentions('<@103> <@&7000> <@101>', int).ids.sort())
       .toEqual(['101', '102', '103']);
@@ -186,7 +186,7 @@ describe('parseRecipientMentions — role mentions', () => {
     const int = makeInteraction({
       senderId: '900',
       users: { '900': {}, '801': { bot: true }, '101': {} },
-      roles: { '7000': ['900', '801', '101'] },
+      roles: { '7000': { members: ['900', '801', '101'], mentionable: true } },
     });
     expect(parseRecipientMentions('<@&7000>', int).ids.sort())
       .toEqual(['101', '900']);
@@ -202,7 +202,7 @@ describe('parseRecipientMentions — role mentions', () => {
     const int = makeInteraction({
       senderId: '900',
       users: { '801': { bot: true } },
-      roles: { '7000': ['801'] },
+      roles: { '7000': { members: ['801'], mentionable: true } },
     });
     const res = parseRecipientMentions('<@&7000>', int);
     expect(res.ids).toEqual([]);
@@ -213,7 +213,7 @@ describe('parseRecipientMentions — role mentions', () => {
     const int = makeInteraction({
       senderId: '900',
       users: { '900': {} },
-      roles: { '7000': ['900'] },
+      roles: { '7000': { members: ['900'], mentionable: true } },
     });
     expect(parseRecipientMentions('<@&7000>', int))
       .toMatchObject({ ids: ['900'], invalidTokens: [], cappedCount: 0 });
@@ -245,7 +245,7 @@ describe('parseRecipientMentions — role mentions', () => {
       .toMatchObject({ ids: [], invalidTokens: ['<@&999>'], cappedCount: 0 });
   });
 
-  test('direct mentions always win the cap over role-expansion members', () => {
+  test('direct mentions precede all role-expansion candidates', () => {
     const roleMembers = [];
     const users = {};
     const directIds = ['8000000001', '8000000002', '8000000003', '8000000004', '8000000005'];
@@ -255,18 +255,18 @@ describe('parseRecipientMentions — role mentions', () => {
       users[id] = {};
       roleMembers.push(id);
     }
-    const int = makeInteraction({ users, roles: { '7000': roleMembers } });
+    const int = makeInteraction({ users, roles: { '7000': { members: roleMembers, mentionable: true } } });
     const directMentions = directIds.map(id => `<@${id}>`).join(' ');
     const res = parseRecipientMentions(`<@&7000> ${directMentions}`, int);
-    expect(res.ids).toHaveLength(25);
-    expect(res.ids).toEqual(expect.arrayContaining(directIds));
-    expect(res.cappedCount).toBe(30);
+    expect(res.ids).toHaveLength(55);
+    expect(res.ids.slice(0, directIds.length)).toEqual(directIds);
+    expect(res.cappedCount).toBe(0);
   });
 
   test('user listed BOTH directly AND via a role mention appears once in ids, role is not flagged useless', () => {
     const int = makeInteraction({
       users: { '101': {} },
-      roles: { '7000': ['101'] },
+      roles: { '7000': { members: ['101'], mentionable: true } },
     });
     expect(parseRecipientMentions('<@101> <@&7000>', int))
       .toMatchObject({ ids: ['101'], invalidTokens: [], cappedCount: 0 });
@@ -275,7 +275,7 @@ describe('parseRecipientMentions — role mentions', () => {
   test('role mention repeated in input expands once (no double-counting)', () => {
     const int = makeInteraction({
       users: { '101': {}, '102': {} },
-      roles: { '7000': ['101', '102'] },
+      roles: { '7000': { members: ['101', '102'], mentionable: true } },
     });
     const res = parseRecipientMentions('<@&7000> <@&7000> <@&7000>', int);
     expect(res.ids.sort()).toEqual(['101', '102']);
@@ -284,6 +284,17 @@ describe('parseRecipientMentions — role mentions', () => {
 });
 
 describe('parseRecipientMentions — role-mention permission gate (#326)', () => {
+  test.each([
+    ['array form', ['101']],
+    ['object form', { members: ['101'] }],
+  ])('role fixture defaults to deny in %s', (_label, spec) => {
+    const interaction = makeInteraction({ users: { '101': {} }, roles: { '7000': spec } });
+    expect(interaction.guild.roles.cache.get('7000').mentionable).toBe(false);
+    const result = parseRecipientMentions('<@&7000>', interaction);
+    expect(result.ids).toEqual([]);
+    expect(result.roleMentionsDenied).toEqual(['7000']);
+  });
+
 
   test('mentionable: false WITHOUT allowMassMention → roleMentionsDenied entry, NOT expanded', () => {
     const int = makeInteraction({
@@ -608,7 +619,7 @@ describe('parseRecipientMentions — channel mentions (voice / stage-voice)', ()
     expect(res.invalidTokens).toEqual(['<#500>']);
   });
 
-  test('explicit channel mentions claim cap slots BEFORE @everyone (priority ordering)', () => {
+  test('explicit channel candidates precede @everyone', () => {
     const users = {};
     for (let i = 1; i <= 100; i++) {
       users[`9${String(i).padStart(17, '0')}`] = {};
@@ -621,29 +632,51 @@ describe('parseRecipientMentions — channel mentions (voice / stage-voice)', ()
     });
     const res = parseRecipientMentions('@everyone <#500>', int, { allowMassMention: true });
     for (const id of voiceMembers) expect(res.ids).toContain(id);
-    expect(res.ids).toHaveLength(25);
+    expect(res.ids).toHaveLength(103);
+    expect(res.ids.slice(0, 3)).toEqual(voiceMembers);
   });
 
-  test('voice channel after cap-filling user mentions: silently no-ops (NOT marked invalid)', () => {
-    const users = { '111': {}, '222': {}, '333': {}, 'aaa': {}, 'bbb': {} };
+  test('voice candidates follow direct mentions without parser capping', () => {
     const int = makeInteraction({
-      users,
+      users: { '111': {}, '222': {}, '333': {}, 'aaa': {}, 'bbb': {} },
       channels: { '500': { type: GUILD_VOICE, members: ['aaa', 'bbb'] } },
     });
-    const config = require('../src/config');
-    const origCap = config.QURL_SEND_MAX_RECIPIENTS;
-    config.QURL_SEND_MAX_RECIPIENTS = 3;
-    try {
-      const res = parseRecipientMentions('<@111> <@222> <@333> <#500>', int);
-      expect(res.ids.sort()).toEqual(['111', '222', '333']);
-      expect(res.invalidTokens).toEqual([]);
-    } finally {
-      config.QURL_SEND_MAX_RECIPIENTS = origCap;
-    }
+    const result = parseRecipientMentions('<@111> <@222> <@333> <#500>', int);
+    expect(result.ids).toEqual(['111', '222', '333', 'aaa', 'bbb']);
+    expect(result.invalidTokens).toEqual([]);
   });
 });
 
 describe('parseRecipientMentions — @everyone (allowMassMention)', () => {
+
+  test.each([
+    [true, 10, true],
+    [true, 2, false],
+    [true, 1, false],
+    [true, undefined, false],
+    [false, 10, false],
+  ])('partial cache: permission=%s total=%s reports=%s', (allowed, total, partial) => {
+    const int = makeInteraction({ users: { '101': {}, '102': {} } });
+    int.guild.memberCount = total;
+    const result = parseRecipientMentions('@everyone', int, { allowMassMention: allowed });
+    expect(result.partialMemberCache).toEqual(partial ? { cachedCount: 2, totalCount: 10 } : null);
+  });
+
+  test('empty known cache reports zero cached members', () => {
+    const int = makeInteraction();
+    int.guild.memberCount = 10;
+    const result = parseRecipientMentions('@everyone', int, { allowMassMention: true });
+    expect(result.partialMemberCache).toEqual({ cachedCount: 0, totalCount: 10 });
+  });
+
+  test('partial cache is absent for DMs and explicit mentions', () => {
+    const int = makeInteraction({ users: { '101': {} } });
+    int.guild.memberCount = 10;
+    expect(parseRecipientMentions('<@101>', int).partialMemberCache).toBeNull();
+    int.guild = null;
+    expect(parseRecipientMentions('@everyone', int, { allowMassMention: true }).partialMemberCache).toBeNull();
+  });
+
   test('allowed: expands to all non-bot guild members', () => {
     const int = makeInteraction({
       users: { '101': {}, '102': {}, '801': { bot: true }, '103': {} },
@@ -710,7 +743,7 @@ describe('parseRecipientMentions — @everyone (allowMassMention)', () => {
     expect(res.massMentionDenied).toBe(false);
   });
 
-  test('explicit `<@id>` mentions take priority over @everyone expansion when cap is hit', () => {
+  test('explicit mentions precede every @everyone candidate', () => {
     const cachedUsers = {};
     for (let i = 0; i < 30; i++) {
       cachedUsers[`2000000000000${String(i).padStart(5, '0')}`] = {};
@@ -722,15 +755,16 @@ describe('parseRecipientMentions — @everyone (allowMassMention)', () => {
       int,
       { allowMassMention: true },
     );
-    expect(res.ids.length).toBe(25);
-    expect(res.ids).toContain(explicitId);
+    expect(res.ids.length).toBe(31);
+    expect(res.ids[0]).toBe(explicitId);
     expect(res.massMentionDenied).toBe(false);
+    expect(res.cappedCount).toBe(0);
   });
 
   test('@everyone + <@&role> combined: dedupe across sources, cap applies', () => {
     const int = makeInteraction({
       users: { '101': {}, '102': {}, '103': {} },
-      roles: { '7000': ['101', '102'] },
+      roles: { '7000': { members: ['101', '102'], mentionable: true } },
     });
     const res = parseRecipientMentions(
       '<@&7000> @everyone',
@@ -742,12 +776,12 @@ describe('parseRecipientMentions — @everyone (allowMassMention)', () => {
     expect(res.massMentionDenied).toBe(false);
   });
 
-  test('allowed: cap short-circuits the cache scan (large guild cap behavior)', () => {
+  test('allowed: returns every cached candidate for post-resolution capping', () => {
     const users = {};
     for (let i = 0; i < 40; i++) users[`u${String(i).padStart(18, '0')}`] = {};
     const int = makeInteraction({ users });
     const res = parseRecipientMentions('@everyone', int, { allowMassMention: true });
-    expect(res.ids.length).toBe(25);
+    expect(res.ids.length).toBe(40);
     expect(res.cappedCount).toBe(0);
   });
 
@@ -781,7 +815,7 @@ describe('parseRecipientMentions — @everyone (allowMassMention)', () => {
 });
 
 describe('parseRecipientMentions — result-shape contract', () => {
-  test('result shape pins exactly six keys (ids, invalidTokens, cappedCount, massMentionDenied, massMentionExpanded, roleMentionsDenied)', () => {
+  test('result shape includes recipient and cache-warning fields', () => {
     const int = makeInteraction({ users: { '111': {} } });
     const res = parseRecipientMentions('<@111>', int);
     expect(Object.keys(res).sort()).toEqual([
@@ -790,6 +824,7 @@ describe('parseRecipientMentions — result-shape contract', () => {
       'invalidTokens',
       'massMentionDenied',
       'massMentionExpanded',
+      'partialMemberCache',
       'roleMentionsDenied',
     ]);
   });
@@ -895,8 +930,29 @@ describe('parseRecipientMentions — invalid tokens', () => {
   });
 });
 
+describe('parseRecipientMentions — repeated expansion work', () => {
+  test.each(['role', 'voice'])('a repeated %s token expands its collection once', (kind) => {
+    const int = makeInteraction({
+      users: { '111': {}, '222': {} },
+      roles: { '7000': { members: ['111', '222'], mentionable: true } },
+      channels: { '500': { type: VOICE_CHANNEL_TYPE, members: ['111', '222'] } },
+    });
+    const cache = kind === 'role' ? int.guild.roles.cache : int.guild.channels.cache;
+    const lookup = jest.spyOn(cache, 'get');
+    const token = kind === 'role' ? '<@&7000>' : '<#500>';
+    try {
+      const result = parseRecipientMentions(`${token} ${token} ${token}`, int);
+      expect(result.ids).toEqual(['111', '222']);
+      expect(result.invalidTokens).toEqual([]);
+      expect(lookup).toHaveBeenCalledTimes(1);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+});
+
 describe('parseRecipientMentions — cap + length safety', () => {
-  test('caps the result at QURL_SEND_MAX_RECIPIENTS + reports cappedCount', () => {
+  test('returns all candidates without applying the send cap', () => {
     const users = {};
     const mentions = [];
     for (let i = 0; i < 30; i++) {
@@ -906,10 +962,10 @@ describe('parseRecipientMentions — cap + length safety', () => {
     }
     const int = makeInteraction({ users });
     const res = parseRecipientMentions(mentions.join(' '), int);
-    expect(res.ids).toHaveLength(25);
+    expect(res.ids).toHaveLength(30);
     expect(res.ids[0]).toBe('1000000000');
     expect(res.ids[24]).toBe('1000000024');
-    expect(res.cappedCount).toBe(5);
+    expect(res.cappedCount).toBe(0);
   });
 
   test('truncates input above MAX_INPUT_LENGTH before scanning (ReDoS guard)', () => {
@@ -928,7 +984,7 @@ describe('parseRecipientMentions — cap + length safety', () => {
     expect(parseRecipientMentions(input, int).ids).toEqual(['777']);
   });
 
-  test('cappedCount reflects POST-dedupe count, not raw mention count', () => {
+  test('deduplication keeps all unique candidates', () => {
     const users = {};
     const mentions = [];
     for (let i = 0; i < 28; i++) {
@@ -941,11 +997,11 @@ describe('parseRecipientMentions — cap + length safety', () => {
     ]).join(' ');
     const int = makeInteraction({ users });
     const res = parseRecipientMentions(dupedInput, int);
-    expect(res.ids).toHaveLength(25);
-    expect(res.cappedCount).toBe(3);  // 28 unique - 25 cap
+    expect(res.ids).toHaveLength(28);
+    expect(res.cappedCount).toBe(0);
   });
 
-  test('cappedCount accounts for role-expansion overflow (not just direct mentions)', () => {
+  test('role expansion keeps all candidates beyond the send cap', () => {
     const role1Members = [];
     const role2Members = [];
     const users = {};
@@ -961,15 +1017,15 @@ describe('parseRecipientMentions — cap + length safety', () => {
     }
     const int = makeInteraction({
       users,
-      roles: { '7000': role1Members, '7001': role2Members },
+      roles: { '7000': { members: role1Members, mentionable: true }, '7001': { members: role2Members, mentionable: true } },
     });
     const res = parseRecipientMentions('<@&7000> <@&7001>', int);
-    expect(res.ids).toHaveLength(25);
-    expect(res.cappedCount).toBe(45);
+    expect(res.ids).toHaveLength(70);
+    expect(res.cappedCount).toBe(0);
     expect(res.invalidTokens).toEqual([]);
   });
 
-  test('cap and invalidTokens are populated independently in the same call', () => {
+  test('all candidates and invalidTokens are populated independently', () => {
     const users = {};
     const mentions = [];
     for (let i = 0; i < 30; i++) {
@@ -979,7 +1035,7 @@ describe('parseRecipientMentions — cap + length safety', () => {
     }
     const int = makeInteraction({ users });
     const res = parseRecipientMentions(`${mentions.join(' ')} <#456>`, int);
-    expect(res.ids).toHaveLength(25);
+    expect(res.ids).toHaveLength(30);
     expect(res.invalidTokens).toEqual(['<#456>']);
   });
 
@@ -1035,51 +1091,88 @@ describe('parseRecipientMentions — cap + length safety', () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  test('cap-overshoot logging escalates to warn past 2x the cap', () => {
+  test.each([26, 50, 51])('parser returns %s candidates without cap logs', (count) => {
     const users = {};
     const mentions = [];
-    for (let i = 0; i < 26; i++) {
+    for (let i = 0; i < count; i++) {
       const id = `${6000000000 + i}`;
       users[id] = {};
       mentions.push(`<@${id}>`);
     }
-    let int = makeInteraction({ users });
     logger.debug.mockClear();
     logger.warn.mockClear();
-    parseRecipientMentions(mentions.join(' '), int);
-    expect(logger.debug).toHaveBeenCalledTimes(1);
-    expect(logger.debug).toHaveBeenCalledWith(
-      expect.stringContaining('capping recipient list'),
-      expect.objectContaining({ uniqueCount: 26, cap: 25, cappedCount: 1 }),
-    );
+    const result = parseRecipientMentions(mentions.join(' '), makeInteraction({ users }));
+    expect(result.ids).toHaveLength(count);
+    expect(result.cappedCount).toBe(0);
+    expect(logger.debug).not.toHaveBeenCalled();
     expect(logger.warn).not.toHaveBeenCalled();
+  });
+});
 
-    for (let i = 26; i < 50; i++) {
-      const id = `${6000000000 + i}`;
-      users[id] = {};
-      mentions.push(`<@${id}>`);
-    }
-    int = makeInteraction({ users });
-    logger.debug.mockClear();
+describe('@everyone preserves all candidates for exact handler overflow (#384)', () => {
+  test.each([24, 25, 26])('%i humans with bots first preserves every human candidate', (humans) => {
+    const users = {};
+    for (let i = 0; i < 10; i++) users[String(1000 + i)] = { bot: true };
+    for (let i = 0; i < humans; i++) users[String(2000 + i)] = {};
+    const result = parseRecipientMentions('@everyone', makeInteraction({ users }), { allowMassMention: true });
+    expect(result.ids).toHaveLength(humans);
+    expect(result.cappedCount).toBe(0);
+    expect(result.massMentionExpanded).toBe(true);
+  });
+
+  test.each([false, true])('large everyone expansion leaves logging to the handler: %s', (largeExplicitList) => {
+    const users = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [String(2000 + i), {}]));
+    const explicit = largeExplicitList ? Object.keys(users).slice(0, 60).map(id => `<@${id}>`).join(' ') : '';
     logger.warn.mockClear();
-    parseRecipientMentions(mentions.join(' '), int);
-    expect(logger.debug).toHaveBeenCalledTimes(1);
+    logger.debug.mockClear();
+    const result = parseRecipientMentions(explicit + ' @everyone', makeInteraction({ users }), { allowMassMention: true });
+    expect(result.ids).toHaveLength(100);
+    expect(result.cappedCount).toBe(0);
     expect(logger.warn).not.toHaveBeenCalled();
-
-    for (let i = 26; i < 51; i++) {
-      const id = `${6000000000 + i}`;
-      users[id] = {};
-      mentions.push(`<@${id}>`);
-    }
-    int = makeInteraction({ users });
-    logger.debug.mockClear();
-    logger.warn.mockClear();
-    parseRecipientMentions(mentions.join(' '), int);
-    expect(logger.warn).toHaveBeenCalledTimes(1);
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('capping recipient list'),
-      expect.objectContaining({ uniqueCount: 51, cap: 25, cappedCount: 26 }),
-    );
     expect(logger.debug).not.toHaveBeenCalled();
   });
+
+  test('explicit candidates keep priority and an allowed everyone expansion is reported', () => {
+    const users = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [String(2000 + i), {}]));
+    const explicit = Object.keys(users).slice(0, 25);
+    const result = parseRecipientMentions(explicit.map(id => `<@${id}>`).join(' ') + ' @everyone', makeInteraction({ users }), { allowMassMention: true });
+    expect(result.ids).toEqual(expect.arrayContaining(explicit));
+    expect(result.ids).toHaveLength(30);
+    expect(result.ids.slice(0, explicit.length)).toEqual(explicit);
+    expect(result.cappedCount).toBe(0);
+    expect(result.massMentionExpanded).toBe(true);
+  });
+});
+
+
+test('everyone overflow dedupes an overlapping role and external explicit mention', () => {
+  logger.debug.mockClear();
+  const users = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [String(2000 + i), {}]));
+  const interaction = makeInteraction({ users, roles: { '7000': { members: Object.keys(users).slice(0, 30), mentionable: true } } });
+  const result = parseRecipientMentions('<@900000000000000002> <@&7000> @everyone', interaction, { allowMassMention: true });
+  expect(result.ids).toHaveLength(41);
+  expect(result.ids[0]).toBe('900000000000000002');
+  expect(result.cappedCount).toBe(0);
+  expect(result.massMentionExpanded).toBe(true);
+  expect(logger.debug).not.toHaveBeenCalled();
+});
+
+test('large everyone snapshots add each cached human once for later capping', () => {
+  const users = Object.fromEntries(Array.from({ length: 100000 }, (_, i) => [String(2000 + i), {}]));
+  const interaction = makeInteraction({ users });
+  const originalAdd = Set.prototype.add;
+  let additions = 0;
+  const addSpy = jest.spyOn(Set.prototype, 'add').mockImplementation(function (value) {
+    additions++;
+    return originalAdd.call(this, value);
+  });
+  let result;
+  try {
+    result = parseRecipientMentions('@everyone', interaction, { allowMassMention: true });
+  } finally {
+    addSpy.mockRestore();
+  }
+  expect(result.ids).toHaveLength(100000);
+  expect(result.cappedCount).toBe(0);
+  expect(additions).toBe(100000);
 });

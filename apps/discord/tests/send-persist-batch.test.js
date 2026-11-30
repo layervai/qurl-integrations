@@ -3,14 +3,14 @@ const phase = setupSendPhases();
 
 beforeEach(() => { jest.clearAllMocks(); });
 
-test('persist writes recipient identities before dispatch and returns the shared expiry', async () => {
+test('persist writes recipient identities before dispatch and preserves the service-issued expiry', async () => {
   jest.spyOn(Date, 'now').mockReturnValue(1700000000000);
   try {
     expect(await phase.persistSendBatch(phase.interaction, { ...phase.params, ...phase.prepared }))
-      .toEqual({ expiresAt: 1700086400 });
+      .toEqual({});
     expect(phase.db.recordQURLSendBatch).toHaveBeenCalledWith([expect.objectContaining({
       sendId: 'send-1', senderDiscordId: 'sender-1', recipientDiscordId: 'recipient-1',
-      qurlId: 'q_aaaaaaaaaa1', guildId: 'guild-1', targetType: 'user',
+      qurlId: 'q_aaaaaaaaaa1', expiresAt: 1900000000, guildId: 'guild-1', targetType: 'user',
     })], { initialSend: true });
     expect(phase.db.saveSendConfig).toHaveBeenCalledWith(expect.objectContaining({
       sendId: 'send-1', initialSend: true, connectorResourceId: 'resource-1',
@@ -30,7 +30,7 @@ test('persist failure returns the error reply and records only non-secret orphan
   expect(await result.reply).toBe(reply);
   expect(result.expiresAt).toBeUndefined();
   expect(phase.logger.error).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
-    orphanedResources: [{ resourceId: 'resource-1', qurlId: 'q_aaaaaaaaaa1' }],
+    orphanedResources: [expect.objectContaining({ qurlId: 'q_aaaaaaaaaa1' })],
   }));
   expect(JSON.stringify(phase.logger.error.mock.calls)).not.toContain('https://q.test/1');
 });
