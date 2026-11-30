@@ -908,3 +908,7 @@ without saving a cleanup job and can leave stale key provenance beside the new
 ciphertext. Do not roll back to such an image or activate cleanup after an
 unverified mixed-writer interval. Reconcile credential identity and pending
 facts first; elapsed flow TTL does not prove credential provenance.
+
+Key rotation must also re-encrypt both secret fields in pending lifecycle jobs.
+Keep the previous wrapping key until those retained facts use the current key;
+they have no TTL and cannot be declared drained by elapsed flow lifetime.
