@@ -22,11 +22,11 @@ func consumerAccessCmd(opts *globalOpts) *cobra.Command {
 	var version, creditPrice int64
 	var stripeAccount, stripePrice string
 	var paymentAccessSeconds int64
-	var yes bool
+	var yes, requirePasskey bool
 	allowed := map[string][]string{
 		consumerInvite: {"email"}, consumerListInvitations: {consumerCursor}, consumerListGrants: {consumerCursor},
 		consumerResend: {consumerVersion}, consumerRevokeInvitation: {consumerVersion}, consumerDeny: {consumerVersion}, consumerRevokeGrant: {consumerVersion},
-		consumerConfigure: {modeFlag, consumerEmailDomainFlag, consumerContract, consumerVersion, ruleFlag, ruleFileFlag, stripeAccountFlag, stripePriceFlag, paymentAccessSecondsFlag, creditPriceFlag},
+		consumerConfigure: {requirePasskeyFlag, modeFlag, consumerEmailDomainFlag, consumerContract, consumerVersion, ruleFlag, ruleFileFlag, stripeAccountFlag, stripePriceFlag, paymentAccessSecondsFlag, creditPriceFlag},
 		consumerApprove:   {consumerVersion, "credential-kind", "credential-id", "credential-key", "entitlement", "expires-at"},
 	}
 	cmd := &cobra.Command{
@@ -57,7 +57,7 @@ Changing the policy can end access granted under the previous version.`,
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			input := consumerAccessInput{stripeAccount: stripeAccount, stripePrice: stripePrice, paymentAccessSeconds: paymentAccessSeconds, action: args[0], email: email, mode: mode, emailDomain: emailDomain, contract: contract, cursor: cursor, version: version, kind: kind, credentialID: credentialID, key: key, entitlement: entitlement, expiry: expiry}
+			input := consumerAccessInput{requirePasskey: requirePasskey, stripeAccount: stripeAccount, stripePrice: stripePrice, paymentAccessSeconds: paymentAccessSeconds, action: args[0], email: email, mode: mode, emailDomain: emailDomain, contract: contract, cursor: cursor, version: version, kind: kind, credentialID: credentialID, key: key, entitlement: entitlement, expiry: expiry}
 			if len(args) == 3 {
 				input.decision = args[2]
 			}
@@ -89,6 +89,9 @@ Changing the policy can end access granted under the previous version.`,
 			if err != nil {
 				return err
 			}
+			if err := preserveConsumerPasskeyRequirement(cmd.Context(), client, assessment.Input, &input, cmd.Flags().Changed(requirePasskeyFlag)); err != nil {
+				return err
+			}
 			if err := completeRulePayment(cmd.Context(), client, input.policy); err != nil {
 				return err
 			}
@@ -105,6 +108,7 @@ Changing the policy can end access granted under the previous version.`,
 	cmd.Flags().StringVar(&stripeAccount, stripeAccountFlag, "", "connected publisher Stripe account")
 	cmd.Flags().StringVar(&stripePrice, stripePriceFlag, "", "Stripe price for paid contract access; LayerV collects 3%")
 	cmd.Flags().Int64Var(&paymentAccessSeconds, paymentAccessSecondsFlag, 0, "one-time access duration; zero lasts for the resource lifetime; subscriptions require zero")
+	cmd.Flags().BoolVar(&requirePasskey, requirePasskeyFlag, false, "email access: require a passkey after email verification")
 	cmd.Flags().StringVar(&emailDomain, consumerEmailDomainFlag, "", "exact lowercase email domain for email_domain access")
 	cmd.Flags().StringVar(&email, "email", "", "email address for an invitation")
 	cmd.Flags().StringVar(&mode, modeFlag, "", "private access policy")
@@ -134,6 +138,7 @@ const (
 	consumerCursor           = "cursor"
 	consumerContract         = "contract"
 	consumerEmailDomainFlag  = "email-domain"
+	requirePasskeyFlag       = "require-passkey"
 	consumerNewKey           = "new"
 )
 
@@ -147,6 +152,7 @@ const (
 )
 
 type consumerAccessInput struct {
+	requirePasskey                                                                                             bool
 	stripeAccount, stripePrice                                                                                 string
 	paymentAccessSeconds                                                                                       int64
 	action, decision, email, emailDomain, mode, contract, cursor, kind, credentialID, key, entitlement, expiry string
@@ -160,7 +166,7 @@ func validateConsumerActionFlags(cmd *cobra.Command, action string, allowed map[
 	if !ok {
 		return exitcode.UsageError(errors.New("unknown access action"))
 	}
-	for _, name := range []string{"email", modeFlag, consumerEmailDomainFlag, ruleFlag, ruleFileFlag, consumerContract, consumerCursor, consumerVersion, "credential-kind", "credential-id", "credential-key", "entitlement", "expires-at", stripeAccountFlag, stripePriceFlag, paymentAccessSecondsFlag, creditPriceFlag} {
+	for _, name := range []string{requirePasskeyFlag, "email", modeFlag, consumerEmailDomainFlag, ruleFlag, ruleFileFlag, consumerContract, consumerCursor, consumerVersion, "credential-kind", "credential-id", "credential-key", "entitlement", "expires-at", stripeAccountFlag, stripePriceFlag, paymentAccessSecondsFlag, creditPriceFlag} {
 		if cmd.Flags().Changed(name) && !slices.Contains(flags, name) {
 			return exitcode.UsageError(fmt.Errorf("--%s does not apply to %s", name, action))
 		}
@@ -169,6 +175,9 @@ func validateConsumerActionFlags(cmd *cobra.Command, action string, allowed map[
 }
 
 func (o *globalOpts) prepareConsumerAccess(cmd *cobra.Command, input *consumerAccessInput, ruleSelector, ruleFile string) error {
+	if cmd.Flags().Changed(requirePasskeyFlag) && !accessrules.EmailAccess(input.mode) {
+		return exitcode.UsageError(errors.New("--require-passkey needs an email access mode"))
+	}
 	if err := validateConsumerDecision(input); err != nil {
 		return err
 	}
@@ -201,6 +210,9 @@ func validateConsumerDecision(input *consumerAccessInput) error {
 }
 
 func validateConsumerFields(input *consumerAccessInput) error {
+	if input.requirePasskey && !accessrules.EmailAccess(input.mode) {
+		return exitcode.UsageError(errors.New("--require-passkey needs an email access mode"))
+	}
 	if input.action == consumerInvite && input.email == "" {
 		return exitcode.UsageError(errors.New("--email is required"))
 	}
@@ -247,6 +259,20 @@ func validateConsumerApproval(input *consumerAccessInput) error {
 	return nil
 }
 
+func preserveConsumerPasskeyRequirement(ctx context.Context, client qurlapi.Client, crid string, input *consumerAccessInput, explicit bool) error {
+	if explicit || input.action != consumerConfigure || input.version == 0 || input.policy != nil || !accessrules.EmailAccess(input.mode) {
+		return nil
+	}
+	current, err := client.Resource(ctx, crid)
+	if err != nil {
+		return err
+	}
+	if current.ConsumerAccess != nil {
+		input.requirePasskey = current.ConsumerAccess.RequirePasskey
+	}
+	return nil
+}
+
 func executeConsumerAction(ctx context.Context, owner qurlapi.ConsumerManagementClient, crid string, input *consumerAccessInput) (*qurlapi.ConsumerManagementResult, error) {
 	result := &qurlapi.ConsumerManagementResult{Action: input.action, CRID: crid}
 	var err error
@@ -264,7 +290,7 @@ func executeConsumerAction(ctx context.Context, owner qurlapi.ConsumerManagement
 	case consumerRevokeGrant:
 		result.Grant, err = owner.RevokeConsumerGrant(ctx, crid, input.decision, input.version)
 	case consumerConfigure:
-		policy := qurl.ConsumerAccessPolicy{Mode: input.mode, Version: input.version + 1, ContractID: input.contract, EmailDomain: input.emailDomain}
+		policy := qurl.ConsumerAccessPolicy{RequirePasskey: input.requirePasskey, Mode: input.mode, Version: input.version + 1, ContractID: input.contract, EmailDomain: input.emailDomain}
 		if input.policy != nil {
 			policy = *input.policy
 		}

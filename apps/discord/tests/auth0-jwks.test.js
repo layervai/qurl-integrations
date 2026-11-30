@@ -15,6 +15,7 @@ const { verifyAuth0IdToken } = require('../src/utils/auth0-jwks');
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jose.jwtVerify.mockReset();
 });
 
 describe('verifyAuth0IdToken', () => {
@@ -52,6 +53,11 @@ describe('verifyAuth0IdToken', () => {
     const res = await verifyAuth0IdToken('some.jwt.sig');
     expect(res).toEqual({ ok: false, reason: 'verify_failed' });
   });
+
+it.each([undefined, null, 42, '', 'b'.repeat(32)])('rejects a verified token with a missing or mismatched nonce %s', async nonce => {
+    jose.jwtVerify.mockResolvedValueOnce({ payload: { nonce, email: 'wrong@example.test' } });
+    expect(await verifyAuth0IdToken('valid.jwt.sig', { nonce: 'a'.repeat(32), startedAt: Math.floor(Date.now() / 1000) })).toEqual({ ok: false, reason: 'setup_identity_not_bound_or_fresh' });
+  });
 });
 
 describe('verifyAuth0IdToken — Auth0 not configured', () => {
@@ -72,5 +78,29 @@ describe('verifyAuth0IdToken — Auth0 not configured', () => {
     } finally {
       process.env.AUTH0_DOMAIN = saved;
     }
+  });
+});
+
+describe('fresh setup identity', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const binding = { nonce: 'bound-nonce', startedAt: now - 60 };
+  it.each([
+    { nonce: 'another', sub: 'owner', auth_time: now },
+    { sub: 'owner', auth_time: now },
+    { nonce: 'bound-nonce', auth_time: now },
+    { nonce: 'bound-nonce', sub: 'owner' },
+    { nonce: 'bound-nonce', sub: 'owner', auth_time: now - 66 },
+    { nonce: 'bound-nonce', sub: 'owner', auth_time: now + 60 },
+    { nonce: 'bound-nonce', sub: 'owner', auth_time: String(now) },
+  ])('refuses a validly signed but unbound or stale identity: %p', async (payload) => {
+    jose.jwtVerify.mockResolvedValueOnce({ payload });
+    await expect(verifyAuth0IdToken('signed.jwt', binding)).resolves.toEqual({
+      ok: false, reason: 'setup_identity_not_bound_or_fresh',
+    });
+  });
+  it('accepts the nonce-bound identity authenticated since setup began', async () => {
+    const payload = { nonce: binding.nonce, sub: 'owner', auth_time: now };
+    jose.jwtVerify.mockResolvedValueOnce({ payload });
+    await expect(verifyAuth0IdToken('signed.jwt', binding)).resolves.toEqual({ ok: true, payload });
   });
 });

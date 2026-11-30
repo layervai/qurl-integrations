@@ -1,5 +1,58 @@
 # Changelog
 
+## [4.8.0](https://github.com/layervai/qurl-integrations/compare/v4.7.1...v4.8.0) (2026-11-28)
+
+
+### Features
+
+* **cli:** let publishers require passkeys for email access ([#2117](https://github.com/layervai/qurl-integrations/issues/2117)) ([afce8c1](https://github.com/layervai/qurl-integrations/commit/afce8c10cc37715d9e51ad5f9506f85ef1e94c53))
+
+
+### Bug Fixes
+
+* **cli:** avoid identity preflights for supervised requests ([#2112](https://github.com/layervai/qurl-integrations/issues/2112)) ([b5ff82e](https://github.com/layervai/qurl-integrations/commit/b5ff82ebbe849aaadda6c4f8f410fbb410ead926))
+* **cli:** show linked account email in whoami ([#2115](https://github.com/layervai/qurl-integrations/issues/2115)) ([cd4140c](https://github.com/layervai/qurl-integrations/commit/cd4140c2af4625d9d7017d23363b43f572cb8a11))
+
+## [4.7.1](https://github.com/layervai/qurl-integrations/compare/v4.7.0...v4.7.1) (2026-11-26)
+
+
+### Bug Fixes
+
+* **cli:** confirm linked accounts and support headless setup ([#2113](https://github.com/layervai/qurl-integrations/issues/2113)) ([a1cd90f](https://github.com/layervai/qurl-integrations/commit/a1cd90f4cf1868e42373fceeb9c9440c1b4b5d2a))
+
+## [4.7.0](https://github.com/layervai/qurl-integrations/compare/v4.6.0...v4.7.0) (2026-11-23)
+
+
+### Features
+
+* **cli:** accept protected Windows enrollment files ([#2064](https://github.com/layervai/qurl-integrations/issues/2064)) ([a8ba6f1](https://github.com/layervai/qurl-integrations/commit/a8ba6f1ad3f094586e550f36301c236d51789361))
+
+## [4.6.0](https://github.com/layervai/qurl-integrations/compare/v4.5.0...v4.6.0) (2026-11-23)
+
+
+### Features
+
+* **cli:** report host product in agent registration version ([#2029](https://github.com/layervai/qurl-integrations/issues/2029)) ([f1f0a1b](https://github.com/layervai/qurl-integrations/commit/f1f0a1b364f903b88c1d0a034344be4c2593833f))
+
+
+### Bug Fixes
+
+* **ci:** match CLI production proof to visitor restart behavior ([#2085](https://github.com/layervai/qurl-integrations/issues/2085)) ([9d386fc](https://github.com/layervai/qurl-integrations/commit/9d386fcffbe14d8379bd0fbb99599fc4f2fcfe6e))
+* **cli:** forget limits for confirmed resource tombstones ([#1954](https://github.com/layervai/qurl-integrations/issues/1954)) ([322a47e](https://github.com/layervai/qurl-integrations/commit/322a47e7cb424e41e488092861682f9bbbe46593))
+* **cli:** report server lifetime for limited links ([#1953](https://github.com/layervai/qurl-integrations/issues/1953)) ([4fd8ae6](https://github.com/layervai/qurl-integrations/commit/4fd8ae639ea22843b02d3fef1afd821413c63c3c))
+
+## [4.5.0](https://github.com/layervai/qurl-integrations/compare/v4.4.4...v4.5.0) (2026-11-23)
+
+
+### Features
+
+* **cli:** manage signed app identity per resource ([#2080](https://github.com/layervai/qurl-integrations/issues/2080)) ([b0c852a](https://github.com/layervai/qurl-integrations/commit/b0c852a541a0d5e8468961d147f0f0fac756ccc5))
+
+
+### Bug Fixes
+
+* **cli:** explain hourly invitation email limits ([#2016](https://github.com/layervai/qurl-integrations/issues/2016)) ([0cfdee1](https://github.com/layervai/qurl-integrations/commit/0cfdee16280174ad8b454e0ab8045104e2b0edd4))
+
 ## [4.4.4](https://github.com/layervai/qurl-integrations/compare/v4.4.3...v4.4.4) (2026-11-18)
 
 

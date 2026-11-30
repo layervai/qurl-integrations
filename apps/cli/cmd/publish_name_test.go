@@ -235,25 +235,33 @@ func TestPublishNameSkipsTheDirectoryWhenTheNoteIsHidden(t *testing.T) {
 	}
 }
 
-func TestSandboxHomepageName(t *testing.T) {
+func TestDeploymentHomepageName(t *testing.T) {
+	const sandboxAPI = "https://api.sandbox.example.test"
 	for _, tc := range []struct {
-		endpoint string
-		target   string
-		hasName  bool
-		want     bool
+		endpoint, configured, target string
+		hasName, want                bool
 	}{
-		{"https://api.layerv.xyz/", "HTTPS://example.com/app", false, true},
-		{"https://api.layerv.xyz", "https://example.com/app", true, false},
-		{"https://api.layerv.xyz", "http://example.com/app", false, false},
-		{"https://api.layerv.xyz", "http://localhost:3000", false, false},
-		{"https://api.layerv.ai", "https://example.com/app", false, false},
+		{sandboxAPI + "/", sandboxAPI, "HTTPS://example.com/app", false, true},
+		{sandboxAPI, sandboxAPI, "https://example.com/app", true, false},
+		{sandboxAPI, sandboxAPI, "http://example.com/app", false, false},
+		{sandboxAPI, sandboxAPI, "http://localhost:3000", false, false},
+		{"https://api.layerv.ai", "https://api.layerv.ai", "https://example.com/app", false, false},
+		{sandboxAPI, "", "https://example.com/app", false, false},
+		{sandboxAPI, "https://different.example.test", "https://example.com/app", false, false},
+		{sandboxAPI, sandboxAPI + "/path", "https://example.com/app", false, false},
+		{sandboxAPI, sandboxAPI + "?query", "https://example.com/app", false, false},
+		{sandboxAPI, "http://api.sandbox.example.test", "https://example.com/app", false, false},
+		{sandboxAPI, "https://user@api.sandbox.example.test", "https://example.com/app", false, false},
 	} {
 		target, err := classifyPublishTarget(tc.target)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := sandboxHomepageName(tc.endpoint, target, tc.hasName); got != tc.want {
-			t.Errorf("%s %s, explicit name %t: auto name = %t, want %t", tc.endpoint, tc.target, tc.hasName, got, tc.want)
+		opts := &globalOpts{resolvedEndpoint: tc.endpoint, lookupEnv: func(name string) (string, bool) {
+			return tc.configured, name == "QURL_HOMEPAGE_TITLE_API_ORIGIN" && tc.configured != ""
+		}}
+		if got := opts.deploymentHomepageName(target, tc.hasName); got != tc.want {
+			t.Errorf("endpoint=%s configured=%s target=%s name=%t: auto name=%t, want %t", tc.endpoint, tc.configured, tc.target, tc.hasName, got, tc.want)
 		}
 	}
 }
