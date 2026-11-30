@@ -1,8 +1,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const parser = require('@babel/parser');
-const traverseModule = require('@babel/traverse');
-const traverse = traverseModule.default || traverseModule;
+let traverse;
+beforeAll(async () => {
+  const module = await import('@babel/traverse');
+  traverse = module.default.default || module.default;
+});
 const { CreateTableCommand, DescribeTableCommand } = require('@aws-sdk/client-dynamodb');
 
 const { tables: provisionerTables, ensureTable } = require('../scripts/provision-ddb-local');

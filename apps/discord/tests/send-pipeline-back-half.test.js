@@ -167,7 +167,6 @@ jest.mock('../src/flow-state', () => ({
 }));
 
 
-
 const { _test } = require('../src/commands');
 const logger = require('../src/logger');
 const { resourceIdLogRef } = require('../src/utils/resource-id');
@@ -258,6 +257,8 @@ const POLL_INTERVAL = 15000;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockMintLinks.mockReset();
+  mockRevokeMintedLinks.mockReset();
   mockDb.markSendRevoking.mockReset();
   mockDb.markSendRevoking.mockResolvedValue(true);
   mockDb.markSendRevoked.mockReset();
@@ -895,7 +896,7 @@ describe('revokeAllLinks', () => {
       resource_id: 'res-1', recipient_discord_id: `bulk-user${i}`, qurl_id,
     })));
     const realRevoke = jest.requireActual('../src/connector').revokeMintedLinks;
-    mockRevokeMintedLinks.mockImplementationOnce(realRevoke);
+    mockRevokeMintedLinks.mockImplementation(realRevoke);
     const batches = [];
     globalThis.fetch = jest.fn(async (url, options) => {
       expect(url).toBe('https://connector.fixture.invalid/api/revoke_links');
@@ -920,6 +921,22 @@ describe('revokeAllLinks', () => {
       globalThis.fetch = previousFetch;
       config.CONNECTOR_URL = previousUrl;
     }
+  });
+
+  it('attempts later shared-resource chunks after a middle failure and reports confirmed recipients', async () => {
+    mockDb.getSendItems.mockResolvedValueOnce(Array.from({ length: 30 }, (_, i) => ({
+      resource_id: 'res-1', qurl_id: `q_${i}`, recipient_discord_id: `user-${i}`,
+    })));
+    mockRevokeMintedLinks.mockImplementation(async (_, ids) => {
+      if (ids.includes('q_10')) throw new Error('middle chunk failed');
+    });
+    const result = await revokeAllLinks('send-1', 'sender-1', 'apikey');
+    expect(mockRevokeMintedLinks).toHaveBeenCalledTimes(3);
+    expect(mockRevokeMintedLinks).toHaveBeenLastCalledWith('res-1', Array.from({ length: 10 }, (_, i) => `q_${i + 20}`), 'apikey', { signal: expect.any(AbortSignal) });
+    expect(result).toMatchObject({ success: 20, total: 30, failureUserIds: Array.from({ length: 10 }, (_, i) => `user-${i + 10}`) });
+    expect(result.successUserIds).toEqual(expect.arrayContaining(['user-0', 'user-29']));
+    expect(mockDb.markSendRevoked).not.toHaveBeenCalled();
+    expect(logger.audit).toHaveBeenCalledWith(require('../src/constants').AUDIT_EVENTS.REVOKE_FAILED, expect.objectContaining({ success: 0, total: 1 }));
   });
 
   it('leaves the send retryable when the connector cannot confirm a child revoke', async () => {
@@ -2058,6 +2075,32 @@ describe('handleAddRecipients — pre-flight guards', () => {
   });
 });
 
+describe('handleAddRecipients — persisted duration bound', () => {
+  it.each(['file', 'location'])('refuses an overlong saved %s timer before HTTP or minting', async kind => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = jest.fn();
+    const actualConnector = jest.requireActual('../src/connector');
+    const payload = kind === 'file'
+      ? { attachment_url: 'https://cdn.discordapp.com/x.png', attachment_name: 'x.png', attachment_content_type: 'image/png' }
+      : { actual_url: 'https://maps.example.test/place', location_name: 'Place' };
+    mockDb.getSendConfig.mockResolvedValueOnce({ connector_resource_id: 'res-1', expires_in: '30m', self_destruct_seconds: 3601, ...payload });
+    if (kind === 'file') mockDownloadAndUpload.mockImplementationOnce(actualConnector.downloadAndUpload);
+    else mockUploadJsonToConnector.mockImplementationOnce(actualConnector.uploadJsonToConnector);
+    try {
+      const result = await handleAddRecipients('send-duration', makeUsersCollection([{ id: 'u1', username: 'Alice', bot: false }]), makeInteraction(), 'apikey');
+      expect(result.newLinks).toEqual([]);
+      expect(result.delivered).toBe(0);
+      expect(kind === 'file' ? mockDownloadAndUpload : mockUploadJsonToConnector).toHaveBeenCalledTimes(1);
+      expect(kind === 'file' ? mockUploadJsonToConnector : mockDownloadAndUpload).not.toHaveBeenCalled();
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+      expect(mockMintLinks).not.toHaveBeenCalled();
+      expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
 describe('handleAddRecipients — file path failure modes', () => {
   it('refuses when a legacy stored file config is missing attachment_url', async () => {
     mockDb.getSendConfig.mockResolvedValueOnce({
@@ -2566,6 +2609,11 @@ describe('executeSendPipeline — orphaned qURL log safety', () => {
       'resource-public-id', ['q_orphaned_link_one', 'q_orphaned_link_two'], 'apikey',
     );
     expect(failureLog).toBeDefined();
+    expect(logger.audit).toHaveBeenCalledWith('persist_failed', {
+      send_id: mockDb.recordQURLSendBatch.mock.calls[0][0][0].sendId,
+      link_count: 2,
+    });
+    expect(logger.audit.mock.calls.filter(([event]) => event === 'persist_failed')).toHaveLength(1);
     expect(failureLog[1].orphanedResources).toEqual([
       { resourceId: 'resource-public-id', qurlId: 'q_orphaned_link_one' },
       { resourceId: 'resource-public-id', qurlId: 'q_orphaned_link_two' },
@@ -3474,6 +3522,53 @@ describe('handleAddRecipients — validate returned expiry before persistence (#
 });
 
 describe('handleAddRecipients — DB failure mid-flow', () => {
+  it('rejects a stale collector selection before minting when the persisted count is full', async () => {
+    mockDb.getSendConfig.mockResolvedValueOnce({ recipient_count: 50, expires_in: '30m' });
+    const result = await handleAddRecipients('send-1', makeUsersCollection([
+      { id: 'u1', username: 'Alice', bot: false },
+    ]), makeInteraction(), 'apikey');
+    expect(result.msg).toContain('reached its recipient limit');
+    expect(mockDownloadAndUpload).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockSendDM).not.toHaveBeenCalled();
+  });
+
+  it('revokes fresh children and gives capacity guidance when another collector wins the reservation', async () => {
+    mockDb.getSendConfig.mockResolvedValueOnce({
+      recipient_count: 49, expires_in: '30m', attachment_url: 'https://cdn.discordapp.com/x.png',
+      attachment_name: 'x.png', attachment_content_type: 'image/png',
+    });
+    mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-new', fileBuffer: new ArrayBuffer(8) });
+    mockMintLinks.mockResolvedValueOnce([{ qurl_id: 'q_aaaaaaaaaa1', qurl_link: 'https://q.test/1', expires_at: new Date(Date.now() + 86400000).toISOString(), resource_id: 'res-new' }]);
+    mockDb.recordQURLSendBatch.mockRejectedValueOnce(Object.assign(new Error('limit'), { code: 'SEND_RECIPIENT_LIMIT', remaining: 0 }));
+    const result = await handleAddRecipients('send-1', makeUsersCollection([
+      { id: 'u1', username: 'Alice', bot: false },
+    ]), makeInteraction(), 'apikey');
+    expect(result.msg).toContain('reached its recipient limit');
+    expect(result.newLinks).toEqual([]);
+    expect(result.newRecipients).toEqual([]);
+    expect(mockRevokeMintedLinks).toHaveBeenCalledWith('res-new', ['q_aaaaaaaaaa1'], 'apikey');
+    expect(mockSendDM).not.toHaveBeenCalled();
+  });
+
+  it('preserves existing recipients and revokes fresh children after a duplicate selection', async () => {
+    mockDb.getSendConfig.mockResolvedValueOnce({
+      recipient_count: 49, expires_in: '30m', attachment_url: 'https://cdn.discordapp.com/x.png',
+      attachment_name: 'x.png', attachment_content_type: 'image/png',
+    });
+    mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-new', fileBuffer: new ArrayBuffer(8) });
+    mockMintLinks.mockResolvedValueOnce([{ qurl_id: 'q_aaaaaaaaaa1', qurl_link: 'https://q.test/1', expires_at: new Date(Date.now() + 86400000).toISOString(), resource_id: 'res-new' }]);
+    mockDb.recordQURLSendBatch.mockRejectedValueOnce(Object.assign(new Error('limit'), { code: 'SEND_RECIPIENT_EXISTS' }));
+    const result = await handleAddRecipients('send-1', makeUsersCollection([
+      { id: 'u1', username: 'Alice', bot: false },
+    ]), makeInteraction(), 'apikey');
+    expect(result.msg).toContain('already in this send');
+    expect(result.newLinks).toEqual([]);
+    expect(result.newRecipients).toEqual([]);
+    expect(mockRevokeMintedLinks).toHaveBeenCalledWith('res-new', ['q_aaaaaaaaaa1'], 'apikey');
+    expect(mockSendDM).not.toHaveBeenCalled();
+  });
+
   it('aborts before DMs when recordQURLSendBatch fails (no orphan live links)', async () => {
     mockDb.getSendConfig.mockResolvedValueOnce({
       connector_resource_id: 'res-1', expires_in: '30m',
@@ -3489,6 +3584,8 @@ describe('handleAddRecipients — DB failure mid-flow', () => {
       makeInteraction(), 'apikey',
     );
 
+    expect(logger.audit).toHaveBeenCalledWith('persist_failed', { send_id: 'send-1', link_count: 1 });
+    expect(logger.audit.mock.calls.filter(([event]) => event === 'persist_failed')).toHaveLength(1);
     expect(result.msg).toMatch(/Failed to save link records/);
     expect(result.delivered).toBe(0);
     expect(mockSendDM).not.toHaveBeenCalled();
@@ -3527,6 +3624,22 @@ describe('handleAddRecipients — DB failure mid-flow', () => {
     expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
     expect(mockSendDM).not.toHaveBeenCalled();
     expect(mockRevokeMintedLinks).toHaveBeenCalledWith('res-new', ['q_aaaaaaaaaa1'], 'apikey');
+  });
+
+  it('attempts every fresh child chunk after middle cleanup failures and counts distinct resources', async () => {
+    const ids = Array.from({ length: 40 }, (_, i) => `q_${i}`);
+    mockRevokeMintedLinks.mockImplementation(async (_, chunk) => {
+      if (chunk.includes('q_10') || chunk.includes('q_20')) throw new Error('middle chunk failed');
+    });
+    await cleanupFreshMintedLinks(ids.map(qurlId => ({ resourceId: 'res-1', qurlId })), 'apikey', 'send-1', { rowsMayHavePersisted: false });
+    expect(mockRevokeMintedLinks).toHaveBeenCalledTimes(4);
+    expect(mockRevokeMintedLinks).toHaveBeenLastCalledWith('res-1', ids.slice(30), 'apikey');
+    expect(logger.error).toHaveBeenCalledWith('Failed to clean up freshly minted qURL links', expect.objectContaining({
+      failed_count: 2, total: 4, failures: [
+        { resource_ref: resourceIdLogRef('res-1'), qurl_ids: ids.slice(10, 20), error: 'middle chunk failed' },
+        { resource_ref: resourceIdLogRef('res-1'), qurl_ids: ids.slice(20, 30), error: 'middle chunk failed' },
+      ],
+    }));
   });
 
   it('still revokes identifiable fresh children when one cleanup row lacks an id', async () => {
@@ -3581,6 +3694,7 @@ describe('handleAddRecipients — DB failure mid-flow', () => {
       makeInteraction(), 'apikey',
     );
 
+    expect(logger.audit).not.toHaveBeenCalledWith('persist_failed', expect.anything());
     expect(result.msg).toBe('Cannot add recipients — this send has already been revoked.');
     expect(result.delivered).toBe(0);
     expect(result.newRecipients).toEqual([]);
@@ -3607,6 +3721,7 @@ describe('handleAddRecipients — DB failure mid-flow', () => {
       makeInteraction(), 'apikey',
     );
 
+    expect(logger.audit).not.toHaveBeenCalledWith('persist_failed', expect.anything());
     expect(result.msg).toBe('Cannot add recipients — this send has already been revoked.');
     expect(result.newRecipients).toEqual([]);
     expect(logger.error).toHaveBeenCalledWith(
@@ -3658,6 +3773,7 @@ describe('handleAddRecipients — DB failure mid-flow', () => {
     expect(mockRevokeMintedLinks.mock.calls.map(call => call[0])).toEqual(
       Array(10).fill('res-0'),
     );
+    expect(mockRevokeMintedLinks.mock.calls.every(call => call[0] === 'res-0' && call[1].length === 10)).toBe(true);
   });
 });
 
@@ -3883,6 +3999,22 @@ describe('mintLinksInBatches', () => {
     });
   });
 
+  it('attempts later compensation chunks after a middle revoke failure', async () => {
+    const ids = Array.from({ length: 30 }, (_, i) => `q_${i}`);
+    for (let i = 0; i < 30; i += 10) mockMintLinks.mockResolvedValueOnce(ids.slice(i, i + 10).map(qurl_id => ({ qurl_id, qurl_link: 'https://q.test/link', expires_at: new Date(Date.now() + 86400000).toISOString() })));
+    const failure = new Error('fourth mint failed');
+    mockMintLinks.mockRejectedValueOnce(failure);
+    mockRevokeMintedLinks.mockImplementation(async (_, chunk) => {
+      if (chunk.includes('q_10')) throw new Error('middle chunk failed');
+    });
+    await expect(mintLinksInBatches({ initialResourceId: 'res-1', recipientCount: 31, apiKey: 'apikey' })).rejects.toBe(failure);
+    expect(mockRevokeMintedLinks).toHaveBeenCalledTimes(3);
+    expect(mockRevokeMintedLinks).toHaveBeenLastCalledWith('res-1', ids.slice(20), 'apikey');
+    expect(logger.error).toHaveBeenCalledWith('Failed to revoke links after a mint failure', expect.objectContaining({
+      failed_count: 1, total: 3, failures: [{ resource_ref: resourceIdLogRef('res-1'), qurl_ids: ids.slice(10, 20), error: 'middle chunk failed' }],
+    }));
+  });
+
   it('surfaces the invalid-qurl_id error, not a TypeError, for a null mint entry', async () => {
     mockMintLinks.mockResolvedValueOnce([{ qurl_id: 'q_ok', qurl_link: 'https://q.test/ok', expires_at: new Date(Date.now() + 86400000).toISOString() }, null]);
 
@@ -4021,6 +4153,7 @@ describe('executeSendPipeline — guild_id threading (#1101)', () => {
     expect(mockDb.recordQURLSendBatch).toHaveBeenCalledWith(
       expect.arrayContaining([expect.objectContaining({ guildId: 'guild-1' })]),
     );
+    expect(mockDb.saveSendConfig).toHaveBeenCalledWith(expect.objectContaining({ recipientCount: 1 }));
   });
 });
 
@@ -4113,7 +4246,7 @@ describe('handleAddRecipients — guild_id threading (#1101)', () => {
     );
     expect(mockDb.recordQURLSendBatch).toHaveBeenCalledWith(
       expect.arrayContaining([expect.objectContaining({ guildId: 'guild-1' })]),
-      { requireSendConfigUnrevoked: true },
+      { requireSendConfigUnrevoked: true, maxRecipients: 50 },
     );
   });
 });
@@ -4974,4 +5107,94 @@ describe('monitorLinkStatus — aggregate reads with source reconciliation', () 
     expect(interaction.editReply).toHaveBeenCalledTimes(1);
   });
 
+});
+
+describe('send validation diagnostics', () => {
+  test.each([
+    ['attachment_url_ssrf', { attachment: null }, Error],
+    ['invalid_expires_in', { expiresIn: 'bogus' }, TypeError],
+    ['invalid_personal_message', { personalMessage: {} }, TypeError],
+    ['invalid_recipients', { recipients: undefined }, TypeError],
+    ['recipient_cap_exceeded', { recipients: Array.from({ length: require('../src/config').QURL_SEND_MAX_RECIPIENTS + 1 }, (_, i) => ({ id: `u${i}`, username: `u${i}` })) }, RangeError],
+  ])('audits %s once before cloud work', async (reason, params, ErrorCtor) => {
+    const interaction = makeInteraction();
+    await expect(executeSendPipeline(interaction, makePipelineParams(params))).rejects.toThrow(ErrorCtor);
+    expect(logger.audit).toHaveBeenCalledWith('dispatch_blocked', { reason });
+    expect(logger.audit).toHaveBeenCalledTimes(1);
+    expect(interaction.editReply).toHaveBeenCalledTimes(1);
+    expect(mockDownloadAndUpload).not.toHaveBeenCalled();
+    expect(mockUploadJsonToConnector).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
+  });
+
+  test('reports all independent failures and cancels only once', async () => {
+    const interaction = makeInteraction();
+    _test.setCooldown(interaction.user.id);
+    const error = await executeSendPipeline(interaction, makePipelineParams({
+      attachment: { ...DEFAULT_ATTACHMENT, url: 'http://localhost/internal' },
+      expiresIn: 'bogus', personalMessage: { private: 'do-not-log' }, recipients: null,
+    })).catch(err => err);
+    expect(error).toBeInstanceOf(TypeError);
+    expect(error.message).toContain('4 input gates failed');
+    for (const field of ['attachment.url', 'expiresIn', 'personalMessage', 'recipients']) expect(error.message).toContain(field);
+    expect(error.message).toContain('got bogus');
+    expect(error.message).toContain('typeof=object');
+    expect(error.message).not.toContain('do-not-log');
+    expect(logger.audit).toHaveBeenCalledWith('dispatch_blocked', { reason: 'multiple_invalid_inputs' });
+    expect(logger.audit).toHaveBeenCalledTimes(1);
+    expect(interaction.editReply).toHaveBeenCalledTimes(1);
+    expect(_test.isOnCooldown(interaction.user.id)).toBe(false);
+    expect(mockDownloadAndUpload).not.toHaveBeenCalled();
+    expect(mockUploadJsonToConnector).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
+  });
+
+  test('audits a saved Add Recipients expiry rejection before mint or dispatch', async () => {
+    mockDb.getSendConfig.mockResolvedValueOnce({ expires_in: 'bogus' });
+    const result = await handleAddRecipients('send-1', makeUsersCollection([{ id: 'u1', username: 'Alice', bot: false }]), makeInteraction(), 'apikey');
+    expect(result.msg).toMatch(/saved expiry is invalid/);
+    expect(logger.audit).toHaveBeenCalledWith('dispatch_blocked', { send_id: 'send-1', reason: 'invalid_expires_in' });
+    expect(logger.audit).toHaveBeenCalledTimes(1);
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockSendDM).not.toHaveBeenCalled();
+  });
+});
+
+describe('Connector upload-size rejection reaches Discord (#1373)', () => {
+  it.each([['initial send', true], ['add recipients', true], ['initial send', false], ['add recipients', false]])('%s handles the real connector response (known size=%s)', async (path, knownSize) => {
+    const realConnector = jest.requireActual('../src/connector');
+    const originalFetch = globalThis.fetch;
+    const interaction = makeInteraction();
+    globalThis.fetch = jest.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, headers: { get: () => '8' }, arrayBuffer: async () => new ArrayBuffer(8) })
+      .mockResolvedValueOnce({ ok: false, status: 400, text: async () => JSON.stringify({
+        success: false, error: knownSize ? 'File too large, max 7MB' : 'raw-upstream-secret unknown error', token: 'raw-upstream-secret',
+      }) });
+    mockDownloadAndUpload.mockImplementationOnce((...args) => realConnector.downloadAndUpload(...args));
+    let message;
+    try {
+      if (path === 'initial send') {
+        await executeSendPipeline(interaction, makePipelineParams());
+        message = interaction.editReply.mock.calls.at(-1)[0].content;
+      } else {
+        mockDb.getSendConfig.mockResolvedValueOnce({
+          connector_resource_id: 'res-1', expires_in: '30m',
+          attachment_url: 'https://cdn.discordapp.com/x.png',
+          attachment_name: 'x.png', attachment_content_type: 'image/png',
+        });
+        const result = await handleAddRecipients('send-size', makeUsersCollection([{ id: 'u1', username: 'Alice', bot: false }]), interaction, 'apikey');
+        message = result.msg;
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    if (knownSize) expect(message).toMatch(/exceeds.*upload size limit.*smaller file/i);
+    else expect(message).toMatch(/Failed to (create|prepare) links/);
+    expect(message).not.toContain('7MB');
+    expect(message).not.toContain('raw-upstream-secret');
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain('raw-upstream-secret');
+    expect(mockMintLinks).not.toHaveBeenCalled();
+  });
 });

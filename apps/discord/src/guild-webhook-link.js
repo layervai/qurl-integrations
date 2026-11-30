@@ -38,9 +38,9 @@ function bridgeUrl() {
 
 // Even a newly created subscription may already have a sibling reference.
 // Keep it until the durable worker can claim deletion against the reference set.
-async function deferSubscriptionCleanup({ apiKey, webhookId, webhookOwnerId, guildId }) {
+async function deferSubscriptionCleanup({ apiKey, webhookId, webhookOwnerId, webhookSecret, guildId }) {
   try {
-    await db.enqueueGuildWebhookCleanup({ apiKey, webhookId, webhookOwnerId, guildId });
+    await db.enqueueGuildWebhookCleanup({ apiKey, webhookId, webhookOwnerId, webhookSecret, guildId });
   } catch (err) {
     logger.warn('Webhook cleanup could not be queued; operator reconciliation required', {
       guildId, errorType: err?.name || 'unknown',
@@ -93,8 +93,12 @@ async function linkGuildWebhookSubscription({ guildId, apiKey, descriptionContex
   // this also works on gateway-only processes and in the backfill script,
   // neither of which starts the HTTP registry scan.
   let matchedDefaultOwnerId;
+  let connectorBinding;
   try {
-    matchedDefaultOwnerId = await subs.resolveDefaultOwnerForApiKey(apiKey, { bridgeUrl: bridgeUrl() });
+    connectorBinding = await subs.resolveConnectorOwnerForApiKey(guildId, apiKey, bridgeUrl());
+    if (!connectorBinding) {
+      matchedDefaultOwnerId = await subs.resolveDefaultOwnerForApiKey(apiKey, { bridgeUrl: bridgeUrl() });
+    }
   } catch (err) {
     logger.warn('Per-guild webhook owner resolution failed', {
       error: err?.message, guildId,
@@ -104,6 +108,26 @@ async function linkGuildWebhookSubscription({ guildId, apiKey, descriptionContex
       error_code: err?.code || err?.name || 'unknown',
     });
     return { ok: false, reason: LINK_RESULTS.REGISTER_FAILED };
+  }
+
+  if (connectorBinding) {
+    try {
+      await db.setGuildDefaultWebhookOwner(guildId, {
+        webhookOwnerId: connectorBinding.ownerId,
+        expectedDefaultWebhookSecret: connectorBinding.webhookSecret,
+        expectedApiKey: apiKey,
+      });
+      subs.upsertGuild({ guildId, ...connectorBinding });
+    } catch (err) {
+      auditLinkFailure(guildId, LINK_RESULTS.PERSIST_FAILED, {
+        stage: 'connector-owner-persist', error_code: err?.code || err?.name || 'unknown',
+      });
+      return { ok: false, reason: LINK_RESULTS.PERSIST_FAILED };
+    }
+    logger.audit(AUDIT_EVENTS.QURL_WEBHOOK_SUBSCRIPTION_REGISTERED, {
+      guild_id: guildId, action: WEBHOOK_ACTIONS.REUSED, connector_owner: true,
+    });
+    return { ok: true, action: WEBHOOK_ACTIONS.REUSED };
   }
 
   if (matchedDefaultOwnerId) {
@@ -188,7 +212,7 @@ async function linkGuildWebhookSubscription({ guildId, apiKey, descriptionContex
 
   const { webhookId, secret, action, ownerId: webhookOwnerId } = registered;
   if (typeof webhookOwnerId !== 'string' || !webhookOwnerId) {
-    const cleanup = deferSubscriptionCleanup({ apiKey, webhookId, webhookOwnerId, guildId });
+    const cleanup = deferSubscriptionCleanup({ apiKey, webhookId, webhookOwnerId, webhookSecret: secret, guildId });
     logger.warn('Per-guild webhook ownerId missing from registrar response; cleanup deferred', {
       guildId, webhookId, action,
     });
@@ -204,7 +228,7 @@ async function linkGuildWebhookSubscription({ guildId, apiKey, descriptionContex
       webhookOwnerId,
     });
   } catch (err) {
-    const cleanup = deferSubscriptionCleanup({ apiKey, webhookId, webhookOwnerId, guildId });
+    const cleanup = deferSubscriptionCleanup({ apiKey, webhookId, webhookOwnerId, webhookSecret: secret, guildId });
     // ConditionalCheckFailedException from
     // setGuildWebhookSubscription's attribute_exists(qurl_api_key)
     // guard means setGuildApiKey wasn't called first (or its row

@@ -48,7 +48,7 @@ func TestRefusedJobCanBeReplacedWithoutServingResources(t *testing.T) {
 	if _, err := client.SetOverlay(t.Context(), map[string]map[string]string{}); !errors.Is(err, ErrJobRefused) {
 		t.Fatalf("overlay: %v", err)
 	}
-	controller, err := NewJobController(dir, filepath.Join(dir, "logs"), "2.4.0", "https://api.sandbox.layerv.xyz", GroupModeSingle, connectorstate.RuntimeSupervisionNative, testHubResolver, nil)
+	controller, err := NewJobController(dir, filepath.Join(dir, "logs"), "2.4.0", "https://api.sandbox.example.test", GroupModeSingle, connectorstate.RuntimeSupervisionNative, testHubResolver, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestRefusedJobCanBeReplacedWithoutServingResources(t *testing.T) {
 
 func TestStartingNativeOwnerPublishesRuntimeHint(t *testing.T) {
 	dir := shortTempDir(t)
-	controller, err := NewJobController(dir, filepath.Join(dir, "logs"), "2.4.0", "https://api.sandbox.layerv.xyz", GroupModeSingle, connectorstate.RuntimeSupervisionNative, testHubResolver, nil)
+	controller, err := NewJobController(dir, filepath.Join(dir, "logs"), "2.4.0", "https://api.sandbox.example.test", GroupModeSingle, connectorstate.RuntimeSupervisionNative, testHubResolver, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
