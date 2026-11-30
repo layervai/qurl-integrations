@@ -92,6 +92,7 @@ jest.mock('../src/store', () => {
   return {
     recordQURLSend: jest.fn(),
     recordQURLSendBatch: jest.fn(),
+    getSendRecipient: jest.fn().mockResolvedValue(undefined),
     updateSendDMStatus: jest.fn(),
     markSendDMDelivered: jest.fn(),
     getRecentSends: jest.fn(() => []),
@@ -1059,6 +1060,7 @@ describe('handleAddRecipients', () => {
       saveSendConfig: jest.fn(),
       recordQURLSend: jest.fn(),
       recordQURLSendBatch: jest.fn(),
+    getSendRecipient: jest.fn().mockResolvedValue(undefined),
       updateSendDMStatus: jest.fn(),
       markSendDMDelivered: jest.fn(),
       getRecentSends: jest.fn(() => []),

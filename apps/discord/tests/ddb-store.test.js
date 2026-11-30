@@ -1243,15 +1243,23 @@ describe('qurl sends', () => {
       expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(1);
       const input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
       expect(input.Key).toEqual({ send_id: 's1', recipient_discord_id: 'rcpt' });
-      expect(input.ConditionExpression).toBe('attribute_exists(send_id)');
+      expect(input.ConditionExpression).toBe('attribute_exists(send_id) AND attribute_not_exists(retry_claim_id)');
       expect(input.ExpressionAttributeValues).toEqual(expectedValues);
+    });
+
+    test('a retry result must match its current claim', async () => {
+      ddbMock.on(UpdateCommand).resolves({});
+      await store[method](...args, 'current-claim');
+      const input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
+      expect(input.ConditionExpression).toBe('attribute_exists(send_id) AND retry_claim_id = :claim');
+      expect(input.ExpressionAttributeValues).toEqual({ ...expectedValues, ':claim': 'current-claim' });
     });
 
     test('a missing recipient is a quiet no-op without a fallback upsert', async () => {
       ddbMock.on(UpdateCommand).rejects(Object.assign(new Error('missing row'), { name: 'ConditionalCheckFailedException' }));
       await expect(store[method](...args)).resolves.toBeUndefined();
       expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(1);
-      expect(logger.debug).toHaveBeenCalledWith(`${method}: recipient row no longer exists`);
+      expect(logger.debug).toHaveBeenCalledWith(`${method}: recipient row changed or no longer exists`);
     });
 
     test('real storage failures still reach the dispatch persistence handler', async () => {
@@ -2908,5 +2916,44 @@ describe('live credentials never use the plaintext fallback (#190)', () => {
     await expect(write()).rejects.toThrow('KEY_ENCRYPTION_KEY is required');
     expect(mockEncrypt).toHaveBeenCalledWith('synthetic-live-secret');
     expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+});
+
+describe('failed recipient retry claims', () => {
+  const prior = { send_id: 'send', recipient_discord_id: 'recipient', sender_discord_id: 'sender',
+    dm_status: 'failed', qurl_id: 'retained-id', qurl_link: 'https://synthetic.invalid/retained',
+    resource_id: 'resource', resource_type: 'file', expires_at: 4000000000 };
+  const retry = { sendId: 'send', recipientDiscordId: 'recipient', senderDiscordId: 'sender',
+    qurlId: prior.qurl_id, qurlLink: prior.qurl_link, resourceId: prior.resource_id,
+    resourceType: prior.resource_type, expiresAt: prior.expires_at, retryOf: prior, retryClaimId: 'retry-claim' };
+  test('retries at capacity claim the exact failed row without inserting or incrementing', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: { sender_discord_id: 'sender', recipient_count: 50 } });
+    ddbMock.on(TransactWriteCommand).resolves({});
+    await store.recordQURLSendBatch([retry], { requireSendConfigUnrevoked: true, maxRecipients: 50 });
+    const items = ddbMock.commandCalls(TransactWriteCommand)[0].args[0].input.TransactItems;
+    expect(items).toHaveLength(2);
+    expect(items[0].Update.ExpressionAttributeValues[':adding']).toBe(0);
+    expect(items[1].Update.ExpressionAttributeValues).toEqual({ ':sender': 'sender', ':failed': 'failed',
+      ':pending': 'pending', ':claim': 'retry-claim', ':qid': prior.qurl_id, ':link': prior.qurl_link,
+      ':resource': prior.resource_id, ':type': prior.resource_type, ':expiry': prior.expires_at });
+    expect(items[1]).not.toHaveProperty('Put');
+  });
+  test.each([
+    { retryOf: { ...prior, dm_status: 'sent' } },
+    { qurlLink: 'https://synthetic.invalid/replaced' },
+    { senderDiscordId: 'other' },
+  ])('rejects altered retry authority before storage: %j', async changes => {
+    await expect(store.recordQURLSendBatch([{ ...retry, ...changes }],
+      { requireSendConfigUnrevoked: true, maxRecipients: 50 })).rejects.toThrow('exact failed recipient');
+    expect(ddbMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+  });
+  test('retry cannot use the unguarded write path', async () => {
+    await expect(store.recordQURLSendBatch([retry])).rejects.toThrow('guarded send');
+    expect(ddbMock.commandCalls(BatchWriteCommand)).toHaveLength(0);
+  });
+  test('recipient lookup is strong and refuses another sender', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: prior });
+    await expect(store.getSendRecipient('send', 'recipient', 'other')).rejects.toThrow('ownership');
+    expect(ddbMock.commandCalls(GetCommand)[0].args[0].input.ConsistentRead).toBe(true);
   });
 });

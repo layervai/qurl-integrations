@@ -1118,7 +1118,7 @@ function buildRevokedDMPayload({ senderAlias }) {
 // + handleAddRecipients both honor this — recordQURLSendBatch awaits
 // completion (with an early-
 // return on throw) before the batchSettled dispatch loop starts.
-async function persistDispatchResult(sendId, recipientDiscordId, result) {
+async function persistDispatchResult(sendId, recipientDiscordId, result, retryClaimId) {
   // Wraps the DDB call so a write failure can't propagate up as a
   // failed dispatch. `delivered` ⇒ the DM is real and the operator
   // should still see this recipient as reached.
@@ -1137,7 +1137,7 @@ async function persistDispatchResult(sendId, recipientDiscordId, result) {
 
   if (result.ok === true && result.channelId && result.messageId) {
     await persist(
-      () => db.markSendDMDelivered(sendId, recipientDiscordId, result.channelId, result.messageId),
+      () => db.markSendDMDelivered(sendId, recipientDiscordId, result.channelId, result.messageId, ...(retryClaimId ? [retryClaimId] : [])),
       true,
     );
     return;
@@ -1156,7 +1156,7 @@ async function persistDispatchResult(sendId, recipientDiscordId, result) {
       hasMessageId: Boolean(result.messageId),
     });
     await persist(
-      () => db.updateSendDMStatus(sendId, recipientDiscordId, DM_STATUS.SENT),
+      () => db.updateSendDMStatus(sendId, recipientDiscordId, DM_STATUS.SENT, ...(retryClaimId ? [retryClaimId] : [])),
       true,
     );
     return;
@@ -1164,7 +1164,7 @@ async function persistDispatchResult(sendId, recipientDiscordId, result) {
   // sendDM failed — the DM is not real. A bookkeeping error here is
   // strictly a dropped status update; the recipient was never reached.
   await persist(
-    () => db.updateSendDMStatus(sendId, recipientDiscordId, DM_STATUS.FAILED),
+    () => db.updateSendDMStatus(sendId, recipientDiscordId, DM_STATUS.FAILED, ...(retryClaimId ? [retryClaimId] : [])),
     false,
   );
 }
@@ -3057,18 +3057,46 @@ async function handleAddRecipients(sendId, usersSource, originalInteraction, api
   // to an array while excluding bots and the sender before dispatch.
   // Resolve potentially slow picker work only after the stored-state gates pass.
   const usersCollection = typeof usersSource === 'function' ? await usersSource() : usersSource;
-  const newRecipients = [...usersCollection
+  const selectedRecipients = [...usersCollection
     .filter(u => !u.bot && u.id !== senderDiscordId)
     .values()];
   // {id, username} returned on every path after this point so the
   // caller can extend its recipients[] after a successful add. Most
   // non-revoked failure paths return it for contract consistency; revoked
   // paths return [] so the post-revoke render cannot show phantom grants.
-  const resolvedRecipients = newRecipients.map(u => ({ id: u.id, username: u.username }));
+  const resolvedRecipients = selectedRecipients.map(u => ({ id: u.id, username: u.username }));
 
-  if (newRecipients.length === 0) {
+  if (selectedRecipients.length === 0) {
     return { msg: 'No valid recipients selected (bots and yourself are excluded).', newLinks: [], delivered: 0, failed: 0, newRecipients: resolvedRecipients };
   }
+
+  if (!ddbSendConfigGuardFitsTransaction(selectedRecipients.map(() => ({ sendId })))) {
+    return { msg: 'Cannot add recipients — too many recipients selected. Try fewer recipients.',
+      newLinks: [], newRecipients: [], delivered: 0, failed: 0 };
+  }
+  const retryRows = new Map();
+  try {
+    const priorRows = await batchSettled(selectedRecipients,
+      recipient => db.getSendRecipient(sendId, recipient.id, senderDiscordId), 5);
+    for (let i = 0; i < selectedRecipients.length; i++) {
+      const result = priorRows[i];
+      if (result.status === 'rejected') throw result.reason;
+      const prior = result.value;
+      if (!prior) continue;
+      if (prior.dm_status !== DM_STATUS.FAILED || typeof prior.qurl_link !== 'string' || !prior.qurl_link
+          || typeof prior.qurl_id !== 'string' || !prior.qurl_id
+          || !Number.isSafeInteger(prior.expires_at) || prior.expires_at <= Math.floor(Date.now() / 1000)) {
+        return { msg: 'A selected person already has a delivered, pending, or expired link. Choose new recipients or create a new send.',
+          newLinks: [], newRecipients: [], delivered: 0, failed: 0 };
+      }
+      retryRows.set(selectedRecipients[i].id, prior);
+    }
+  } catch (err) {
+    logger.warn('Could not check saved recipient delivery state', { sendId, errorName: err?.name });
+    return { msg: 'Could not check the saved delivery state. Try again later.',
+      newLinks: [], newRecipients: [], delivered: 0, failed: 0 };
+  }
+  const newRecipients = selectedRecipients.filter(recipient => !retryRows.has(recipient.id));
 
   if (Number.isSafeInteger(sendConfig.recipient_count)
       && sendConfig.recipient_count + newRecipients.length > config.QURL_SEND_MAX_RECIPIENTS) {
@@ -3081,6 +3109,12 @@ async function handleAddRecipients(sendId, usersSource, originalInteraction, api
   // Create new qURL links for each resource type in the send config
   // recipientLinks[recipientId] = [{ qurlLink, resourceId, resType, label }]
   const recipientLinks = {};
+  for (const [recipientId, prior] of retryRows) {
+    recipientLinks[recipientId] = [{ retryClaimId: crypto.randomUUID(), qurlLink: prior.qurl_link, qurlId: prior.qurl_id,
+      resourceId: prior.resource_id, resType: prior.resource_type, expiresAt: prior.expires_at,
+      label: prior.resource_type === RESOURCE_TYPES.FILE
+        ? `File (${sanitizeFilename(sendConfig.attachment_name || 'file')})` : sendConfig.location_name || 'Google Maps' }];
+  }
   // connector_resource_id exists for file AND location sends because maps are
   // uploaded as JSON resources before minting. Classify by the persisted
   // payload shape instead, or a location send would look like a mixed send and
@@ -3131,7 +3165,7 @@ async function handleAddRecipients(sendId, usersSource, originalInteraction, api
   // lands kind=null, which is discoverable in CloudWatch.
   let activeKind = null;
   try {
-    if (hasFile) {
+    if (hasFile && newRecipients.length > 0) {
       activeKind = 'file';
       // Resolve the retained attachment through the connector, then reuse
       // its returned resource for every mint batch.
@@ -3241,7 +3275,7 @@ async function handleAddRecipients(sendId, usersSource, originalInteraction, api
       }
       preparedKinds.push('file');
     }
-    if (hasLocation) {
+    if (hasLocation && newRecipients.length > 0) {
       activeKind = 'location';
       const locPayload = { type: 'google-map', url: sendConfig.actual_url, name: sendConfig.location_name || 'Google Maps Location' };
       const firstUpload = await uploadJsonToConnector(locPayload, 'location.json', apiKey, inheritedDestruct);
@@ -3317,6 +3351,7 @@ async function handleAddRecipients(sendId, usersSource, originalInteraction, api
     for (const link of links) {
       batchSends.push({
         sendId, senderDiscordId, recipientDiscordId: rid, resourceId: link.resourceId,
+        ...(retryRows.has(rid) ? { retryOf: retryRows.get(rid), retryClaimId: link.retryClaimId } : {}),
         resourceType: link.resType, qurlLink: link.qurlLink,
         // qurl_id threads through addRecipients the same way it does
         // through executeSendPipeline — needed for the qurl.expired
@@ -3332,13 +3367,14 @@ async function handleAddRecipients(sendId, usersSource, originalInteraction, api
       });
     }
   }
+  const freshBatchSends = batchSends.filter(send => !send.retryOf);
   if (!ddbSendConfigGuardFitsTransaction(batchSends)) {
     logger.error('addRecipients refused oversized guarded write before DDB persistence', {
       sendId,
       send_count: batchSends.length,
       txn_actions: ddbSendConfigGuardActionCount(batchSends),
     });
-    await cleanupFreshMintedLinks(batchSends, apiKey, sendId, {
+    await cleanupFreshMintedLinks(freshBatchSends, apiKey, sendId, {
       rowsMayHavePersisted: false,
       reason: 'pre_persistence_oversized_batch',
     });
@@ -3356,7 +3392,7 @@ async function handleAddRecipients(sendId, usersSource, originalInteraction, api
     await db.recordQURLSendBatch(batchSends, { requireSendConfigUnrevoked: true, maxRecipients: config.QURL_SEND_MAX_RECIPIENTS });
   } catch (err) {
     if (err?.code === 'SEND_RECIPIENT_EXISTS') {
-      await cleanupFreshMintedLinks(batchSends, apiKey, sendId, {
+      await cleanupFreshMintedLinks(freshBatchSends, apiKey, sendId, {
         rowsMayHavePersisted: false, reason: 'recipient_exists',
       });
       return {
@@ -3365,7 +3401,7 @@ async function handleAddRecipients(sendId, usersSource, originalInteraction, api
       };
     }
     if (err?.code === 'SEND_RECIPIENT_LIMIT') {
-      await cleanupFreshMintedLinks(batchSends, apiKey, sendId, {
+      await cleanupFreshMintedLinks(freshBatchSends, apiKey, sendId, {
         rowsMayHavePersisted: false, reason: 'recipient_limit',
       });
       return {
@@ -3377,7 +3413,7 @@ async function handleAddRecipients(sendId, usersSource, originalInteraction, api
       logger.warn('recordQURLSendBatch refused Add Recipients for revoked send', {
         sendId, error: err.message, linkCount: batchSends.length,
       });
-      await cleanupFreshMintedLinks(batchSends, apiKey, sendId);
+      await cleanupFreshMintedLinks(freshBatchSends, apiKey, sendId);
       return {
         msg: 'Cannot add recipients — this send has already been revoked.',
         newLinks: [], newRecipients: [],
@@ -3393,7 +3429,7 @@ async function handleAddRecipients(sendId, usersSource, originalInteraction, api
     // retry actually committed but its response was lost, this cleanup can
     // leave rows pointing at deleted resources; that is still fail-closed
     // because no DMs were sent and the qURLs no longer grant access.
-    await cleanupFreshMintedLinks(batchSends, apiKey, sendId, {
+    await cleanupFreshMintedLinks(freshBatchSends, apiKey, sendId, {
       reason: 'guarded_transaction_failed',
     });
     return {
@@ -3408,7 +3444,7 @@ async function handleAddRecipients(sendId, usersSource, originalInteraction, api
   let delivered = 0;
   let failed = 0;
 
-  const dmResults = await batchSettled(newRecipients, async (recipient) => {
+  const dmResults = await batchSettled(selectedRecipients, async (recipient) => {
     const links = recipientLinks[recipient.id];
     // Defensive guard: recipientLinks is populated above for every newRecipient,
     // so reaching this branch means an upstream invariant broke (recipient
@@ -3469,7 +3505,7 @@ async function handleAddRecipients(sendId, usersSource, originalInteraction, api
     }
     // One persist write per recipient regardless of links.length —
     // both store methods key on (send_id, recipient_discord_id).
-    await persistDispatchResult(sendId, recipient.id, result);
+    await persistDispatchResult(sendId, recipient.id, result, links[0]?.retryClaimId);
     return { sent: result.ok === true, username: recipient.username, recipientId: recipient.id };
   }, 5);
 

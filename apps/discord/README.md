@@ -769,7 +769,13 @@ is fatal, while bot image failures are reported as partial applies.
 
 File and location sends upload once per preparation, then mint against the returned resource in requests of at most ten links. Ten is a request size, not a share limit. The current service reports `max_tokens_per_qurl: -1` as a deprecated compatibility field: there is no per-resource qURL cap. Re-uploading identical content can return the same resource and does not reset account usage. Other account limits, access rules and resource status still apply. Structured `quota_exceeded` failures direct users to their account usage; they do not promise that another upload will fix the limit.
 
-Add Recipients still resolves the retained file or location through the connector once before minting. It does not re-upload between batches. If a later mint or persistence step fails, known child links are still revoked before delivery. The standalone load test follows the same single-upload pattern and retains old re-upload counters only to read historical report inputs.
+For new recipients, Add Recipients resolves the retained file or location through the connector once before minting. It does not re-upload between batches. If a later mint or persistence step fails, known child links are still revoked before delivery. The standalone load test follows the same single-upload pattern and retains old re-upload counters only to read historical report inputs.
+
+Failed deliveries can reuse the saved unexpired link. A guarded transaction checks the exact failed row and current send owner/revoke state, then changes delivery status to pending without adding a recipient or minting another link. Concurrent retries have one winner. Delivered, pending, expired, or legacy rows without a saved expiry are not retried automatically. A crash or lost write reply can leave a retry pending; reconcile that row before another attempt. The existing link and recipient count remain intact. Delivery results must match the current retry claim; late results from the initial attempt or an older retry cannot overwrite it.
+
+Before the first retry claim, stop all older delivery writers. A rollback must keep claim-aware status writes. Verify this writer transition separately in production; a normal rolling update alone does not prove that older writers are gone.
+
+Run `DDB_TEST_ENDPOINT=http://127.0.0.1:8000 node scripts/smoke-send-retry.js` from this directory for the local database check. It refuses cloud endpoints, uses fake credentials, and deletes its disposable tables. CI runs it in the built runtime image.
 
 ### Guild scope in the revoke menu
 

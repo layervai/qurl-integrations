@@ -105,6 +105,7 @@ const mockDb = {
   getRecentSends: jest.fn(() => []),
   getSendResourceIds: jest.fn(() => []),
   getSendItems: jest.fn(() => []),
+  getSendRecipient: jest.fn().mockResolvedValue(undefined),
   markSendRevoking: jest.fn().mockResolvedValue(true),
   markSendRevoked: jest.fn(),
   getSendConfig: jest.fn(),
@@ -256,6 +257,7 @@ async function expectGateAccepts(params, ...gateRejectionRegexes) {
 const POLL_INTERVAL = 15000;
 
 beforeEach(() => {
+  mockDb.getSendRecipient.mockReset().mockResolvedValue(undefined);
   jest.clearAllMocks();
   mockMintLinks.mockReset();
   mockRevokeMintedLinks.mockReset();
@@ -2793,9 +2795,10 @@ describe('executeSendPipeline — Revoke/Add Recipients mutual exclusion (#199)'
     const previousUpload = mockDownloadAndUpload.getMockImplementation();
     const previousMint = mockMintLinks.getMockImplementation();
     const previousConfig = mockDb.getSendConfig.getMockImplementation();
+    const previousRecipient = mockDb.getSendRecipient.getMockImplementation();
     config.QURL_SEND_MAX_RECIPIENTS = cap;
     try {
-      const { collect, makeClick, interaction } = await setupRevocableSend(undefined, null, { initialPartialFailure });
+      const { collect, makeClick, interaction, sendId } = await setupRevocableSend(undefined, null, { initialPartialFailure });
       const humans = [{ id: 'u2', username: 'Bob' }, { id: 'u3', username: 'Carol' }];
       const bot = { id: 'bot-1', username: 'Robot', bot: true };
       const roleUsers = pickedMembers || (overlap ? [{ id: 'u1', username: 'Alice' }, interaction.user, ...humans, bot] : [...humans, bot, interaction.user]);
@@ -2822,6 +2825,10 @@ describe('executeSendPipeline — Revoke/Add Recipients mutual exclusion (#199)'
         revoked_at: revoked ? '2026-11-01T00:00:00Z' : null,
         attachment_url: 'https://cdn.discordapp.com/x.png', attachment_name: 'x.png', attachment_content_type: 'image/png' };
       mockDb.getSendConfig.mockResolvedValue(storedConfig);
+      mockDb.getSendRecipient.mockImplementation(async (_sendId, recipientId) => initialPartialFailure && recipientId === 'u1'
+        ? { send_id: sendId, sender_discord_id: interaction.user.id, recipient_discord_id: 'u1',
+          dm_status: 'failed', qurl_id: 'q_u1', qurl_link: 'https://q.test/u1', resource_id: 'res-initial',
+          resource_type: 'file', expires_at: Math.floor(Date.now() / 1000) + 86400 } : undefined);
       mockDownloadAndUpload.mockResolvedValue({ resource_id: 'res-added', fileBuffer: new ArrayBuffer(8) });
       mockMintLinks.mockImplementation(async (_id, { n }) => Array.from({ length: n }, (_, i) => ({
         expires_at: new Date(Date.now() + 86400000).toISOString(), qurl_link: `https://q.test/role-${i}`, qurl_id: `q_role_${i}`, resource_id: 'res-added',
@@ -2835,6 +2842,7 @@ describe('executeSendPipeline — Revoke/Add Recipients mutual exclusion (#199)'
       mockDownloadAndUpload.mockImplementation(previousUpload);
       mockMintLinks.mockImplementation(previousMint);
       mockDb.getSendConfig.mockImplementation(previousConfig);
+      mockDb.getSendRecipient.mockImplementation(previousRecipient);
     }
   }
 
@@ -2920,14 +2928,15 @@ describe('executeSendPipeline — Revoke/Add Recipients mutual exclusion (#199)'
     const nextClick = makeClick('add');
     nextClick.fetchReply = jest.fn().mockResolvedValue({ awaitMessageComponent: jest.fn().mockResolvedValue(nextSelect) });
     mockDb.getSendConfig.mockResolvedValueOnce(storedConfig);
-    if (partial) {
-      mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-retry', fileBuffer: new ArrayBuffer(8) });
-      mockMintLinks.mockResolvedValueOnce([{ qurl_link: 'https://q.test/retry', qurl_id: 'q_retry', resource_id: 'res-retry', expires_at: new Date(Date.now() + 86400000).toISOString() }]);
-    }
+    if (partial) mockDb.getSendRecipient.mockResolvedValueOnce({
+      send_id: 'send', sender_discord_id: 'sender-1', recipient_discord_id: 'u2', dm_status: 'failed',
+      qurl_id: 'q_role_0', qurl_link: 'https://q.test/role-0', resource_id: 'res-added', resource_type: 'file',
+      expires_at: Math.floor(Date.now() / 1000) + 86400,
+    });
     try {
       await collect(nextClick);
       expect(mockSendDM.mock.calls.map(([id]) => id)).toEqual(partial ? ['u1', 'u2', 'u3', 'u2'] : ['u1', 'u2', 'u3']);
-      expect(mockMintLinks).toHaveBeenCalledTimes(partial ? 3 : 2);
+      expect(mockMintLinks).toHaveBeenCalledTimes(2);
       if (!partial) expect(nextSelect.editReply.mock.calls[0][0].content).toContain('No new recipients');
     } finally {
       clearCooldown('sender-1');
@@ -3952,7 +3961,7 @@ describe('handleAddRecipients — DB failure mid-flow', () => {
     expect(mockSendDM).not.toHaveBeenCalled();
   });
 
-  it('refuses oversized guarded batches before DDB and cleans up freshly minted resources', async () => {
+  it('refuses oversized guarded batches before minting or storage reads', async () => {
     const users = Array.from({ length: 100 }, (_, i) => ({
       id: `u${i}`,
       username: `User ${i}`,
@@ -3983,10 +3992,9 @@ describe('handleAddRecipients — DB failure mid-flow', () => {
     expect(result.newRecipients).toEqual([]);
     expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
     expect(mockSendDM).not.toHaveBeenCalled();
-    expect(mockRevokeMintedLinks).toHaveBeenCalledTimes(10);
-    expect(mockRevokeMintedLinks.mock.calls.map(call => call[0])).toEqual(
-      Array(10).fill('res-0'),
-    );
+    expect(mockRevokeMintedLinks).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDb.getSendRecipient).not.toHaveBeenCalled();
     expect(mockRevokeMintedLinks.mock.calls.every(call => call[0] === 'res-0' && call[1].length === 10)).toBe(true);
   });
 });
@@ -5410,5 +5418,51 @@ describe('Connector upload-size rejection reaches Discord (#1373)', () => {
     expect(message).not.toContain('raw-upstream-secret');
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain('raw-upstream-secret');
     expect(mockMintLinks).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('Add Recipients retries saved failed links', () => {
+  const expiresAt = () => Math.floor(Date.now() / 1000) + 3600;
+  function setupRetry() {
+    const row = { send_id: 'send-1', recipient_discord_id: 'u1', sender_discord_id: 'sender-1',
+      dm_status: 'failed', resource_id: 'res-retained', resource_type: 'file',
+      qurl_id: 'q_retained', qurl_link: 'https://q.test/retained', expires_at: expiresAt() };
+    mockDb.getSendConfig.mockResolvedValue({ resource_type: 'file', connector_resource_id: 'res-retained',
+      expires_in: '30m', recipient_count: 50, attachment_name: 'retained.txt' });
+    mockDb.getSendRecipient.mockResolvedValueOnce(row);
+    mockDb.recordQURLSendBatch.mockResolvedValue(undefined);
+    mockSendDM.mockResolvedValue({ ok: true, channelId: 'dm', messageId: 'message' });
+    return row;
+  }
+  test('retry at capacity uses the retained link, expiry and row without uploading or minting', async () => {
+    const row = setupRetry();
+    const result = await handleAddRecipients('send-1', makeUsersCollection([{ id: 'u1', username: 'Alice' }]), makeInteraction(), 'apikey');
+    expect(result.msg).toBe('Added 1 recipient');
+    expect(result.delivered).toBe(1);
+    expect(mockDownloadAndUpload).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockRevokeMintedLinks).not.toHaveBeenCalled();
+    expect(mockDb.recordQURLSendBatch).toHaveBeenCalledWith([
+      expect.objectContaining({ retryOf: row, qurlLink: row.qurl_link, qurlId: row.qurl_id, expiresAt: row.expires_at }),
+    ], { requireSendConfigUnrevoked: true, maxRecipients: 50 });
+    expect(mockSendDM).toHaveBeenCalledTimes(1);
+    const claimId = mockDb.recordQURLSendBatch.mock.calls[0][0][0].retryClaimId;
+    expect(claimId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(mockDb.markSendDMDelivered).toHaveBeenCalledWith('send-1', 'u1', 'dm', 'message', claimId);
+  });
+  test.each(['SEND_RECIPIENT_EXISTS', 'SEND_CONFIG_REVOKED', 'unconfirmed'])('a rejected retry claim (%s) never revokes the retained link or sends a DM', async code => {
+    setupRetry();
+    mockDb.recordQURLSendBatch.mockRejectedValueOnce(Object.assign(new Error('claim failed'), { code }));
+    const result = await handleAddRecipients('send-1', makeUsersCollection([{ id: 'u1', username: 'Alice' }]), makeInteraction(), 'apikey');
+    expect(result.delivered).toBe(0);
+    expect(mockRevokeMintedLinks).not.toHaveBeenCalled();
+    expect(mockSendDM).not.toHaveBeenCalled();
+  });
+  test.each(['pending', 'sent'])('a %s delivery cannot be claimed for retry', async status => {
+    const row = setupRetry(); row.dm_status = status;
+    await handleAddRecipients('send-1', makeUsersCollection([{ id: 'u1', username: 'Alice' }]), makeInteraction(), 'apikey');
+    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
+    expect(mockSendDM).not.toHaveBeenCalled();
   });
 });
