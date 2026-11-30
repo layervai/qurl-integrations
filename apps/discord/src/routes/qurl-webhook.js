@@ -60,7 +60,7 @@ const badSigLimiter = createBadSigLimiter({ max: 30, windowMs: 60_000 });
 // ceiling (ten owner budgets) also catches rotating bogus owners. Both limits
 // run only after an unknown-owner result, so registered NAT siblings bypass them.
 // shortcut: budgets are process-local; add shared coordination if fleet-wide limits are required.
-// At 10k tracked tuples, every unseen unknown tuple gets 429 until sweep frees space (up to 7 min).
+// At 10k tracked tuples, every unseen unknown tuple gets 429 until sweep frees space; a sustained flood can hold the map full.
 const unknownOwnerLimiter = createBadSigLimiter({ max: 150, windowMs: 60_000, preserveAtCapacity: true });
 const unknownOwnerIpLimiter = createBadSigLimiter({ max: 1500, windowMs: 60_000 });
 
