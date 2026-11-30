@@ -237,6 +237,8 @@ const AUDIT_EVENTS = {
   // An empty send emits neither event; partial revokes stay retryable.
   REVOKE_SUCCESS: 'revoke_success',
   REVOKE_FAILED: 'revoke_failed',
+  // Explicit owner acknowledgement; this event never means deletion succeeded.
+  REVOKE_ACKNOWLEDGED: 'revoke_acknowledged',
 
 
   // Emitted by gateway-health.js on every /health response that
