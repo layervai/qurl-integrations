@@ -131,6 +131,8 @@ const {
 // floor. Sub-threshold sends stay quiet at the default `INFO` level
 // so log volume tracks operational importance.
 const LARGE_SEND_RECIPIENT_FLOOR = 1000;
+const CONNECTOR_UPLOAD_SIZE_MESSAGE = 'This file exceeds the Connector upload size limit. Use a smaller file.';
+
 function largeSendThreshold() {
   // `half || 1` floors the threshold at 1 so a pathologically-low cap
   // override (e.g., cap=1 → floor(0.5)=0) doesn't make `>= 0` always
@@ -2073,6 +2075,9 @@ async function executeSendPipeline(interaction, {
     // after a return-from-catch, and `releaseSlot` is idempotent via
     // the `fileSendSlotClaimed` flag. Dropping the duplicate call here
     // keeps the single-release-path invariant visible at a glance.
+    if (resourceType === RESOURCE_TYPES.FILE && error.apiCode === 'upload_too_large') {
+      return interaction.editReply({ content: CONNECTOR_UPLOAD_SIZE_MESSAGE });
+    }
     if (error.apiCode === 'quota_exceeded') {
       return interaction.editReply({
         content: "Couldn't create links because an account limit was reached. Check your qURL account usage before trying again.",
@@ -3115,11 +3120,13 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
         // Only a permanent CDN response implies the source is unavailable.
         // Network, connector upload, and mint failures can be retried.
         const isExpired = [403, 404, 410].includes(err.cdnStatus);
-        const msg = isExpired
-          ? 'Original attachment is no longer available. Please create a new send.'
-          : err.apiCode === 'quota_exceeded'
-            ? 'An account limit was reached. Check your qURL account usage before adding recipients.'
-            : 'Failed to prepare links. Please try again, or create a new send if the issue persists.';
+        const msg = err.apiCode === 'upload_too_large'
+          ? CONNECTOR_UPLOAD_SIZE_MESSAGE
+          : isExpired
+            ? 'Original attachment is no longer available. Please create a new send.'
+            : err.apiCode === 'quota_exceeded'
+              ? 'An account limit was reached. Check your qURL account usage before adding recipients.'
+              : 'Failed to prepare links. Please try again, or create a new send if the issue persists.';
         logger.error('addRecipients file re-upload failed', {
           sendId,
           error: err.message,
