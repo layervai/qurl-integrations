@@ -15,7 +15,7 @@ func TestPolicyLegacyTransferDynamoDBLocal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	const team, channel = "TOLDOWNER", "COLDOWNER"
-	if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}, testOwnerSlackID); err != nil {
+	if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := client.UpdateItem(ctx, &dynamodb.UpdateItemInput{TableName: aws.String(store.WorkspaceMappingsName), Key: map[string]ddbtypes.AttributeValue{attrSlackTeamID: stringAttr(team)}, UpdateExpression: aws.String("REMOVE policy_generation, policy_installation")}); err != nil {
@@ -50,7 +50,7 @@ func TestPolicyLegacyTransferDynamoDBLocal(t *testing.T) {
 	if err := store.ExposeResourceToChannel(authorization.Context(ctx), team, channel, "r_stale"); err == nil {
 		t.Fatal("pre-transfer authority wrote a policy")
 	}
-	allowed, err := store.AllowedResourceIDsForChannel(ctx, team, channel)
+	allowed, err := store.ChannelScopedResourceIDs(ctx, team, channel)
 	if err != nil || len(allowed) != 2 {
 		t.Fatalf("legacy transfer lost configuration: %v %v", allowed, err)
 	}
@@ -70,7 +70,7 @@ func TestPolicyLegacyTransferRaceDynamoDBLocal(t *testing.T) {
 			const team = "TOLDCHANG"
 			bind := func() {
 				t.Helper()
-				if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}, testOwnerSlackID); err != nil {
+				if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}); err != nil {
 					t.Fatal(err)
 				}
 			}

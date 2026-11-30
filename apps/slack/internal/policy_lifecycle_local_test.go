@@ -32,7 +32,7 @@ func TestPolicySignedLifecycleDynamoDBLocal(t *testing.T) {
 			const team = "TLIFEC01"
 			bind := func() {
 				t.Helper()
-				if err := store.BindWorkspace(ctx, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: testAdminOwnerID}, testAdminOwnerID); err != nil {
+				if err := bindHandlerPolicyAdmin(ctx, store, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: testAdminOwnerID}, testAdminOwnerID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -143,7 +143,7 @@ func TestPolicySignedLifecycleDynamoDBLocal(t *testing.T) {
 				t.Fatalf("completed worker retained old policies: %v %v", oldRows, err)
 			}
 			if scenario != "late write before worker" {
-				freshRows, err := store.AllowedResourceIDsForChannel(ctx, team, "CFRESH")
+				freshRows, err := store.ChannelScopedResourceIDs(ctx, team, "CFRESH")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -154,7 +154,7 @@ func TestPolicySignedLifecycleDynamoDBLocal(t *testing.T) {
 			if err := store.ExposeResourceToChannel(old.Context(ctx), team, "CAFTER", "r_after"); err == nil {
 				t.Fatal("old authorization wrote after lifecycle completion")
 			}
-			after, err := store.AllowedResourceIDsForChannel(ctx, team, "CAFTER")
+			after, err := store.ChannelScopedResourceIDs(ctx, team, "CAFTER")
 			if err != nil || len(after) != 0 {
 				t.Fatal("old worker recreated policy after cleanup")
 			}

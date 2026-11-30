@@ -40,7 +40,7 @@ func TestPolicyRevokeHandlerDynamoDBLocal(t *testing.T) {
 				t.Fatal(err)
 			}
 			const team, channel = "TRETRY001", "CRETRY001"
-			if err := store.BindWorkspace(ctx, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: testAdminOwnerID}, testAdminOwnerID); err != nil {
+			if err := bindHandlerPolicyAdmin(ctx, store, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: testAdminOwnerID}, testAdminOwnerID); err != nil {
 				t.Fatal(err)
 			}
 			actor, err := store.AuthorizePolicyWrite(ctx, team, testAdminOwnerID)

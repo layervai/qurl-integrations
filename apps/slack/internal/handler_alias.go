@@ -32,6 +32,8 @@ import (
 // existing PK/SK; no GSI, no SK reshape, no data migration (the table
 // is empty pending Slack bot sandbox deploy).
 type AliasStore interface {
+	// LookupChannelAliasConsistent reads the current binding; missing is not an error.
+	LookupChannelAliasConsistent(ctx context.Context, teamID, channelID, aliasName string) (resourceID string, found bool, err error)
 	// BindChannelAlias atomically binds aliasName→resourceID on
 	// (teamID, channelID). Implementations issue a DynamoDB UpdateItem
 	// `SET alias_bindings.#a = :rid` with
@@ -277,24 +279,23 @@ func (h *Handler) aliasValidate(w http.ResponseWriter, values url.Values, verb s
 // qurl-service before the DDB write, so it runs on [runAsync]'s own ctx
 // (~25s) and calls [aliasValidate] directly — it never needs the sync
 // timer this helper layers on.
-func (h *Handler) aliasPreamble(w http.ResponseWriter, values url.Values, verb string) (ctx context.Context, cancel context.CancelFunc, teamID, channelID string, ok bool) {
+func (h *Handler) aliasPreamble(requestCtx context.Context, w http.ResponseWriter, values url.Values, verb string) (ctx context.Context, cancel context.CancelFunc, teamID, channelID string, ok bool) {
 	cancel = func() {}
 	teamID, channelID, ok = h.aliasValidate(w, values, verb)
 	if !ok {
 		return
 	}
-	ctx, cancel = context.WithTimeout(h.baseCtx, aliasSyncTimeout)
+	ctx, cancel = context.WithTimeout(requestCtx, aliasSyncTimeout)
 	return
 }
 
-// requireAliasAdminGate checks store configuration and captures current admin
-// authority before alias resolution or a worker handoff. A false result means
-// the denial has already been written to the response.
-func (h *Handler) requireAliasAdminGate(w http.ResponseWriter, teamID string, values url.Values, action AdminAction) (slackdata.PolicyAuthorization, bool) {
+// requireAliasAdminGate captures admin authority before resolution or a worker handoff.
+// A false result means the denial has already been written.
+func (h *Handler) requireAliasAdminGate(requestCtx context.Context, w http.ResponseWriter, teamID string, values url.Values, action AdminAction) (slackdata.PolicyAuthorization, bool) {
 	if !h.requireAdminStoreSync(w) {
 		return slackdata.PolicyAuthorization{}, false
 	}
-	return h.requirePolicyAdminSync(w, teamID, strings.TrimSpace(values.Get(fieldUserID)), action)
+	return h.requirePolicyAdminSync(requestCtx, w, teamID, strings.TrimSpace(values.Get(fieldUserID)), action)
 }
 
 // handleSetAlias routes `/qurl-admin set-alias $<alias> <target>`.
@@ -317,7 +318,7 @@ func (h *Handler) requireAliasAdminGate(w http.ResponseWriter, teamID string, va
 // Slug targets do a qurl-service lookup before the DDB write, so they
 // ack immediately and post the final result (ephemerally — admin-verb
 // feedback is admin-only) via response_url.
-func (h *Handler) handleSetAlias(w http.ResponseWriter, values url.Values) {
+func (h *Handler) handleSetAlias(requestCtx context.Context, w http.ResponseWriter, values url.Values) {
 	text := strings.TrimSpace(values.Get(fieldText))
 	rest := stripSetAliasPrefix(text)
 
@@ -349,7 +350,7 @@ func (h *Handler) handleSetAlias(w http.ResponseWriter, values url.Values) {
 	// the usage reply rather than a bare denial. The gate's guarantee is "no
 	// slug resolve or store mutation before the admin check," not "no parser
 	// feedback to non-admins."
-	authorization, allowed := h.requireAliasAdminGate(w, teamID, values, AdminActionSetAlias)
+	authorization, allowed := h.requireAliasAdminGate(requestCtx, w, teamID, values, AdminActionSetAlias)
 	if !allowed {
 		return
 	}
@@ -389,7 +390,22 @@ func (h *Handler) resolveAndBindTunnelSlugAlias(ctx context.Context, log *slog.L
 }
 
 func (h *Handler) resolveAndBindTunnelSlugAliasResult(ctx context.Context, log *slog.Logger, teamID, channelID, alias, slug string) actionCoreResult {
+	// Avoid upstream lookup for known duplicates; the conditional bind still owns races.
+	_, found, err := h.aliasStore.LookupChannelAliasConsistent(ctx, teamID, channelID, alias)
+	if reply := policyMutationReply(err); reply != "" {
+		return newActionCoreResult(false, reply, reply)
+	}
+	if err != nil {
+		log.Error("setalias precheck failed", "error", err, "team_id", teamID, "channel_id", channelID, "alias", alias)
+		return newActionCoreResult(false, "Failed to update alias. Please try again.", "Alias could not be updated.")
+	}
+	if found {
+		return aliasAlreadyBoundResult(alias)
+	}
 	resourceID, err := h.resolveTunnelSlugAliasTarget(ctx, teamID, slug)
+	if reply := policyMutationReply(err); reply != "" {
+		return newActionCoreResult(false, reply, reply)
+	}
 	if err != nil {
 		log.Error("setalias tunnel slug target resolution failed", "error", err, "team_id", teamID, "channel_id", channelID, "alias", alias, "slug", slug)
 		if errors.Is(err, errTunnelSlugNotFound) {
@@ -406,12 +422,11 @@ func (h *Handler) resolveAndBindTunnelSlugAliasResult(ctx context.Context, log *
 	// (not its bound target) to keep the info-disclosure surface
 	// narrow — claude-bot review #5 on the prior single-alias version.
 	err = h.aliasStore.BindChannelAlias(ctx, teamID, channelID, alias, resourceID)
-	if reply := policyMutationReply(err); reply != "" {
-		log.Warn("alias policy scope changed", "error", err, "team_id", teamID, "channel_id", channelID)
-		return newActionCoreResult(false, reply, reply)
-	}
 	if errors.Is(err, slackdata.ErrAliasAlreadyBound) {
-		return newActionCoreResult(false, fmt.Sprintf("Alias `$%s` is already bound in this channel. Run `/qurl-admin unset-alias $%s` first, or pick a different alias.", alias, alias), "Alias is already bound in this channel.")
+		return aliasAlreadyBoundResult(alias)
+	}
+	if reply := policyMutationReply(err); reply != "" {
+		return newActionCoreResult(false, reply, reply)
 	}
 	if err != nil {
 		log.Error("setalias write failed", "error", err, "team_id", teamID, "channel_id", channelID, "alias", alias)
@@ -427,6 +442,10 @@ func (h *Handler) resolveAndBindTunnelSlugAliasResult(ctx context.Context, log *
 	return newActionCoreResult(true, fmt.Sprintf("Alias `$%s` now points to qURL Connector `$%s` in this channel.", alias, slug), "Alias now points to the qURL Connector in this channel.")
 }
 
+func aliasAlreadyBoundResult(alias string) actionCoreResult {
+	return newActionCoreResult(false, fmt.Sprintf("Alias `$%s` is already bound in this channel. Run `/qurl-admin unset-alias $%s` first, or pick a different alias.", alias, alias), "Alias is already bound in this channel.")
+}
+
 func logAliasBound(teamID, channelID, alias, slug, resourceID string) {
 	slog.LogAttrs(context.Background(), slog.LevelInfo, "alias bound",
 		slog.String("team_id", teamID),
@@ -437,25 +456,33 @@ func logAliasBound(teamID, channelID, alias, slug, resourceID string) {
 	)
 }
 
-func (h *Handler) resolveTunnelSlugAliasTarget(ctx context.Context, teamID, slug string) (string, error) {
+func (h *Handler) lookupTunnelSlugResources(ctx context.Context, teamID, slug string) ([]client.Resource, error) {
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
 		if !errors.Is(err, auth.ErrWorkspaceNotConfigured) {
 			err = fmt.Errorf("%w: %w", errCredentialLookup, err)
 		}
-		return "", err
+		return nil, err
 	}
 	page, err := c.ListResources(ctx, client.ListResourcesInput{Slug: slug})
 	if err != nil {
+		return nil, err
+	}
+	return page.Resources, nil
+}
+
+func (h *Handler) resolveTunnelSlugAliasTarget(ctx context.Context, teamID, slug string) (string, error) {
+	resources, err := h.lookupTunnelSlugResources(ctx, teamID, slug)
+	if err != nil {
 		return "", err
 	}
-	for i := range page.Resources {
-		resource := &page.Resources[i]
+	for i := range resources {
+		resource := &resources[i]
 		// Defense-in-depth: the server's `?slug=` filter is single-
 		// purpose, but re-assert type/slug/active here so an upstream
 		// regression can't leak a non-tunnel, wrong-slug, or revoked
-		// resource into mintable state (this resolves the resource_id
-		// that both /qurl-admin set-alias and /qurl get then mint against).
+		// resource into the admin binding. Channel reads apply the shared
+		// channel-token resolver to the same live lookup results.
 		if resource.Type == client.ResourceTypeTunnel && resource.Slug == slug && resource.Status == client.StatusActive {
 			return resource.ResourceID, nil
 		}
@@ -475,7 +502,7 @@ func (h *Handler) resolveTunnelSlugAliasTarget(ctx context.Context, teamID, slug
 // isn't bound surfaces as slackdata.ErrAliasNotFound and is rendered as
 // "no such alias on this channel." Other aliases on the same channel
 // are untouched.
-func (h *Handler) handleUnsetAlias(w http.ResponseWriter, values url.Values) {
+func (h *Handler) handleUnsetAlias(requestCtx context.Context, w http.ResponseWriter, values url.Values) {
 	text := strings.TrimSpace(values.Get(fieldText))
 	rest := stripUnsetAliasPrefix(text)
 
@@ -485,7 +512,7 @@ func (h *Handler) handleUnsetAlias(w http.ResponseWriter, values url.Values) {
 		return
 	}
 
-	ctx, cancel, teamID, channelID, ok := h.aliasPreamble(w, values, "unsetalias")
+	ctx, cancel, teamID, channelID, ok := h.aliasPreamble(requestCtx, w, values, "unsetalias")
 	if !ok {
 		return
 	}
@@ -494,7 +521,7 @@ func (h *Handler) handleUnsetAlias(w http.ResponseWriter, values url.Values) {
 	// Admin gate, in code (see requireAliasAdminGate). Runs after
 	// aliasPreamble (IDs + store-wired check) but before UnbindChannelAlias,
 	// so a non-admin is denied before any store write.
-	authorization, allowed := h.requireAliasAdminGate(w, teamID, values, AdminActionUnsetAlias)
+	authorization, allowed := h.requireAliasAdminGate(requestCtx, w, teamID, values, AdminActionUnsetAlias)
 	if !allowed {
 		return
 	}

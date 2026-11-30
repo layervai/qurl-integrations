@@ -60,7 +60,7 @@ receipt_dir=$(mktemp -d)
 go build -o "$receipt_dir/verify-ownership" ./e2e/cmd/verify-ownership
 export QURL_OWNERSHIP_VERIFIER="$receipt_dir/verify-ownership"
 export QURL_OWNERSHIP_RECEIPTS="$receipt_dir/owned-admissions.jsonl"
-export QURL_PUBLIC_CONFIG_URL=https://qurl.link.layerv.xyz/
+export QURL_PUBLIC_CONFIG_URL=https://qurl.link.example.layerv.xyz/
 ```
 
 The suite checks public issuer configuration and authenticated `/v1/me`
@@ -86,7 +86,7 @@ npm test                        # unit tests, then live E2E (needs .env)
 npm run test:unit               # offline helper tests only (no .env)
 npm run test:e2e -- smoke.test  # one live file
 npm run test:e2e -- -t 'mint 10 links' # one self-contained live test by name
-npx tsc --noEmit                # typecheck only (no .env needed)
+npm run typecheck                # typecheck only (no .env needed)
 ```
 
 Everything — including `playwright`, which the tunnel-view tests
@@ -179,3 +179,59 @@ This proves only input responses, stored paths, and API child cleanup. Root must
 separately bind the deployed API/config, six rejected requests' bounded metric
 labels and redacted DEBUG records, and normal flag restoration. It proves no
 NHP/native-session cleanup, Connector object lookup, or production result.
+
+### Owned browser native-session cleanup (Sandbox only)
+
+The normal Sandbox workflow can set `QURL_NATIVE_CLEANUP_ENABLED=1` after it
+builds the pinned NHP SDK and resolves its public `@layervai/nhp-js-agent/portal`
+export into `QURL_NATIVE_CLEANUP_PORTAL_MODULE`. The served, trusted qURL-link
+configuration must also enable native cleanup and browser session bootstrap.
+Before fixtures, the runner requires the expected built bundle hash and verifies
+both the served script name and its actual bytes/SRI.
+The ownership verifier keeps its separate source pin.
+
+The Node runner observes the actual relay request/reply before navigation. It
+keeps the signed link and original authenticated cleanup handle in memory only.
+Before closing the browser it retries all captured handles in paced rounds for
+at most five minutes, using the normal Go cleanup budget.
+Only `closed` completes a granted session. The existing second one-time arm
+requires one strictly authenticated denial with no successful or unknown grant;
+its receipt says `no_admission`, never `closed`. Missing, malformed or failed
+transport evidence fails that arm instead of passing as an ordinary denial. The private ownership artifact records counts and
+owned resource/link identifiers; it never stores keys, packets, or capabilities.
+A failed content assertion remains failed. Unresolved cleanup cannot turn a
+successful content test green. This does not recover keys from earlier runs.
+
+### URL-target one-use browser check (Sandbox only)
+
+The suite can join a normally authorized Sandbox live run with that verified
+ownership and native-cleanup configuration. For an isolated check, select only
+`tests/url-target-one-time.test.ts` and use `--reporters=default` to avoid the
+wider suite's bot reporter. This test needs
+the Sandbox API key, not bot/channel credentials, and sends no bot messages.
+Without the native-cleanup flag the optional suite skips. With it enabled,
+missing configuration or a non-Sandbox API fails before fixture creation.
+It adds a nonce to the Sandbox API's public `/health` URL and creates one
+one-use URL resource. A real browser must serve exactly `{"status":"healthy"}`
+from the isolated `q-` origin. A fresh browser context must then receive an
+authenticated denial, and management status must report one use or HTTP 404.
+
+The November 2026 Sandbox observation was a bootstrap redirect through
+`/.well-known/qurl/session` to the isolated origin's root, not a redirect to
+the target's public hostname. The predicate requires that document response
+and its JSON body; an origin change or timeout alone cannot pass.
+
+Mint intent and known IDs are fsynced into the private ownership JSONL before
+assertions. There is one POST attempt. Preserve the journal on every outcome;
+an ambiguous create or unconfirmed target binding requires owner recovery.
+The test revokes only the nonce-bound child/source it verified. Native CLOSED,
+authenticated no-admission, and API cleanup remain separate receipts.
+
+Native cleanup and URL-target acceptance require an explicit private Sandbox
+profile: `QURL_SANDBOX_API_ORIGIN`, `QURL_SANDBOX_LINK_ORIGIN`, and
+`QURL_SANDBOX_TUNNEL_SUFFIX`. The API and link values must be bare HTTPS origins
+and must match `MINT_API_URL` and `QURL_PUBLIC_CONFIG_URL`. Production origins,
+credentials in URLs, paths and missing metadata are refused before fixture
+creation. The tunnel suffix pins the exact suffix after the `q-` hostname label;
+it grants no additional navigation path. The private deployment workflow supplies
+these values; public fixtures use example hosts.

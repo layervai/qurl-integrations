@@ -92,8 +92,9 @@ func (q *sqsLifecyclePurgeQueue) Enqueue(ctx context.Context, job *LifecyclePurg
 	if err := job.validate(); err != nil {
 		return err
 	}
-	job.Cutoff = job.Cutoff.UTC()
-	body, err := json.Marshal(job)
+	canonicalJob := *job
+	canonicalJob.Cutoff = job.Cutoff.UTC()
+	body, err := json.Marshal(&canonicalJob)
 	if err != nil {
 		return fmt.Errorf("encode lifecycle purge job: %w", err)
 	}
@@ -182,7 +183,7 @@ func (h *Handler) runLifecyclePurgeWorker(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			slog.Error("lifecycle purge queue receive failed", "cleanup_action_required", true)
+			slog.Error("lifecycle purge queue receive failed", "cleanup_action_required", true, "error", err)
 			timer := time.NewTimer(time.Second)
 			select {
 			case <-ctx.Done():
@@ -195,18 +196,22 @@ func (h *Handler) runLifecyclePurgeWorker(ctx context.Context) {
 		if delivery == nil {
 			continue
 		}
+		partitionCount := 0
+		if delivery.Job != nil {
+			partitionCount = len(delivery.Job.WorkspaceIDs) + len(delivery.Job.AgentStateOnlyIDs)
+		}
 		jobCtx, cancel := context.WithTimeout(ctx, lifecyclePurgeJobTimeout)
 		err = h.processLifecyclePurgeJob(jobCtx, delivery.Job)
 		cancel()
 		if err != nil {
-			slog.Error("durable lifecycle purge incomplete; delivery retained for replay", "cleanup_action_required", true)
+			slog.Error("durable lifecycle purge incomplete; delivery retained for replay", "cleanup_action_required", true, "error", err, "partition_count", partitionCount)
 			continue
 		}
 		deleteCtx, deleteCancel := context.WithTimeout(ctx, 5*time.Second)
 		err = h.cfg.LifecyclePurgeQueue.Delete(deleteCtx, delivery.Receipt)
 		deleteCancel()
 		if err != nil {
-			slog.Error("lifecycle purge queue completion failed; delivery retained for replay", "cleanup_action_required", true)
+			slog.Error("lifecycle purge queue completion failed; delivery retained for replay", "cleanup_action_required", true, "error", err, "partition_count", partitionCount)
 		}
 	}
 }
@@ -225,7 +230,7 @@ func (h *Handler) processLifecyclePurgeJob(ctx context.Context, job *LifecyclePu
 			return errors.New("durable lifecycle purge requires a workspace-state deleter")
 		}
 	}
-	// shortcut: oversized partitions restart on retry; add persisted cursors if measured jobs cannot drain before redrive.
+	// shortcut: oversized jobs, including many Grid partitions, restart on retry; add persisted cursors if measured jobs cannot drain before redrive.
 	var failures []error
 	log := slog.With("surface", "lifecycle")
 	for _, id := range job.WorkspaceIDs {

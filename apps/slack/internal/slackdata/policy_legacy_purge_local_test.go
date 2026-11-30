@@ -17,7 +17,7 @@ func TestPolicyLegacyPurgeDynamoDBLocal(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			const team, channel = "TLEGACY01", "CLEGACY01"
-			if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}, testCallerSlackID); err != nil {
+			if err := bindNativePolicyAdmin(ctx, t, store, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}, testCallerSlackID); err != nil {
 				t.Fatal(err)
 			}
 			key := map[string]ddbtypes.AttributeValue{attrSlackTeamID: stringAttr(team), attrSlackChannelID: stringAttr(channel)}

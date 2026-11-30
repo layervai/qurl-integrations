@@ -17,7 +17,7 @@ func TestPolicyPurgeDynamoDBLocalSignalCutoff(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	store.Now = func() time.Time { return now }
 	const team = "TCUTOFF01"
-	if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}, testOwnerSlackID); err != nil {
+	if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}); err != nil {
 		t.Fatal(err)
 	}
 	authorization, err := store.AuthorizePolicyWrite(ctx, team, testOwnerSlackID)
@@ -39,7 +39,7 @@ func TestPolicyPurgeDynamoDBLocalSignalCutoff(t *testing.T) {
 	if err := store.PurgeTeamChannelPoliciesBefore(ctx, team, cutoff); err != nil {
 		t.Fatal(err)
 	}
-	allowed, err := store.AllowedResourceIDsForChannel(ctx, team, "C00000001")
+	allowed, err := store.ChannelScopedResourceIDs(ctx, team, "C00000001")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestPolicyPurgeDynamoDBLocalReinstallAtDeleteBoundary(t *testing.T) {
 	boundary := &policyCommitBoundaryDDB{Client: client, policyTable: store.ChannelPoliciesName}
 	boundary.beforeCommit = func() {
 		store.Now = func() time.Time { return cutoff.Add(2 * time.Second) }
-		if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}, testOwnerSlackID); err != nil {
+		if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}); err != nil {
 			t.Fatal(err)
 		}
 		binding, err := client.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(store.WorkspaceMappingsName), Key: map[string]ddbtypes.AttributeValue{attrSlackTeamID: stringAttr(team)}, ConsistentRead: aws.Bool(true)})
@@ -80,7 +80,7 @@ func TestPolicyPurgeDynamoDBLocalReinstallAtDeleteBoundary(t *testing.T) {
 	if err := store.PurgeTeamChannelPoliciesBefore(ctx, team, cutoff); err != nil {
 		t.Fatal(err)
 	}
-	allowed, err := store.AllowedResourceIDsForChannel(ctx, team, "C00000001")
+	allowed, err := store.ChannelScopedResourceIDs(ctx, team, "C00000001")
 	if err != nil || len(allowed) != 1 {
 		t.Fatalf("reinstall policies changed: %v %v", allowed, err)
 	}

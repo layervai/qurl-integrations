@@ -48,7 +48,7 @@ func TestPolicyStatecrawlDynamoDBLocal(t *testing.T) {
 			const team, channel, owner = "TAPPLY001", "CAPPLY001", "UOWNER001"
 			bind := func() {
 				t.Helper()
-				if err := store.BindWorkspace(ctx, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: owner}, owner); err != nil {
+				if err := store.BindWorkspace(ctx, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: owner}); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -19,7 +19,7 @@ func TestPolicyReadLineageDynamoDBLocal(t *testing.T) {
 			const team, channel = "TREAD001", "CREAD001"
 			bind := func() {
 				t.Helper()
-				if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}, testOwnerSlackID); err != nil {
+				if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -69,7 +69,7 @@ func TestPolicyReadLineageDynamoDBLocal(t *testing.T) {
 			wantError := mode == "invalid policy identity" || mode == "partial binding"
 			for name, read := range map[string]func() (bool, error){
 				"allowed": func() (bool, error) {
-					ids, err := store.AllowedResourceIDsForChannel(ctx, team, channel)
+					ids, err := store.ChannelScopedResourceIDs(ctx, team, channel)
 					_, ok := ids["r_previous"]
 					return ok, err
 				},

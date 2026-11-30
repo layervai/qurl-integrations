@@ -30,7 +30,7 @@ func TestPolicySignedHandlerDynamoDBLocal(t *testing.T) {
 			}
 			const team, channel = "TSIGNED01", "CSIGNED01"
 			bind := func() error {
-				return store.BindWorkspace(ctx, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: testAdminOwnerID}, testAdminUserID)
+				return bindHandlerPolicyAdmin(ctx, store, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: testAdminOwnerID}, testAdminUserID)
 			}
 			if err := bind(); err != nil {
 				t.Fatal(err)
@@ -147,7 +147,7 @@ func TestPolicyReadOnlyChooserDynamoDBLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	const team = "TCHOOSE01"
-	if err := store.BindWorkspace(ctx, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: testAdminOwnerID}, testAdminUserID); err != nil {
+	if err := bindHandlerPolicyAdmin(ctx, store, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: testAdminOwnerID}, testAdminUserID); err != nil {
 		t.Fatal(err)
 	}
 	key := map[string]ddbtypes.AttributeValue{"slack_team_id": &ddbtypes.AttributeValueMemberS{Value: team}}
@@ -173,4 +173,18 @@ func TestPolicyReadOnlyChooserDynamoDBLocal(t *testing.T) {
 			t.Fatal("read-only chooser initialized policy metadata")
 		}
 	}
+}
+
+func bindHandlerPolicyAdmin(ctx context.Context, store *slackdata.Store, mapping *slackdata.WorkspaceMapping, adminID string) error {
+	if err := store.BindWorkspace(ctx, mapping); err != nil {
+		return err
+	}
+	if adminID == mapping.OwnerID {
+		return nil
+	}
+	authorization, err := store.AuthorizePolicyWrite(ctx, mapping.TeamID, mapping.OwnerID)
+	if err != nil {
+		return err
+	}
+	return store.AddAdmin(authorization.Context(ctx), mapping.TeamID, adminID)
 }

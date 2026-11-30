@@ -29,7 +29,7 @@ func TestPolicySignedOwnerTransferDynamoDBLocal(t *testing.T) {
 			const team = "TOWNER001"
 			bind := func() {
 				t.Helper()
-				if err := store.BindWorkspace(ctx, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: testAdminOwnerID}, testAdminOwnerID); err != nil {
+				if err := bindHandlerPolicyAdmin(ctx, store, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: testAdminOwnerID}, testAdminOwnerID); err != nil {
 					t.Fatal(err)
 				}
 			}

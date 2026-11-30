@@ -38,7 +38,7 @@ func TestPolicyMutationReply(t *testing.T) {
 			if storeErrorLogLevel(context.Background(), err, slog.LevelError) != slog.LevelWarn {
 				t.Fatal("expected policy conflict would page as outage")
 			}
-			for _, render := range []func(error) string{authErrorMessage, agentToggleSetError, func(e error) string { return sanitizeAPIError(e, "unrelated operation") }} {
+			for _, render := range []func(error) string{func(e error) string { return authErrorMessage(e, "setup") }, agentToggleSetError, func(e error) string { return sanitizeAPIError(e, "unrelated operation") }} {
 				if render(err) != reply {
 					t.Fatal("shared error renderer lost policy next step")
 				}

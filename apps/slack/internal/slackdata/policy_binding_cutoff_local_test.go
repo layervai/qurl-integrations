@@ -25,7 +25,7 @@ func TestPolicyBindingCutoffDynamoDBLocal(t *testing.T) {
 				store.Now = func() time.Time { return now }
 				const team = "TBINDTIME"
 				key := map[string]ddbtypes.AttributeValue{attrSlackTeamID: stringAttr(team)}
-				if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}, testCallerSlackID); err != nil {
+				if err := bindNativePolicyAdmin(ctx, t, store, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}, testCallerSlackID); err != nil {
 					t.Fatal(err)
 				}
 				if legacy {
@@ -70,7 +70,7 @@ func TestPolicyNewBindingCutoffDynamoDBLocal(t *testing.T) {
 	defer cancel()
 	const team = "TFRESHBND"
 	cutoff := store.Now().Add(-time.Second)
-	if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID, CreatedAt: cutoff.Add(-time.Hour)}, testCallerSlackID); err != nil {
+	if err := bindNativePolicyAdmin(ctx, t, store, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID, CreatedAt: cutoff.Add(-time.Hour)}, testCallerSlackID); err != nil {
 		t.Fatal(err)
 	}
 	key := map[string]ddbtypes.AttributeValue{attrSlackTeamID: stringAttr(team)}

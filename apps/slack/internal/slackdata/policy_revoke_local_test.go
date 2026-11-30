@@ -16,7 +16,7 @@ func TestPolicyRevokeDynamoDBLocalAliasReboundAtCommit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	const team, channel = "TREVOKE01", "CREVOKE01"
-	if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}, testOwnerSlackID); err != nil {
+	if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}); err != nil {
 		t.Fatal(err)
 	}
 	authorization, err := store.AuthorizePolicyWrite(ctx, team, testOwnerSlackID)
@@ -64,7 +64,7 @@ func TestPolicyRevokeDynamoDBLocalRetiredRowReportsSuccess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	const team, channel = "TRETIRED01", "CRETIRE01"
-	if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}, testOwnerSlackID); err != nil {
+	if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}); err != nil {
 		t.Fatal(err)
 	}
 	actor, err := store.AuthorizePolicyWrite(ctx, team, testOwnerSlackID)

@@ -46,7 +46,7 @@ const (
 	testTunnelChannelID              = "C_test"
 	testTunnelImageRef               = "ghcr.io/layervai/qurl@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	testTunnelAPIKey                 = "lv_live_test_bootstrap"
-	testTunnelAPIKeyID               = "key_tunnel_bootstrap"
+	testTunnelAPIKeyID               = "key_Aa0123456789"
 	testSlackResponseURL             = "https://hooks.slack.test/response"
 	testAgentAuditTable              = "agent_state"
 	testTunnelAgentReason            = "customer requested connector setup"
@@ -775,6 +775,9 @@ func TestTunnelInstallCreatesResourceBindsAliasAndMintsBootstrapKey(t *testing.T
 	if asyncEnvelope[respFieldResponseType] != respTypeEphemeral {
 		t.Fatalf("response_url response_type = %q, want ephemeral", asyncEnvelope[respFieldResponseType])
 	}
+	if resourceBody["name"] != testTunnelSlug {
+		t.Errorf("resource name = %v, want the Connector ID %q", resourceBody["name"], testTunnelSlug)
+	}
 	if resourceBody[testKeyType] != client.ResourceTypeTunnel || resourceBody[testKeySlug] != testTunnelSlug || resourceBody["find_or_create"] != true {
 		t.Errorf("resource body = %+v, want tunnel find-or-create slug", resourceBody)
 	}
@@ -965,12 +968,7 @@ func TestTunnelInstallBareOpensGuidedModal(t *testing.T) {
 	if ack != ackWorkingOnIt {
 		t.Fatalf("ack = %q, want %q", ack, ackWorkingOnIt)
 	}
-	var call openViewCall
-	select {
-	case call = <-calls:
-	case <-time.After(2 * time.Second):
-		t.Fatal("OpenView was not called")
-	}
+	call := waitForTestValue(t, calls, "OpenView was not called")
 	if !call.hasDL {
 		t.Fatal("OpenView context missing deadline")
 	}
@@ -1055,17 +1053,8 @@ func TestTunnelInstallBareFallsBackToEnterpriseInstallToken(t *testing.T) {
 	if ack != ackWorkingOnIt {
 		t.Fatalf("ack = %q, want %q", ack, ackWorkingOnIt)
 	}
-	var first, second openViewCall
-	select {
-	case first = <-calls:
-	case <-time.After(2 * time.Second):
-		t.Fatal("workspace OpenView lookup was not called")
-	}
-	select {
-	case second = <-calls:
-	case <-time.After(2 * time.Second):
-		t.Fatal("enterprise OpenView fallback was not called")
-	}
+	first := waitForTestValue(t, calls, "workspace OpenView lookup was not called")
+	second := waitForTestValue(t, calls, "enterprise OpenView fallback was not called")
 	if first.tokenOwnerID != testAdminTeamID || second.tokenOwnerID != testEnterpriseID {
 		t.Fatalf("OpenView token lookup order = %q, %q; want team then enterprise", first.tokenOwnerID, second.tokenOwnerID)
 	}
@@ -1125,12 +1114,8 @@ func TestTunnelInstallBareReportsInstallLinkWhenWorkspaceAndEnterpriseTokensMiss
 	}
 	var gotCalls []string
 	for len(gotCalls) < 2 {
-		select {
-		case tokenOwnerID := <-calls:
-			gotCalls = append(gotCalls, tokenOwnerID)
-		case <-time.After(2 * time.Second):
-			t.Fatalf("OpenView token lookups = %v, want workspace then enterprise", gotCalls)
-		}
+		tokenOwnerID := waitForTestValue(t, calls, fmt.Sprintf("OpenView token lookups = %v, want workspace then enterprise", gotCalls))
+		gotCalls = append(gotCalls, tokenOwnerID)
 	}
 	if strings.Join(gotCalls, ",") != testAdminTeamID+","+testEnterpriseID {
 		t.Fatalf("OpenView token lookups = %v, want workspace then enterprise", gotCalls)
@@ -1160,7 +1145,7 @@ func TestHelpListsGuidedAndTypedTunnelInstall(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200", status)
 	}
-	for _, want := range []string{"/qurl-admin protect-connector`", "Guided connector setup", "/qurl-admin protect-connector <id>", "Typed connector options", "env:docker|docker-compose|ecs-fargate|kubernetes", "`env:compose` also works", "container:<name>", "service:<name>", "web_container:<name>"} {
+	for _, want := range []string{"/qurl-admin protect-connector`", "Guided connector setup", "/qurl-admin protect-connector <id>", "Typed connector options", "env:docker|docker-compose|ecs-fargate|kubernetes", "`env:compose` also works", "container:<container-name>", "service:<service-name>", "web_container:<container-name>"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("/qurl help = %q, missing %q", got, want)
 		}
@@ -1174,9 +1159,9 @@ func TestTunnelInstallUsageSplitsTypedEnvironmentExamples(t *testing.T) {
 	for _, want := range []string{
 		"Guided setup is exactly `/qurl-admin protect-connector`",
 		"• Docker:",
-		"container:<name>|web_container:<name>",
+		"container:<container-name>|web_container:<container-name>",
 		"• Compose:",
-		"service:<name>",
+		"service:<service-name>",
 		"• ECS/Fargate or Kubernetes:",
 		"`env:compose` is accepted as shorthand",
 	} {
@@ -1204,7 +1189,7 @@ func TestTunnelInstallBareWithoutTriggerIDFallsBackToTypedInstall(t *testing.T) 
 	}
 	w := httptest.NewRecorder()
 
-	h.handleExposeConnector(w, values)
+	h.handleExposeConnector(h.baseCtx, w, values)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
@@ -1231,7 +1216,7 @@ func TestTunnelInstallBareWithoutOpenViewFallsBackToTypedInstall(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 
-	h.handleExposeConnector(w, values)
+	h.handleExposeConnector(h.baseCtx, w, values)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
@@ -1488,21 +1473,13 @@ func TestTunnelInstallBareAcksBeforeSlowOpenView(t *testing.T) {
 		status, ack := inv.invokeAdmin("protect-connector", testAdminTeamID, testAdminUserID)
 		returned <- reply{status: status, ack: ack}
 	}()
-	select {
-	case <-openViewStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("OpenView did not start")
+	waitForTestValue(t, openViewStarted, "OpenView did not start")
+	got := waitForTestValue(t, returned, "slash-command ack waited for views.open to finish")
+	if got.status != http.StatusOK {
+		t.Fatalf("status = %d, want 200", got.status)
 	}
-	select {
-	case got := <-returned:
-		if got.status != http.StatusOK {
-			t.Fatalf("status = %d, want 200", got.status)
-		}
-		if !strings.Contains(got.ack, "Working on it") {
-			t.Fatalf("ack = %q, want immediate guided setup copy", got.ack)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("slash-command ack waited for views.open to finish")
+	if !strings.Contains(got.ack, "Working on it") {
+		t.Fatalf("ack = %q, want immediate guided setup copy", got.ack)
 	}
 }
 
@@ -1530,11 +1507,7 @@ func TestTunnelInstallBareCancelsSlowOpenViewAtBudget(t *testing.T) {
 	if !strings.Contains(ack, "Working on it") {
 		t.Fatalf("ack = %q, want immediate guided setup copy", ack)
 	}
-	select {
-	case <-openViewStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("OpenView did not start")
-	}
+	waitForTestValue(t, openViewStarted, "OpenView did not start")
 	select {
 	case err := <-openViewCanceled:
 		if !errors.Is(err, context.DeadlineExceeded) {
@@ -1635,6 +1608,9 @@ func TestTunnelInstallModalSubmissionMintsKubernetesInstructions(t *testing.T) {
 		t.Fatalf("modal ack = %q, want empty JSON object", w.Body.String())
 	}
 	async := parseSlackText(t, inv.captured.waitForBody(t, 2*time.Second))
+	if resourceBody["name"] != testTunnelSlug {
+		t.Errorf("resource name = %v, want the Connector ID %q", resourceBody["name"], testTunnelSlug)
+	}
 	if resourceBody[testKeyType] != client.ResourceTypeTunnel || resourceBody[testKeySlug] != testTunnelSlug || resourceBody["find_or_create"] != true {
 		t.Errorf("resource body = %+v, want tunnel find-or-create slug", resourceBody)
 	}
@@ -3702,8 +3678,8 @@ func TestRevokeBootstrapKeyAfterInstallFailureTreatsNotFoundAsBenign(t *testing.
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodDelete || r.URL.Path != "/v1/api-keys/key_already_absent" {
-			t.Fatalf("request = %s %s, want DELETE /v1/api-keys/key_already_absent", r.Method, r.URL.Path)
+		if r.Method != http.MethodDelete || r.URL.Path != "/v1/api-keys/key_Absent000001" {
+			t.Fatalf("request = %s %s, want DELETE /v1/api-keys/key_Absent000001", r.Method, r.URL.Path)
 		}
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":{"title":"not found","status":404}}`))
@@ -3714,7 +3690,7 @@ func TestRevokeBootstrapKeyAfterInstallFailureTreatsNotFoundAsBenign(t *testing.
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	c := client.New(server.URL, "unused", client.WithRetry(0))
 
-	revokeBootstrapKeyAfterInstallFailure(context.Background(), log, c, &client.APIKey{KeyID: "key_already_absent"}, "response_url_delivery_failed")
+	revokeBootstrapKeyAfterInstallFailure(context.Background(), log, c, &client.APIKey{KeyID: "key_Absent000001"}, "response_url_delivery_failed")
 
 	got := logs.String()
 	if !strings.Contains(got, "already absent") || !strings.Contains(got, "response_url_delivery_failed") {
@@ -3722,6 +3698,21 @@ func TestRevokeBootstrapKeyAfterInstallFailureTreatsNotFoundAsBenign(t *testing.
 	}
 	if strings.Contains(got, "cleanup failed") {
 		t.Fatalf("log = %q, 404 should not be logged as cleanup failed", got)
+	}
+}
+
+func TestRevokeBootstrapKeyAfterInstallFailureLogsInvalidID(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1); w.WriteHeader(http.StatusNoContent) }))
+	t.Cleanup(server.Close)
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	revokeBootstrapKeyAfterInstallFailure(context.Background(), log, client.New(server.URL, "unused", client.WithRetry(0)), &client.APIKey{KeyID: "key_invalid"}, "render_failed")
+	if hits.Load() != 0 {
+		t.Fatal("invalid ID reached upstream")
+	}
+	if got := logs.String(); !strings.Contains(got, "tunnel_bootstrap_cleanup_failed") || !strings.Contains(got, "invalid key_id") || !strings.Contains(got, "render_failed") {
+		t.Fatalf("missing actionable cleanup failure: %s", got)
 	}
 }
 
@@ -3741,7 +3732,7 @@ func TestRevokeBootstrapKeyAfterInstallFailureHonorsParentCancellation(t *testin
 	parent, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	revokeBootstrapKeyAfterInstallFailure(parent, log, c, &client.APIKey{KeyID: "key_shutdown"}, "shutdown")
+	revokeBootstrapKeyAfterInstallFailure(parent, log, c, &client.APIKey{KeyID: "key_Shutdown0001"}, "shutdown")
 
 	select {
 	case <-hits:
@@ -4596,7 +4587,7 @@ func TestTunnelInstallRetryAfterDMRevokeUsesFreshIdempotencyKey(t *testing.T) {
 	ts.addCustomer(http.MethodPost, "/v1/api-keys", func(w http.ResponseWriter, r *http.Request) {
 		apiKeyHits++
 		idempotencyKeys = append(idempotencyKeys, r.Header.Get(client.HeaderIdempotencyKey))
-		keyID := fmt.Sprintf("key_retry_%d", apiKeyHits)
+		keyID := fmt.Sprintf("key_Retry%07d", apiKeyHits)
 		respondQURLEnvelope(t, w, map[string]any{
 			testKeyKeyID:  keyID,
 			testKeyAPIKey: fmt.Sprintf("lv_live_retry_bootstrap_%d", apiKeyHits),
@@ -4605,7 +4596,7 @@ func TestTunnelInstallRetryAfterDMRevokeUsesFreshIdempotencyKey(t *testing.T) {
 			"claims":      []map[string]any{{testKeyType: client.CredentialClaimTypeConnector, "id": testTunnelSlug}},
 		})
 	})
-	ts.addCustomer(http.MethodDelete, "/v1/api-keys/key_retry_1", func(w http.ResponseWriter, _ *http.Request) {
+	ts.addCustomer(http.MethodDelete, "/v1/api-keys/key_Retry0000001", func(w http.ResponseWriter, _ *http.Request) {
 		revokeHits++
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -4852,7 +4843,7 @@ func TestTunnelInstallRetryRemintsWhenAliasAlreadyMatches(t *testing.T) {
 func TestEnsureTunnelAliasRecoversConcurrentSameResourceBind(t *testing.T) {
 	ts := newAdminTestServers(t)
 	store := newStoreFromFake(t, ts.ddb, ts.tableNames, nil)
-	if err := store.BindWorkspace(context.Background(), &slackdata.WorkspaceMapping{TeamID: testAdminTeamID, OwnerID: testAdminOwnerID}, testAdminUserID); err != nil {
+	if err := bindHandlerPolicyAdmin(context.Background(), store, &slackdata.WorkspaceMapping{TeamID: testAdminTeamID, OwnerID: testAdminOwnerID}, testAdminUserID); err != nil {
 		t.Fatal(err)
 	}
 	h := NewHandler(Config{AdminStore: store})
@@ -5080,6 +5071,10 @@ func TestTunnelInstallRefusesInvalidLocalEndpointBeforeMintingKey(t *testing.T) 
 
 type raceBindAliasStore struct {
 	store *slackdata.Store
+}
+
+func (r raceBindAliasStore) LookupChannelAliasConsistent(ctx context.Context, teamID, channelID, aliasName string) (resourceID string, found bool, err error) {
+	return r.store.LookupChannelAliasConsistent(ctx, teamID, channelID, aliasName)
 }
 
 func (r raceBindAliasStore) BindChannelAlias(ctx context.Context, teamID, channelID, aliasName, resourceID string) error {

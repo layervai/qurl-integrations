@@ -63,7 +63,7 @@ func TestPolicyAuthorizationDynamoDBLocal(t *testing.T) {
 			defer cancel()
 			bind := func() {
 				t.Helper()
-				if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: teamID, OwnerID: testOwnerSlackID}, testOwnerSlackID); err != nil {
+				if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: teamID, OwnerID: testOwnerSlackID}); err != nil {
 					t.Fatal(err)
 				}
 				if err := store.AddAdmin(nativeWorkspaceOwnerContext(ctx, t, store, teamID), teamID, testCallerSlackID); err != nil {
@@ -245,4 +245,12 @@ func nativeWorkspaceOwnerContext(ctx context.Context, t *testing.T, store *Store
 		t.Fatal(err)
 	}
 	return authorization.Context(ctx)
+}
+
+func bindNativePolicyAdmin(ctx context.Context, t *testing.T, store *Store, mapping *WorkspaceMapping, adminID string) error {
+	t.Helper()
+	if err := store.BindWorkspace(ctx, mapping); err != nil {
+		return err
+	}
+	return store.AddAdmin(nativeWorkspaceOwnerContext(ctx, t, store, mapping.TeamID), mapping.TeamID, adminID)
 }

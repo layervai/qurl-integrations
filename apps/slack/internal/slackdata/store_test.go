@@ -163,20 +163,20 @@ func TestError_ErrorsAsRoundTrip(t *testing.T) {
 }
 
 // TestBindWorkspace_ValidationGuards fences the input-validation
-// surface: zero/missing team_id / owner_id / seed_admin produce a
+// surface: missing fields or malformed owner IDs produce a
 // 400 [*Error] before the DDB call. Without this, the DDB request
 // would land a ValidationException whose error string is less
 // actionable for the handler.
 func TestBindWorkspace_ValidationGuards(t *testing.T) {
 	cases := []struct {
-		name      string
-		mapping   *WorkspaceMapping
-		seedAdmin string
+		name    string
+		mapping *WorkspaceMapping
 	}{
-		{"nil mapping", nil, "U"},
-		{"empty team_id", &WorkspaceMapping{OwnerID: "u_owner"}, "U"},
-		{"empty owner_id", &WorkspaceMapping{TeamID: "T"}, "U"},
-		{"empty seed_admin", &WorkspaceMapping{TeamID: "T", OwnerID: "u_owner"}, ""},
+		{"nil mapping", nil},
+		{"empty team_id", &WorkspaceMapping{OwnerID: "UOWNER001"}},
+		{"empty owner_id", &WorkspaceMapping{TeamID: "T"}},
+		{"Auth0 owner_id", &WorkspaceMapping{TeamID: "T", OwnerID: "auth0|legacy"}},
+		{"malformed Slack owner_id", &WorkspaceMapping{TeamID: "T", OwnerID: "U1234567>"}},
 	}
 	store := newStore(&stubDDB{
 		putItemFn: func(_ *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
@@ -186,7 +186,7 @@ func TestBindWorkspace_ValidationGuards(t *testing.T) {
 	})
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := store.BindWorkspace(context.Background(), c.mapping, c.seedAdmin)
+			err := store.BindWorkspace(context.Background(), c.mapping)
 			var ae *Error
 			if !errors.As(err, &ae) {
 				t.Fatalf("got %v, want *Error", err)
@@ -226,7 +226,7 @@ func TestBindWorkspace_DistinguishesSameCallerFromDifferentAdmin(t *testing.T) {
 				}}, nil
 			},
 		})
-		err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID}, testCallerSlackID)
+		err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID})
 		var ae *Error
 		if !errors.As(err, &ae) {
 			t.Fatalf("got %v, want *Error", err)
@@ -259,7 +259,7 @@ func TestBindWorkspace_DistinguishesSameCallerFromDifferentAdmin(t *testing.T) {
 				}}, nil
 			},
 		})
-		err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID}, testCallerSlackID)
+		err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID})
 		var ae *Error
 		if !errors.As(err, &ae) {
 			t.Fatalf("got %v, want *Error", err)
@@ -284,7 +284,7 @@ func TestBindWorkspace_DistinguishesSameCallerFromDifferentAdmin(t *testing.T) {
 				}}, nil
 			},
 		})
-		err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID}, testCallerSlackID)
+		err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID})
 		var ae *Error
 		if !errors.As(err, &ae) {
 			t.Fatalf("got %v, want *Error", err)
@@ -315,7 +315,7 @@ func TestBindWorkspace_DistinguishesSameCallerFromDifferentAdmin(t *testing.T) {
 				}}, nil
 			},
 		})
-		err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID}, testCallerSlackID)
+		err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID})
 		var ae *Error
 		if !errors.As(err, &ae) {
 			t.Fatalf("got %v, want *Error", err)
@@ -345,7 +345,7 @@ func TestBindWorkspace_DistinguishesSameCallerFromDifferentAdmin(t *testing.T) {
 				}}, nil
 			},
 		})
-		_ = store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: "u_owner"}, testCallerSlackID)
+		_ = store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID})
 		if !disambigConsistent {
 			t.Errorf("disambig GetItem ConsistentRead = false, want true (regression would replay the eventual-consistency race)")
 		}
@@ -367,7 +367,7 @@ func TestBindWorkspace_DistinguishesSameCallerFromDifferentAdmin(t *testing.T) {
 				return nil, errors.New("transport blip")
 			},
 		})
-		err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: "u_owner"}, testCallerSlackID)
+		err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID})
 		var ae *Error
 		if !errors.As(err, &ae) {
 			t.Fatalf("got %v, want *Error", err)
@@ -412,7 +412,7 @@ func TestBindWorkspace_ReclaimsLegacyAuth0SubRow(t *testing.T) {
 				}}, nil
 			},
 		})
-		err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID}, testCallerSlackID)
+		err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID})
 		if err != nil {
 			t.Fatalf("BindWorkspace reclaim: got %v, want nil (legacy row should be reclaimed)", err)
 		}
@@ -461,7 +461,7 @@ func TestBindWorkspace_ReclaimsLegacyAuth0SubRow(t *testing.T) {
 				}}, nil
 			},
 		})
-		err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID}, testCallerSlackID)
+		err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID})
 		var ae *Error
 		if !errors.As(err, &ae) {
 			t.Fatalf("got %v, want *Error", err)
@@ -521,11 +521,11 @@ func TestBindWorkspace_WritesSeedAdminAttribute(t *testing.T) {
 	})
 	const (
 		teamID    = "T_seed"
-		ownerID   = "auth0|owner-1"
-		seedAdmin = "USEEDADMIN"
+		ownerID   = "USEEDADMIN"
+		seedAdmin = ownerID
 	)
 	if err := store.BindWorkspace(context.Background(),
-		&WorkspaceMapping{TeamID: teamID, OwnerID: ownerID}, seedAdmin); err != nil {
+		&WorkspaceMapping{TeamID: teamID, OwnerID: ownerID}); err != nil {
 		t.Fatalf("BindWorkspace: %v", err)
 	}
 	if captured == nil {
@@ -552,7 +552,7 @@ func TestBindWorkspace_TransportErrorMapsTo503(t *testing.T) {
 			return nil, errors.New("dial tcp: timeout")
 		},
 	})
-	err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: "u_owner"}, testCallerSlackID)
+	err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T", OwnerID: testCallerSlackID})
 	var ae *Error
 	if !errors.As(err, &ae) {
 		t.Fatalf("got %v, want *Error", err)
@@ -873,6 +873,9 @@ func TestLookupChannelAlias_HappyPath(t *testing.T) {
 	}
 	if captured == nil {
 		t.Fatal("GetItem was not called")
+	}
+	if aws.ToBool(captured.ConsistentRead) {
+		t.Fatal("ordinary alias reads must retain their eventual-read cost")
 	}
 	if aws.ToString(captured.TableName) != "cp" {
 		t.Errorf("TableName = %q, want cp", aws.ToString(captured.TableName))
@@ -1698,50 +1701,53 @@ func TestPurgeTeamChannelPolicies(t *testing.T) {
 	})
 }
 
-// An installation ID must not depend on wall-clock precision or reuse a prior bind.
-func TestWorkspacePolicyGenerationChangesAtSameClockTime(t *testing.T) {
-	var generations []string
-	store := newStore(&stubDDB{
-		putItemFn: func(in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
-			generations = append(generations, readString(in.Item, attrPolicyGeneration))
-			return &dynamodb.PutItemOutput{}, nil
-		},
-		updateItemFn: func(in *dynamodb.UpdateItemInput) (*dynamodb.UpdateItemOutput, error) {
-			generation, ok := in.ExpressionAttributeValues[":policy_generation"].(*ddbtypes.AttributeValueMemberS)
-			if !ok {
-				t.Fatal("ownership transfer did not rotate the policy generation")
-			}
-			generations = append(generations, generation.Value)
-			return &dynamodb.UpdateItemOutput{}, nil
-		},
-	})
-	fixed := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
-	store.Now = func() time.Time { return fixed }
-	for range 2 { // Two fresh binds represent installations separated by a purge.
-		if err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T1", OwnerID: testOwnerSlackID}, testOwnerSlackID); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := store.TransferOwnership(unitPolicyContext(t, store), "T1", testOwnerSlackID, testOtherSlackID); err != nil {
-		t.Fatal(err)
-	}
-	seen := make(map[string]bool)
-	for _, generation := range generations {
-		if generation == "" || seen[generation] {
-			t.Fatalf("missing or reused policy generation: %q", generation)
-		}
-		seen[generation] = true
-	}
-	if len(seen) != 3 {
-		t.Fatalf("generation count = %d, want three binding/ownership changes", len(seen))
+func TestLookupChannelAliasConsistent(t *testing.T) {
+	var captured *dynamodb.TransactGetItemsInput
+	store := newStore(&stubDDB{transactGetItemsFn: func(in *dynamodb.TransactGetItemsInput) (*dynamodb.TransactGetItemsOutput, error) {
+		captured = in
+		return &dynamodb.TransactGetItemsOutput{Responses: []ddbtypes.ItemResponse{{}, {}}}, nil
+	}})
+	_, found, err := store.LookupChannelAliasConsistent(context.Background(), "T1", "C1", "prod-db")
+	if err != nil || found || captured == nil || len(captured.TransactItems) != 2 {
+		t.Fatalf("consistent precheck must read binding and policy atomically: found=%v err=%v input=%+v", found, err, captured)
 	}
 }
 
-// Expression tests use an explicit store-scoped snapshot. Native tests cover
-// workspace condition evaluation and failed-transaction atomicity.
+func TestCheckAdminRejectsRemovedMembership(t *testing.T) {
+	store := newStore(&stubDDB{
+		getItemFn: func(in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+			item := map[string]ddbtypes.AttributeValue{
+				attrSlackTeamID: stringAttr("T"),
+				attrOwnerID:     stringAttr(testOwnerSlackID),
+			}
+			// An eventual read may still see membership from before removal.
+			if !aws.ToBool(in.ConsistentRead) {
+				item[attrAdminSlackUserIDs] = &ddbtypes.AttributeValueMemberSS{Value: []string{testCallerSlackID}}
+			}
+			return &dynamodb.GetItemOutput{Item: item}, nil
+		},
+	})
+	isAdmin, _, err := store.CheckAdmin(context.Background(), "T", testCallerSlackID)
+	if err != nil || isAdmin {
+		t.Fatalf("removed admin authorized: isAdmin=%v err=%v", isAdmin, err)
+	}
+}
+
 func unitPolicyContext(t *testing.T, store *Store) context.Context {
 	t.Helper()
 	if stub, ok := store.Client.(*stubDDB); ok {
+		stub.transactGetItemsFn = func(in *dynamodb.TransactGetItemsInput) (*dynamodb.TransactGetItemsOutput, error) {
+			policy := in.TransactItems[1].Get
+			out, err := stub.GetItem(context.Background(), &dynamodb.GetItemInput{TableName: policy.TableName, Key: policy.Key, ProjectionExpression: policy.ProjectionExpression, ExpressionAttributeNames: policy.ExpressionAttributeNames})
+			if err != nil {
+				return nil, err
+			}
+			if len(out.Item) > 0 {
+				out.Item[attrPolicyInstallation] = stringAttr("unit-installation")
+			}
+			binding := map[string]ddbtypes.AttributeValue{attrOwnerID: stringAttr(testOwnerSlackID), attrPolicyGeneration: stringAttr("unit-generation"), attrPolicyInstallation: stringAttr("unit-installation")}
+			return &dynamodb.TransactGetItemsOutput{Responses: []ddbtypes.ItemResponse{{Item: binding}, {Item: out.Item}}}, nil
+		}
 		store.Client = &policyTestDDB{stubDDB: stub, transact: func(in *dynamodb.TransactWriteItemsInput) error {
 			if len(in.TransactItems) != 2 || in.TransactItems[0].ConditionCheck == nil || in.TransactItems[1].Update == nil {
 				t.Fatal("policy mutation bypassed its atomic workspace check")
@@ -1762,26 +1768,6 @@ func unitPolicyContext(t *testing.T, store *Store) context.Context {
 	return authorization.Context(context.Background())
 }
 
-func TestLegacyWriterRetirementConfiguration(t *testing.T) {
-	for _, raw := range []string{"", "false", "true", "invalid"} {
-		t.Run(raw, func(t *testing.T) {
-			t.Setenv(EnvLegacyPolicyWritersRetired, raw)
-			store, err := NewStore(context.Background(), WithDynamoDBClient(&stubDDB{}), WithTableNames("ws", "cp"))
-			if raw == "invalid" {
-				if err == nil {
-					t.Fatal("invalid retirement state accepted")
-				}
-				return
-			}
-			if err != nil || store.legacyPolicyWritersRetired != (raw == "true") {
-				t.Fatalf("retirement configuration: %v %v", store, err)
-			}
-		})
-	}
-}
-
-// Existing read fixtures model an active pre-upgrade workspace. Identity tests
-// override transactGetItemsFn or use the native fixture for real snapshots.
 func (s *stubDDB) TransactGetItems(ctx context.Context, in *dynamodb.TransactGetItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactGetItemsOutput, error) {
 	if s.transactGetItemsFn != nil {
 		return s.transactGetItemsFn(in)
@@ -1793,3 +1779,44 @@ func (s *stubDDB) TransactGetItems(ctx context.Context, in *dynamodb.TransactGet
 	}
 	return &dynamodb.TransactGetItemsOutput{Responses: []ddbtypes.ItemResponse{{Item: map[string]ddbtypes.AttributeValue{attrOwnerID: stringAttr(testOwnerSlackID)}}, {Item: out.Item}}}, nil
 }
+
+func TestWorkspacePolicyGenerationChangesAtSameClockTime(t *testing.T) {
+	var generations []string
+	store := newStore(&stubDDB{
+		putItemFn: func(in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
+			generations = append(generations, readString(in.Item, attrPolicyGeneration))
+			return &dynamodb.PutItemOutput{}, nil
+		},
+		updateItemFn: func(in *dynamodb.UpdateItemInput) (*dynamodb.UpdateItemOutput, error) {
+			generation, ok := in.ExpressionAttributeValues[":policy_generation"].(*ddbtypes.AttributeValueMemberS)
+			if !ok {
+				t.Fatal("ownership transfer did not rotate the policy generation")
+			}
+			generations = append(generations, generation.Value)
+			return &dynamodb.UpdateItemOutput{}, nil
+		},
+	})
+	fixed := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	store.Now = func() time.Time { return fixed }
+	for range 2 { // Two fresh binds represent installations separated by a purge.
+		if err := store.BindWorkspace(context.Background(), &WorkspaceMapping{TeamID: "T1", OwnerID: testOwnerSlackID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.TransferOwnership(unitPolicyContext(t, store), "T1", testOwnerSlackID, testOtherSlackID); err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[string]bool)
+	for _, generation := range generations {
+		if generation == "" || seen[generation] {
+			t.Fatalf("missing or reused policy generation: %q", generation)
+		}
+		seen[generation] = true
+	}
+	if len(seen) != 3 {
+		t.Fatalf("generation count = %d, want three binding/ownership changes", len(seen))
+	}
+}
+
+// Expression tests use an explicit store-scoped snapshot. Native tests cover
+// workspace condition evaluation and failed-transaction atomicity.

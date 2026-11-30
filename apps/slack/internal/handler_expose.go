@@ -27,7 +27,7 @@ import (
 // must be wired because the buttons open modals — without it the picker would
 // be dead, so it's checked up front (and adminHelpMessage only advertises
 // `protect` when OpenView is configured).
-func (h *Handler) handleExpose(w http.ResponseWriter, values url.Values) {
+func (h *Handler) handleExpose(requestCtx context.Context, w http.ResponseWriter, values url.Values) {
 	teamID, channelID, ok := h.aliasValidate(w, values, "protect")
 	if !ok {
 		return
@@ -36,7 +36,7 @@ func (h *Handler) handleExpose(w http.ResponseWriter, values url.Values) {
 		respondSlack(w, "Guided setup is not configured on this Secure Access Agent deployment. Use `/qurl-admin protect-connector <id>` or `/qurl-admin protect-url $<alias>` instead.")
 		return
 	}
-	if !h.requireAdminStoreSync(w) || !h.requireAdminSync(w, teamID, strings.TrimSpace(values.Get(fieldUserID)), AdminActionExpose) {
+	if !h.requireAdminStoreSync(w) || !h.requireAdminSync(requestCtx, w, teamID, strings.TrimSpace(values.Get(fieldUserID)), AdminActionExpose) {
 		return
 	}
 	respondSlackBlocks(w, "What do you want to protect in this channel?", exposeChooserBlocks(channelID))
@@ -528,10 +528,14 @@ func (h *Handler) createOrFindAndExposeURLResourceResult(ctx context.Context, lo
 		return newActionCoreResult(false, exposeURLProtectFailedMsg, "URL resource could not be protected.")
 	}
 	// Do not write the Slack channel alias into owner-level resource fields:
-	// Slack aliases are channel scoped and can differ across channels.
+	// Slack aliases are channel scoped and can differ across channels. The one
+	// exception is the public name a new resource requires: the alias of the
+	// channel that creates the resource becomes its owner-level public name.
+	// The service ignores it on reuse, so other channels' aliases never change it.
 	resource, err := c.CreateResource(ctx, &client.CreateResourceInput{
 		Type:      client.ResourceTypeURL,
 		TargetURL: args.TargetURL,
+		Name:      args.ChannelAlias,
 	})
 	if err != nil {
 		log.Warn("protect url resource: resource create/find failed", "op", copyText.logOp, "error", err, "team_id", teamID)

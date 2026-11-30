@@ -1,12 +1,22 @@
 # qURL for Slack
 
-Share internal resources from Slack as secure, one-time links — without
-leaving the channel. Admins protect a resource once; anyone in the channel
-mints a fresh, expiring link with a single slash command.
+**Share a private internal link from any Slack channel with one command.**
+An admin protects an internal service (through the qURL™ Connector) or an
+existing URL once, from Slack. After that, anyone in the channel runs
+`/qurl get` and receives a fresh qURL link. The link works for the first
+person who opens it, then burns, and it expires on its own. The person who
+gets it just clicks.
 
-A **qURL™** is a one-time-use access link: it works for the first person who
-opens it, then burns. Links also expire on their own, so nothing stays live
-longer than it needs to.
+## Common tasks
+
+| You want to… | How |
+| --- | --- |
+| Connect your workspace | `/qurl setup you@company.com` |
+| Protect an internal service or URL in this channel | `/qurl-admin protect` (guided form) |
+| Get a one-time link | `/qurl get $docs` |
+| Get the link privately instead of in the channel | `/qurl get $docs dm:true` |
+| See what this channel can reach | `/qurl list` |
+| Shut a resource and all of its links off | `/qurl-admin revoke $docs` |
 
 ## Quickstart
 
@@ -26,6 +36,23 @@ Marketplace submission owners should fill and exercise the
 [Slack Marketplace reviewer test path](docs/marketplace-reviewer-test-path.md)
 before giving Slack reviewer instructions. Keep credentials and reviewer
 personal data out of the repository.
+
+### For AI agents and tools
+
+- Slash commands: `/qurl` for everyone, `/qurl-admin` for the owner and admins
+- Install: the workspace install link from your qURL operator, then
+  `/qurl setup <email>`; the first person to complete setup becomes the owner
+- Core flow: `/qurl-admin protect` → `/qurl get <$id|$alias>` → a one-time
+  link that burns on first open
+- `/qurl crid <CRID>` mints a fresh link by a resource's permanent CRID
+  (slash command only; agent tools use aliases)
+- Resources are channel-scoped: `/qurl list`, `/qurl aliases`, and `/qurl get`
+  show only what the current channel can reach
+- `/qurl help` and `/qurl-admin help` list the exact commands your workspace has enabled
+- Running it yourself: [docs/operating.md](docs/operating.md)
+- Other ways to share: [qURL CLI](../cli/README.md) ·
+  [Discord](../discord/README.md) · [Gmail extension](../chrome-extension/README.md) ·
+  [MCP server](https://github.com/layervai/qurl-mcp)
 
 ## Concepts
 
@@ -57,12 +84,14 @@ personal data out of the repository.
 | `/qurl get <$id\|$alias>` | Mint a one-time qURL link for a resource in this channel. |
 | `/qurl get <$id\|$alias> dm:true` | Mint the link and DM it to you instead of posting it in the channel. |
 | `/qurl get <$id\|$alias> reason:"…"` | Mint the link and record a reason in the audit log. |
+| `/qurl get <$id\|$alias> rule:"…"` | Owner/admin only: mint the link with an access rule: `Anyone with the link`, `One-time link`, or a rule saved on the workspace's qURL account. |
 | `/qurl crid <CRID>` | Mint a one-time qURL link for a resource in this channel, by its permanent CRID. |
 | `/qurl crid <CRID> dm:true` | Mint the CRID's link and DM it to you instead of posting it in the channel. |
 | `/qurl crid <CRID> reason:"…"` | Mint the CRID's link and record a reason in the audit log. |
+| `/qurl crid <CRID> rule:"…"` | Owner/admin only: mint the CRID's link with an access rule, as for `/qurl get`. |
 | `/qurl list` | List the resources available to you in this channel. |
 | `/qurl aliases` | List this channel's aliases and the resource each one points to. |
-| `/qurl uninstall` | Owner/admin-gated: shows a confirmation card. Click **Disconnect qURL** and confirm to disconnect Slack commands and clear the admin list, channel access, and aliases. Reconnecting requires setting up channel access and aliases again. This is a **local-only disconnect** — it does **not** revoke the workspace's qURL API key outside Slack (an API key can't revoke itself), so if you're disconnecting because the key may be exposed, revoke it through qURL key management or your operator. |
+| `/qurl uninstall` | Owner/admin-gated: shows a confirmation card that expires after five minutes. Click **Disconnect qURL** and confirm to disconnect Slack commands and clear the admin list, channel access, and aliases. Reconnecting requires setting up channel access and aliases again. This is a **local-only disconnect** — it does **not** revoke the workspace's qURL API key outside Slack (an API key can't revoke itself), so if you're disconnecting because the key may be exposed, revoke it through qURL key management or your operator. |
 | `/qurl feedback` | Send a bug report or feature request to the qURL team. |
 | `/qurl help` | Show the user command help. |
 
@@ -135,6 +164,27 @@ channel alias, the local port, and where you'll run it (Docker, Docker Compose,
 ECS/Fargate, or Kubernetes). qURL replies with copy-paste deploy steps tailored
 to that choice, plus a one-shot enrollment token that expires after one hour.
 
+ECS/Fargate output includes separate config YAML, container JSON, and task-volume JSON
+artifacts. The volume sample enables EFS IAM and transit encryption. Replace
+its file-system and access-point placeholders, then create separate per-slug
+state, config, and bootstrap access points as the output describes. Keep one
+active sidecar per state access point; use a different slug and access points
+for concurrent sidecars. Put `share.yaml` at the config access-point root, which
+mounts at `/etc/qurl/share.yaml`. The earlier `/work/qurl-proxy.yaml` layout is
+retired. The temporary enrollment file goes at the bootstrap access-point root;
+keep the state volume after enrollment. The task-volume `rootDirectory` stays
+`/`: the access point supplies the per-slug root.
+
+Seed config/bootstrap files through their access points from a separate
+provisioning principal with mount/write access. Keep the runtime task role
+read-only on those access points. Attach an explicit file-system policy; the
+absent/default policy permits full mount-target access. Scope grants to each
+role and access point, and deny config/bootstrap writes for the task role only,
+without denying the provisioning principal. See the [ECS EFS task volume
+contract](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/specify-efs-config.html),
+[EFS access-point directory rules](https://docs.aws.amazon.com/efs/latest/ug/enforce-root-directory-access-point.html),
+and [EFS IAM/default-policy rules](https://docs.aws.amazon.com/efs/latest/ug/iam-access-control-nfs-efs.html).
+
 **qURL Connector for an S3 hosted website** — for a private S3 static website.
 The guided form asks for the connector ID, optional channel alias, target
 environment, bucket, region, optional prefix, and index document. qURL replies
@@ -157,9 +207,27 @@ immediately available for `/qurl get` in the channel.
 
 `/qurl get $id` mints a one-time qURL link for any resource available in the
 current channel (pass a resource `$id` or a channel `$alias`). The reply
-includes how long the link stays valid. Every link is single-use: it burns on
-first open. Add `dm:true` to receive the link privately, or `reason:"…"` to
-note why you minted it in the audit log.
+includes how long the link stays valid. By default every link is single-use:
+it burns on first open. Add `dm:true` to receive the link privately, or
+`reason:"…"` to note why you minted it in the audit log.
+
+A workspace owner or admin can add `rule:"…"` to share with an access rule
+instead, by name or ID (such as `rule:once`; use the ID for a name with a
+`"` in it): one of the Default access rules (`Anyone with the link`,
+`One-time link`) or a saved rule ("Your rules"). Saved rules are the ones on
+the qURL account that connected this workspace; they are managed in qURL
+Desktop or the qURL CLI. The link then follows only the rule's limits,
+without the default single-session cap, so an owner or admin can mint an
+`Anyone with the link` link that opens more than once, by more than one person. Like every `/qurl get` reply, the link is
+shown only to the member who ran the command (or sent by DM with `dm:true`).
+If the saved rules can't be read, only a Default access rule's ID applies
+(`rule:builtin.public` or `rule:once`), since a name could belong to a saved
+rule. Slack mints links on existing resources only, so it refuses a rule that decides
+who can open the resource (`People you invite`, `People you approve`, email,
+device or paid rules) and a rule with settings from a newer qURL app; share
+with those from qURL Desktop or the qURL CLI.
+Other members keep the default one-time, one-minute link flow. Agent rule
+requests recheck the owner/admin role when the user confirms.
 
 `/qurl crid <CRID>` is the same command addressed by a resource's permanent
 CRID instead of a `$id` or `$alias`. It is channel-scoped exactly like
@@ -225,13 +293,15 @@ Running the Secure Access Agent yourself? See [docs/operating.md](docs/operating
 endpoints, environment variables, Slack app configuration, and local
 development.
 
-## License
-
-[MIT](../../LICENSE) — Copyright (c) 2025-present LayerV, Inc.
+The HTTP server uses `PORT` (default `8080`). Set it to an integer from `1` through `65535`, and use the same port in the container mapping and load balancer target group. Invalid values stop boot before any infrastructure clients start.
 
 ## Durable lifecycle cleanup
 
-Managed runtimes require `SLACK_LIFECYCLE_QUEUE_URL` (an HTTPS FIFO SQS queue)
+Local runs need disposable AWS resources or compatible local SQS/DynamoDB emulators.
+A loopback HTTP FIFO queue URL is accepted for local tests; use synthetic credentials
+and the exact local table names. The ordinary mocked unit suite needs no cloud setup.
+
+Every runtime requires `SLACK_LIFECYCLE_QUEUE_URL` (an HTTPS FIFO SQS queue)
 and the workspace mapping, channel policy and agent state tables, even when
 agent events are disabled. Lifecycle callbacks return success only after SQS
 accepts a metadata-only job. Publish failure returns 503 so Slack can retry.
@@ -255,3 +325,26 @@ are gone. The reader queries 16 workspace shards with bounded pages and keeps
 the conditional timestamp check on each delete. Index reads are eventually
 consistent; TTL remains the backstop for transient counter residue. This does
 not complete upstream key revocation or the separate late-writer fence work.
+
+## Access links in group DMs
+
+The typed `/qurl get` command and the list's **Create qURL** button refuse to
+mint a link when Slack confirms that the source conversation is a group DM
+(`is_mpim`). They use the same conversation check as agent confirmations.
+This prevents a one-time link from being created for an ephemeral response
+whose visibility in a group DM has not been proved. Use a channel, private
+channel or 1:1 DM instead. A typed `get ... dm:true` can send the link directly
+to the requester when direct-message delivery is configured.
+
+Group DMs can have `C` or `G` IDs, so an ID prefix cannot distinguish them
+from channels. The app checks `conversations.info` for non-DM delivery when
+no authoritative Events API channel type is available, with a bounded timeout.
+If metadata is unavailable or `mpim:read` is missing, the existing ephemeral
+fallback stays in place; the app does not post the link into shared history.
+That fallback does not prove group-DM visibility. A `D`-prefixed 1:1 DM needs
+no extra metadata request. Local tests do not establish live Slack rendering
+or notification-prefetch behavior.
+
+## License
+
+[MIT](../../LICENSE) — Copyright (c) 2025-present LayerV, Inc.

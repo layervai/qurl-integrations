@@ -14,7 +14,9 @@ import (
 
 	"github.com/layervai/qurl-integrations/apps/slack/internal/agent"
 	"github.com/layervai/qurl-integrations/apps/slack/internal/slackdata"
+	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
 	"github.com/layervai/qurl-integrations/shared/auth"
+	"github.com/layervai/qurl-integrations/shared/observability"
 )
 
 // Confirm-card button action_ids. Distinct from every slash-command button so a
@@ -89,6 +91,7 @@ type pendingAction struct {
 	Action      agent.ActionKind `json:"action"`
 	Token       string           `json:"token,omitempty"`        // slug/alias (sigil stripped) for get/revoke
 	Reason      string           `json:"reason,omitempty"`       // audit reason, forwarded to the mint on get
+	Rule        string           `json:"rule,omitempty"`         // access rule for get; resolved again at execute
 	Alias       string           `json:"alias,omitempty"`        // alias name for set/unset-alias; channel alias for protect-url
 	Target      string           `json:"target,omitempty"`       // target slug for set-alias
 	URL         string           `json:"url,omitempty"`          // target URL for protect-url
@@ -201,10 +204,11 @@ func (h *Handler) deliverAgentResult(log *slog.Logger, env *slackEventEnvelope, 
 // deliverAgentResultScoped carries the already membership-gated operating channel
 // through proposal delivery. It differs from the card's Slack conversation only for
 // an assistant-pane turn opened from a channel.
-func (h *Handler) deliverAgentResultScoped(log *slog.Logger, env *slackEventEnvelope, threadTS, operatingChannel string, result *agent.Result) {
+// It reports complete non-proposal reply delivery so broken-stream cleanup cannot erase the only answer.
+func (h *Handler) deliverAgentResultScoped(log *slog.Logger, env *slackEventEnvelope, threadTS, operatingChannel string, result *agent.Result) bool {
 	if result.Proposal != nil && h.agentConfirmEnabled() && h.confirmDeliverable(result.Proposal) {
 		h.postAgentConfirmScoped(log, env, threadTS, operatingChannel, result.Proposal)
-		return
+		return false
 	}
 	// The agent's own answer posts as standard Markdown rendered by Slack, with
 	// masked links neutralized before either the channel or pane surface sees them.
@@ -213,14 +217,14 @@ func (h *Handler) deliverAgentResultScoped(log *slog.Logger, env *slackEventEnve
 	// postAgentProposalPreview). The blank-reply error fallback stays fixed text.
 	if result.Proposal == nil && strings.TrimSpace(result.Reply) != "" {
 		reply := hardenAgentMarkdown(result.Reply)
-		h.postAgentMarkdownReply(log, env, threadTS, agentLLMReplyWithDisclaimer(reply))
-		return
+		return h.postAgentMarkdownReply(log, env, threadTS, agentLLMReplyWithDisclaimer(reply))
 	}
 	if result.Proposal != nil && strings.TrimSpace(result.Proposal.Summary) != "" {
 		h.postAgentProposalPreview(log, env, threadTS, result.Proposal.Summary)
-		return
+		return false
 	}
 	h.postAgentReply(log, env, threadTS, agentReplyText(result))
+	return false
 }
 
 // confirmDeliverable reports whether a confirm card should render for this proposal
@@ -252,11 +256,14 @@ func (h *Handler) confirmDeliverable(prop *agent.Proposal) bool {
 // adminGatedFor is the SINGLE source of truth for whether an action needs an
 // admin re-check at confirm time, used both when snapshotting a proposal and at
 // click time. An unrecognized kind fails closed (gated). Get and inspect are the
-// only non-gated kinds: both are channel-member reads of a channel-reachable
+// only non-gated kinds when no rule is selected: both read a channel-reachable
 // resource (inspect reveals strictly less than the link get hands out), so both
 // match /qurl get's "any channel member" posture rather than the admin verbs.
-func adminGatedFor(kind agent.ActionKind) bool {
-	return kind != agent.ActionGet && kind != agent.ActionInspect
+func adminGatedFor(kind agent.ActionKind, rule string) bool {
+	if kind == agent.ActionGet {
+		return rule != ""
+	}
+	return kind != agent.ActionInspect
 }
 
 // askerOnly reports whether a kind may be approved ONLY by the member who requested
@@ -332,6 +339,7 @@ func (h *Handler) postAgentConfirmScoped(log *slog.Logger, env *slackEventEnvelo
 		Action:            prop.Action,
 		Token:             prop.Token,
 		Reason:            prop.Reason,
+		Rule:              prop.Rule,
 		Alias:             prop.Alias,
 		Target:            prop.Target,
 		URL:               prop.URL,
@@ -347,7 +355,7 @@ func (h *Handler) postAgentConfirmScoped(log *slog.Logger, env *slackEventEnvelo
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(h.baseCtx, agentDeliveryBudget)
+	ctx, cancel := context.WithTimeout(observability.WithLogger(h.baseCtx, log), agentDeliveryBudget)
 	defer cancel()
 	if err := h.cfg.AgentStore.PutPendingAction(ctx, env.TeamID, id, blob); err != nil {
 		log.Error("agent confirm: store pending action failed", "error", err)
@@ -434,9 +442,10 @@ func (h *Handler) handleAgentConfirmClick(w http.ResponseWriter, payload *intera
 	triggerReceivedAt := h.now()
 	log := slog.With(
 		"surface", "agent_confirm",
-		"team_id", payload.Team.ID,
-		"channel_id", payload.Channel.ID,
-		"user_id", payload.User.ID,
+		"team_id", slacklog.ID(payload.Team.ID),
+		"channel_id", slacklog.ID(payload.Channel.ID),
+		"user_id", slacklog.ID(payload.User.ID),
+		"enterprise_id", slacklog.ID(payload.Enterprise.ID),
 		"approve", approve,
 	)
 
@@ -514,10 +523,10 @@ func (h *Handler) processAgentConfirm(ctx context.Context, log *slog.Logger, pay
 		return
 	}
 
-	// Admin re-gate, derived from the STORED ActionKind (never the wire), applied
+	// Admin re-gate, derived from the stored action and rule (never the wire), applied
 	// to BOTH Approve and Reject. A non-admin click is denied ephemerally and
 	// claims NOTHING, so an admin can still act on the pending action.
-	if adminGatedFor(pa.Action) {
+	if adminGatedFor(pa.Action, pa.Rule) {
 		authorization, allowed := h.requireAdminForClick(log, responseURL, teamID, payload.User.ID, agentConfirmAdminOnlyReply)
 		if !allowed {
 			return
@@ -810,14 +819,6 @@ func isDirectMessageChannel(channelID string) bool {
 	return strings.HasPrefix(channelID, "D")
 }
 
-// isGPrefixedConversation reports whether a snapshot-less block_actions channel id is
-// Slack's shared G-prefix family. Current cards snapshot Slack's authoritative
-// channel_type at proposal time, so this prefix check is only a legacy/fallback
-// prefilter before paying for conversations.info.
-func isGPrefixedConversation(channelID string) bool {
-	return strings.HasPrefix(channelID, "G")
-}
-
 // isKnownNonMPIMChannelType reports Events API surfaces where a get can skip a
 // conversations.info mpim check. See deliverConfirmPrivate for the per-surface
 // delivery semantics that keep each returned type single-user safe.
@@ -838,7 +839,7 @@ func isKnownNonMPIMChannelType(channelType string) bool {
 // Current agent cards snapshot the Events API channel_type, so a proposal from an mpim
 // refuses without a Slack API lookup and a proposal from any other known surface
 // proceeds normally. Snapshot-less pending actions fall back to conversations.info for
-// G-prefixed ids (private channel vs mpim); missing metadata preserves the existing
+// snapshot-less conversation IDs (channel vs mpim); missing metadata preserves the existing
 // ephemeral path rather than breaking private-channel approvals in installs without
 // mpim:read.
 func (h *Handler) getDeliverySurfaceUnsupported(ctx context.Context, log *slog.Logger, pa *pendingAction, payload *interactionPayload) bool {
@@ -855,29 +856,7 @@ func (h *Handler) getDeliverySurfaceUnsupported(ctx context.Context, log *slog.L
 	if pa.ChannelType != "" {
 		log.Warn("agent confirm: unknown snapshotted channel_type for get surface; consulting fallback surface rules", "channel_type", pa.ChannelType)
 	}
-	if !isGPrefixedConversation(pa.ChannelID) {
-		// Slack's current private-channel/mpim ambiguity lives in the G-prefix
-		// family; unknown non-G surfaces proceed after the warning above.
-		return false
-	}
-	if h.cfg.ResolveConversationInfo == nil {
-		log.Warn("agent confirm: cannot classify G-prefixed get surface; proceeding with ephemeral delivery")
-		return false
-	}
-	// Keep confirm classification uncached: it is a one-time safety decision for a
-	// pending click, not a per-turn readability lookup.
-	rctx, cancel := context.WithTimeout(ctx, conversationsInfoResolveTimeout)
-	defer cancel()
-	info, err := h.cfg.ResolveConversationInfo(rctx, payload.Team.ID, payload.Enterprise.ID, pa.ChannelID)
-	if err != nil {
-		log.Warn("agent confirm: conversations.info failed for G-prefixed get surface; mpim boundary degraded; proceeding with ephemeral delivery", "error", err)
-		return false
-	}
-	if info.IsMPIM {
-		log.Info("agent confirm: refused get in resolved mpim before minting")
-		return true
-	}
-	return false
+	return h.getConversationUnsupported(ctx, log, payload.Team.ID, payload.Enterprise.ID, pa.ChannelID)
 }
 
 // deliverConfirmPrivate delivers a get's sensitive output (the one-time link on success,
@@ -939,6 +918,7 @@ func deliverConfirmSeam(log *slog.Logger, seam string, wired bool, post func() e
 // deliverConfirmDM posts the private payload into a 1:1 DM conversation: the Enter
 // Portal blocks via PostMessageBlocks when present, else the text via PostMessage.
 func (h *Handler) deliverConfirmDM(ctx context.Context, log *slog.Logger, payload *interactionPayload, threadTS, text string, blocks []any) bool {
+	ctx = observability.WithLogger(ctx, log)
 	team, ent, channel := payload.Team.ID, payload.Enterprise.ID, payload.Channel.ID
 	if blocks != nil {
 		return deliverConfirmSeam(log, "PostMessageBlocks", h.cfg.PostMessageBlocks != nil, func() error {
@@ -954,6 +934,7 @@ func (h *Handler) deliverConfirmDM(ctx context.Context, log *slog.Logger, payloa
 // ephemeral: the Enter Portal blocks via PostEphemeralBlocks when present, else
 // the text via PostEphemeral.
 func (h *Handler) deliverConfirmEphemeral(ctx context.Context, log *slog.Logger, payload *interactionPayload, threadTS, text string, blocks []any) bool {
+	ctx = observability.WithLogger(ctx, log)
 	team, ent, channel, user := payload.Team.ID, payload.Enterprise.ID, payload.Channel.ID, payload.User.ID
 	if blocks != nil {
 		return deliverConfirmSeam(log, "PostEphemeralBlocks", h.cfg.PostEphemeralBlocks != nil, func() error {
@@ -1041,6 +1022,9 @@ func (h *Handler) executeAgentAction(ctx context.Context, log *slog.Logger, pa *
 			// intent) are the same person — same actor/reason parity as a typed get.
 			flags["reason"] = pa.Reason
 		}
+		if pa.Rule != "" {
+			flags["rule"] = pa.Rule
+		}
 		cmd := &Command{Subcommand: SubcmdGet, Alias: pa.Token, Flags: flags, Raw: "get $" + pa.Token}
 		res, err := h.getWork(ctx, log, &getWorkArgs{
 			cmd:          cmd,
@@ -1065,7 +1049,7 @@ func (h *Handler) executeAgentAction(ctx context.Context, log *slog.Logger, pa *
 		// keep the public card neutral. The asker-only gate (processAgentConfirm) ensures
 		// the clicker IS the asker, so the private delivery reaches the right person.
 		//
-		// INVARIANT: cmd carries no dm flag (flags only ever holds "reason" above), so
+		// INVARIANT: cmd carries no dm flag (flags only ever holds "reason" and "rule" above), so
 		// getWork takes the in-channel render branch and res.blocks is ALWAYS non-nil
 		// here — deliverConfirmPrivate posts the Enter Portal button. The guard below
 		// ENFORCES it rather than only documenting it: if a future change set dm:true on

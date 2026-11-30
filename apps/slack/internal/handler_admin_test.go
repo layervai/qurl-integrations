@@ -3,6 +3,7 @@ package internal
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/layervai/qurl-integrations/apps/slack/internal/slackdata"
+	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
 	"github.com/layervai/qurl-integrations/shared/auth"
 )
 
@@ -1485,6 +1487,44 @@ func TestHandleSetup_OwnerGate(t *testing.T) {
 	})
 }
 
+func TestAdminDenialLogIDs(t *testing.T) {
+	for _, tc := range []struct{ name, team, user string }{
+		{name: "valid", team: "T123ABC", user: "U123ABC"},
+		{name: "malformed", team: "T\nFORGED", user: "U\rFORGED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureDefaultSlog(t)
+			h := newAdminTestHandler(t, newAdminTestServers(t))
+			if h.requireAdminSync(t.Context(), httptest.NewRecorder(), tc.team, tc.user, AdminTransferOwnership) {
+				t.Fatal("non-admin allowed")
+			}
+			decoder := json.NewDecoder(strings.NewReader(logs.String()))
+			for {
+				var record map[string]any
+				if err := decoder.Decode(&record); err != nil {
+					t.Fatalf("admin denial record missing: %v", err)
+				}
+				if record["msg"] != "admin command denied: non-admin" {
+					continue
+				}
+				if record["team_id"] != slacklog.ID(tc.team) || record["user_id"] != slacklog.ID(tc.user) {
+					t.Fatalf("unexpected correlation values: %v", record)
+				}
+				return
+			}
+		})
+	}
+}
+
+func currentWorkspaceConflict(t *testing.T, store *slackdata.Store, team string) error {
+	t.Helper()
+	row, err := store.Client.GetItem(context.Background(), &dynamodb.GetItemInput{TableName: stringPtr(store.WorkspaceMappingsName), Key: map[string]ddbtypes.AttributeValue{"slack_team_id": &ddbtypes.AttributeValueMemberS{Value: team}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &ddbtypes.ConditionalCheckFailedException{Message: stringPtr("injected caller condition"), Item: row.Item}
+}
+
 func TestPolicyAuthorizationGateRaceReplies(t *testing.T) {
 	for _, gate := range []string{"admin", "owner"} {
 		t.Run(gate, func(t *testing.T) {
@@ -1497,7 +1537,7 @@ func TestPolicyAuthorizationGateRaceReplies(t *testing.T) {
 			if gate == "owner" {
 				_, allowed = h.requireTransferOwnerSync(context.Background(), w, testAdminTeamID, testAdminOwnerID)
 			} else {
-				_, allowed = h.requirePolicyAdminSync(w, testAdminTeamID, testAdminOwnerID, AdminAdd)
+				_, allowed = h.requirePolicyAdminSync(context.Background(), w, testAdminTeamID, testAdminOwnerID, AdminAdd)
 			}
 			if allowed || !strings.Contains(w.Body.String(), "Workspace permissions changed") || strings.Contains(w.Body.String(), "upstream error") {
 				t.Fatalf("wrong raced gate reply: %s", w.Body.String())
@@ -1507,11 +1547,3 @@ func TestPolicyAuthorizationGateRaceReplies(t *testing.T) {
 }
 
 // Caller-condition failures include ALL_OLD so authority can be checked separately.
-func currentWorkspaceConflict(t *testing.T, store *slackdata.Store, team string) error {
-	t.Helper()
-	row, err := store.Client.GetItem(context.Background(), &dynamodb.GetItemInput{TableName: stringPtr(store.WorkspaceMappingsName), Key: map[string]ddbtypes.AttributeValue{"slack_team_id": &ddbtypes.AttributeValueMemberS{Value: team}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &ddbtypes.ConditionalCheckFailedException{Message: stringPtr("injected caller condition"), Item: row.Item}
-}

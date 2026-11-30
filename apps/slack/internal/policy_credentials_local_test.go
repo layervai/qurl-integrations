@@ -35,7 +35,7 @@ func TestPolicyCredentialScopeDynamoDBLocal(t *testing.T) {
 				}
 				const team, channel = "TCRED001", "CCRED001"
 				bind := func(owner, admin string) error {
-					return store.BindWorkspace(ctx, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: owner}, admin)
+					return bindHandlerPolicyAdmin(ctx, store, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: owner}, admin)
 				}
 				if err := bind(testAdminOwnerID, testAdminUserID); err != nil {
 					t.Fatal(err)

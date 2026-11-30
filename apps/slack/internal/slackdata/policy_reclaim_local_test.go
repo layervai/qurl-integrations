@@ -33,7 +33,7 @@ func TestPolicyReclaimDynamoDBLocal(t *testing.T) {
 			if _, err := client.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(store.ChannelPoliciesName), Item: policy}); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}, testOwnerSlackID); err != nil {
+			if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}); err != nil {
 				t.Fatal(err)
 			}
 			fresh, err := store.AuthorizePolicyWrite(ctx, team, testOwnerSlackID)

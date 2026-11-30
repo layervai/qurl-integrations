@@ -19,7 +19,7 @@ func TestPolicyPurgeDynamoDBLocalOldInstallationAfterReinstall(t *testing.T) {
 	const team = "TMIXED001"
 	bind := func() {
 		t.Helper()
-		if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}, testOwnerSlackID); err != nil {
+		if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -51,11 +51,11 @@ func TestPolicyPurgeDynamoDBLocalOldInstallationAfterReinstall(t *testing.T) {
 	if err := store.PurgeTeamChannelPoliciesBefore(ctx, team, cutoff); err != nil {
 		t.Fatal(err)
 	}
-	current, err := store.AllowedResourceIDsForChannel(ctx, team, "CNEW00001")
+	current, err := store.ChannelScopedResourceIDs(ctx, team, "CNEW00001")
 	if err != nil || len(current) != 1 {
 		t.Fatalf("new installation policy was lost: %v", err)
 	}
-	prior, err := store.AllowedResourceIDsForChannel(ctx, team, "COLD00001")
+	prior, err := store.ChannelScopedResourceIDs(ctx, team, "COLD00001")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestPolicyPurgeDynamoDBLocalRetiredDeleteBoundary(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			const team, channel = "TBOUND001", "CBOUND001"
-			if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}, testOwnerSlackID); err != nil {
+			if err := store.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: testOwnerSlackID}); err != nil {
 				t.Fatal(err)
 			}
 			binding, err := store.policyPurgeBinding(ctx, team)

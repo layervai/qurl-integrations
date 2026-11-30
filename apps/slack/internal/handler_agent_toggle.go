@@ -17,9 +17,10 @@ import (
 // workspace_mappings). Bare `agent` reports the current per-workspace setting. The
 // toggle gates the agent on TOP of the org-level surface — while the deployment's
 // conversation mode is dark, setting it just pre-stages the opt-in.
-func (h *Handler) handleAgentToggle(w http.ResponseWriter, values url.Values) {
-	// Gate before any grammar or state reply. Only mutations capture write
-	// authority; status reads must not trigger legacy metadata initialization.
+func (h *Handler) handleAgentToggle(requestCtx context.Context, w http.ResponseWriter, values url.Values) {
+	// Admin-gate BEFORE parsing the arg, so every unauthorized caller takes the same
+	// audited admin-only path: a non-admin probing `agent <anything>` must not get a
+	// different (and unaudited) reply than `agent on`.
 	teamID := strings.TrimSpace(values.Get(fieldTeamID))
 	if teamID == "" {
 		respondSlack(w, ":warning: missing team_id in slash command payload")
@@ -46,12 +47,12 @@ func (h *Handler) handleAgentToggle(w http.ResponseWriter, values url.Values) {
 	}
 	var authorization slackdata.PolicyAuthorization
 	if show || usage {
-		if !h.requireAdminSync(w, teamID, userID, AdminActionAgentToggle) {
+		if !h.requireAdminSync(requestCtx, w, teamID, userID, AdminActionAgentToggle) {
 			return
 		}
 	} else {
 		var allowed bool
-		authorization, allowed = h.requirePolicyAdminSync(w, teamID, userID, AdminActionAgentToggle)
+		authorization, allowed = h.requirePolicyAdminSync(requestCtx, w, teamID, userID, AdminActionAgentToggle)
 		if !allowed {
 			return
 		}
@@ -63,7 +64,7 @@ func (h *Handler) handleAgentToggle(w http.ResponseWriter, values url.Values) {
 
 	// Single-DDB sync admin verb (one UpdateItem to set, or one GetItem to show) —
 	// same shape and budget as add/remove/admins, not the multi-hop alias verbs.
-	ctx, cancel := context.WithTimeout(h.baseCtx, adminSyncVerbBudget)
+	ctx, cancel := context.WithTimeout(requestCtx, adminSyncVerbBudget)
 	defer cancel()
 
 	if show {

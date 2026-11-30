@@ -27,7 +27,7 @@ func TestPolicySignedAgentToggleDynamoDBLocal(t *testing.T) {
 				t.Fatal(err)
 			}
 			const team = "TTOGGLE01"
-			if err := store.BindWorkspace(ctx, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: testAdminOwnerID}, testAdminUserID); err != nil {
+			if err := bindHandlerPolicyAdmin(ctx, store, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: testAdminOwnerID}, testAdminUserID); err != nil {
 				t.Fatal(err)
 			}
 			owner, err := store.AuthorizePolicyWrite(ctx, team, testAdminOwnerID)
@@ -45,7 +45,7 @@ func TestPolicySignedAgentToggleDynamoDBLocal(t *testing.T) {
 						t.Error(err)
 						return
 					}
-					if err := store.BindWorkspace(ctx, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: "UOTHER001"}, "UOTHER001"); err != nil {
+					if err := bindHandlerPolicyAdmin(ctx, store, &slackdata.WorkspaceMapping{TeamID: team, OwnerID: "UOTHER001"}, "UOTHER001"); err != nil {
 						t.Error(err)
 					}
 				}

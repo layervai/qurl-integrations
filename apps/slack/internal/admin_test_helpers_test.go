@@ -51,6 +51,8 @@ func newAdminTestServers(t *testing.T) *adminTestServers {
 		ddb:            newFakeDDB(t, names, nil),
 		tableNames:     names,
 	}
+	// These legacy-producer fixtures do not expose metadata unless a test registers it.
+	ts.customerRoutes[http.MethodPost+" /v1/resources/batch-get"] = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }
 	// Guided Connector installs always read the authoritative lifecycle and
 	// restart it before minting install credentials. Individual tests can
 	// replace these exact routes when they need failure or prior-on behavior.
@@ -206,7 +208,7 @@ func (ts *adminTestServers) seedPolicyDualShape(t *testing.T, teamID, channelID,
 // seedPolicySet seeds a channel_policies row carrying an explicit
 // allowed_resource_ids SS attribute. Used by any test that needs such a
 // row — the tunnel-slug allow-set fallback (resolveTokenForGet's resourceAllowedForUser →
-// AllowedResourceIDsForChannel) is the primary consumer, but alias and
+// ChannelScopedResourceIDs) is the primary consumer, but alias and
 // admin-policy tests (and the deliberately-inert restrictive policy in
 // the /qurl list regression test) use it too.
 // If alias is non-empty, also seeds a single-binding alias_bindings

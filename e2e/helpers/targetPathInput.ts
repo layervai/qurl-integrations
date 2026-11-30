@@ -1,11 +1,16 @@
 import { closeSync, fsyncSync, openSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { getLinkStatus, getQurlResource, revokeChild } from './qurl-api';
-const API = 'https://api.layerv.xyz';
-const MANAGEMENT = `${API}/v1/qurls`;
+import { getLinkStatus, getQurlResource, getResourceStatus, revokeChild } from './qurl-api';
 const cases = [undefined, '/objects/owned-input-probe', '/?x=%2e/%2f', '/objects/%61', '/objects/../owned-input-probe', '/objects//owned-input-probe'];
 /** Caller provides the existing owned parent and coordinates the live Sandbox lock. */
-export async function runTargetPathInput(seedChild: string, bearer: string, journalPath: string): Promise<void> {
+export async function runTargetPathInput(seedChild: string, bearer: string, journalPath: string, apiOrigin: string): Promise<void> {
+  let origin: URL;
+  try { origin = new URL(apiOrigin); } catch { throw new Error('Explicit HTTPS API origin required'); }
+  if (origin.protocol !== 'https:' || !origin.hostname || origin.hostname === 'api.layerv.ai' || origin.username || origin.password || origin.href !== `${origin.origin}/`) {
+    throw new Error('Explicit HTTPS API origin required');
+  }
+  const API = origin.origin;
+  const MANAGEMENT = `${API}/v1/qurls`;
   if (!/^q_[A-Za-z0-9]+$/.test(seedChild) || !bearer || !journalPath.startsWith('/')) throw new Error('Explicit normal owned child, bearer, absolute journal required');
   const fd = openSync(journalPath, 'ax', 0o600);
   const journal: { seed_child: string; parent: string; status: string; pending: { route: number; index: number; request_id: string } | null;
@@ -25,7 +30,8 @@ export async function runTargetPathInput(seedChild: string, bearer: string, jour
     const parent = original.resource_id;
     if (!/^[A-Za-z0-9_-]{20,256}$/.test(parent)) throw new Error('Canonical parent missing');
     journal.parent = parent; save();
-    if (original.status !== 'active' || original.type !== 'tunnel') throw new Error('Owned parent is not active');
+    const ownedParent = await getResourceStatus(`${API}/v1/resources`, bearer, parent, AbortSignal.timeout(10_000));
+    if (ownedParent.status !== 'active' || ownedParent.type !== 'tunnel') throw new Error('Owned parent is not active');
     for (const route of [0, 1]) for (const [index, path] of cases.entries()) {
       const requestID = `targetpath-${randomUUID()}`;
       journal.pending = { route, index, request_id: requestID }; save();
