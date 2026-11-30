@@ -14,6 +14,7 @@ FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26
 WORKDIR /src
 
 COPY go.mod go.sum ./
+# Keep modules in the layer: the GHA backend does not export cache mounts.
 RUN go mod download
 
 # `internal/` and `shared/` are copied before `apps/slack/` so an app-only edit
@@ -37,9 +38,8 @@ FROM gcr.io/distroless/static-debian12:nonroot@sha256:a9329520abc449e3b14d5bc3a6
 
 COPY --from=build /out/qurl-bot-slack /usr/local/bin/qurl-bot-slack
 
-# Documentation-only — actual port comes from `listenAddr` in
-# apps/slack/cmd/main.go. If that constant moves, update both.
-EXPOSE 8080
+ENV PORT=8080
+EXPOSE ${PORT}
 
 USER nonroot:nonroot
 

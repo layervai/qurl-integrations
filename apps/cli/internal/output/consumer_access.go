@@ -174,13 +174,14 @@ func consumerManagementDocument(result *qurlapi.ConsumerManagementResult) any {
 }
 
 type consumerAccessJSON struct {
-	Credits       int64                   `json:"credits,omitempty"`
-	Mode          string                  `json:"mode"`
-	Version       int64                   `json:"version"`
-	EmailDomain   string                  `json:"email_domain,omitempty"`
-	ContractID    string                  `json:"contract_id,omitempty"`
-	Payment       *qurl.CRIDPaymentPolicy `json:"payment,omitempty"`
-	AllowedEmails []string                `json:"allowed_emails,omitempty"`
+	RequirePasskey bool                    `json:"require_passkey,omitempty"`
+	Credits        int64                   `json:"credits,omitempty"`
+	Mode           string                  `json:"mode"`
+	Version        int64                   `json:"version"`
+	EmailDomain    string                  `json:"email_domain,omitempty"`
+	ContractID     string                  `json:"contract_id,omitempty"`
+	Payment        *qurl.CRIDPaymentPolicy `json:"payment,omitempty"`
+	AllowedEmails  []string                `json:"allowed_emails,omitempty"`
 	// ApprovalExpiresIn is how long each approval lasts; the service enforces it.
 	ApprovalExpiresIn string `json:"approval_expires_in,omitempty"`
 }
@@ -189,7 +190,7 @@ func policyDocumentWithCredits(policy *qurl.ConsumerAccessPolicy, credits int64)
 	if policy == nil {
 		return nil
 	}
-	return &consumerAccessJSON{Credits: credits, Mode: policy.Mode, Version: policy.Version, ContractID: policy.ContractID, Payment: policy.Payment, EmailDomain: policy.EmailDomain, AllowedEmails: policy.AllowedEmails, ApprovalExpiresIn: policy.ApprovalExpiresIn}
+	return &consumerAccessJSON{RequirePasskey: policy.RequirePasskey, Credits: credits, Mode: policy.Mode, Version: policy.Version, ContractID: policy.ContractID, Payment: policy.Payment, EmailDomain: policy.EmailDomain, AllowedEmails: policy.AllowedEmails, ApprovalExpiresIn: policy.ApprovalExpiresIn}
 }
 
 func (p *Printer) consumerPolicyText(policy *qurl.ConsumerAccessPolicy, credits int64) error {
@@ -200,6 +201,9 @@ func (p *Printer) consumerPolicyText(policy *qurl.ConsumerAccessPolicy, credits 
 	label := strings.TrimSpace(policy.Mode + " " + policy.EmailDomain)
 	if policy.ContractID != "" {
 		label += " " + policy.ContractID
+	}
+	if policy.RequirePasskey {
+		label += "; passkey required"
 	}
 	_, err := fmt.Fprintf(p.out, "Access: private (%s)\nVersion: %d\n", consumerTerminalText(label), policy.Version)
 	return err

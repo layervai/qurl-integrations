@@ -42,7 +42,7 @@ type Client interface {
 	UpdatePreview(ctx context.Context, id string, patch PreviewPatch) (*Preview, error)
 	UploadPreview(ctx context.Context, id, path, alt, replaceID string) (*Preview, error)
 	// LinkAccount uses the device credential and a separate browser account token.
-	LinkAccount(ctx context.Context, accountToken, ownerID string) error
+	LinkAccount(ctx context.Context, accountToken, ownerID string) (string, error)
 	// MintConnectorEnrollmentToken creates a short-lived, one-shot credential
 	// bound to exactly one Connector. The caller supplies the idempotency key
 	// so a higher-level enrollment attempt can recover an ambiguous response
@@ -622,6 +622,9 @@ func (c *client) MintLimitedLink(ctx context.Context, crid string, limits access
 	link := &ShareLink{QURL: portal.Link, CRID: portal.CRID, SingleUse: oneBrowser}
 	if portal.ExpiresAt != nil {
 		link.ExpiresAt = *portal.ExpiresAt
+	}
+	if portal.ExpiresInSeconds != nil {
+		link.ExpiresInSeconds = *portal.ExpiresInSeconds
 	}
 	return link, nil
 }

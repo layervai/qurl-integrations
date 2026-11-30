@@ -66,7 +66,7 @@ func TestRuntimeRecoveryAndNamespaceIsolation(t *testing.T) {
 		t.Fatalf("alias reload: %v", err)
 	}
 	// A plain terminal recovers Desktop's bound address without its environment.
-	controller, err := NewJobController(stateDir, filepath.Join(root, "logs"), "2.4.0", "https://api.sandbox.layerv.xyz", GroupModeSingle, connectorstate.RuntimeSupervisionNative, testHubResolver, nil)
+	controller, err := NewJobController(stateDir, filepath.Join(root, "logs"), "2.4.0", "https://api.sandbox.example.test", GroupModeSingle, connectorstate.RuntimeSupervisionNative, testHubResolver, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestRuntimeRecoveryAndNamespaceIsolation(t *testing.T) {
 		t.Fatal("foreign request changed owner overlay")
 	}
 	for _, mode := range []connectorstate.RuntimeSupervision{connectorstate.RuntimeSupervisionNative, connectorstate.RuntimeSupervisionExternal} {
-		other, err := NewJobController(otherState, filepath.Join(root, "logs"), "2.4.0", "https://api.sandbox.layerv.xyz", GroupModeSingle, mode, testHubResolver, lookup)
+		other, err := NewJobController(otherState, filepath.Join(root, "logs"), "2.4.0", "https://api.sandbox.example.test", GroupModeSingle, mode, testHubResolver, lookup)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -165,7 +165,7 @@ func TestLegacyPinnedOwnerCannotBeEvicted(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, env := range []func(string) (string, bool){nil, lookup} {
-		controller, err := NewJobController(stateDir, filepath.Join(root, "logs"), "2.4.0", "https://api.sandbox.layerv.xyz", GroupModeSingle, connectorstate.RuntimeSupervisionNative, testHubResolver, env)
+		controller, err := NewJobController(stateDir, filepath.Join(root, "logs"), "2.4.0", "https://api.sandbox.example.test", GroupModeSingle, connectorstate.RuntimeSupervisionNative, testHubResolver, env)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -275,7 +275,7 @@ func TestStoppedLegacyPinnedOwnerCanBeReinstalled(t *testing.T) {
 	if err := (IPCClient{SocketPath: path}).WaitReady(ready); err != nil {
 		t.Fatal(err)
 	}
-	controller, err := NewJobController(dir, filepath.Join(root, "logs"), "2.4.0", "https://api.sandbox.layerv.xyz", GroupModeSingle, connectorstate.RuntimeSupervisionNative, testHubResolver, lookup)
+	controller, err := NewJobController(dir, filepath.Join(root, "logs"), "2.4.0", "https://api.sandbox.example.test", GroupModeSingle, connectorstate.RuntimeSupervisionNative, testHubResolver, lookup)
 	if err != nil {
 		t.Fatal(err)
 	}

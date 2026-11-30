@@ -70,7 +70,21 @@ func TestUninstallLocalOnlySignedCommandAndClick(t *testing.T) {
 				if clickUser == "" {
 					clickUser = testAdminUserID
 				}
-				body := exposeBlockActionsBodyWithEnterprise(t, testAdminTeamID, "", clickUser, testExposeChannel, srv.URL, uninstallLocalOnlyConfirmActionID, testAdminTeamID)
+				value := ""
+				for _, rawBlock := range card["blocks"].([]any) {
+					block := rawBlock.(map[string]any)
+					elements, _ := block[blockKitFieldElements].([]any)
+					for _, rawElement := range elements {
+						element := rawElement.(map[string]any)
+						if element[blockKitFieldActionID] == uninstallLocalOnlyConfirmActionID {
+							value, _ = element[blockKitFieldValue].(string)
+						}
+					}
+				}
+				if _, fresh := uninstallConfirmationScope(value, h.now()); !fresh {
+					t.Fatalf("local-only card has no fresh confirmation: %q", value)
+				}
+				body := exposeBlockActionsBodyWithEnterprise(t, testAdminTeamID, "", clickUser, testExposeChannel, srv.URL, uninstallLocalOnlyConfirmActionID, value)
 				w = httptest.NewRecorder()
 				h.ServeHTTP(w, newSignedRequest(t, pathSlackInteractions, body, body))
 				if w.Code != http.StatusOK {

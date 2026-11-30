@@ -113,6 +113,9 @@ func AccessRuleSummary(d *accessrules.Definition) string {
 	case accessrules.ApprovalsApply(d.Mode):
 		parts = append(parts, "approvals until you remove them")
 	}
+	if d.RequirePasskey != nil && *d.RequirePasskey {
+		parts = append(parts, "passkey required")
+	}
 	return strings.Join(parts, " · ")
 }
 
