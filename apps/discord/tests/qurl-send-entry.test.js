@@ -197,6 +197,41 @@ describe('handleQurlSend — slash entry', () => {
     }
   });
 
+  test.each([
+    ['@everyone', false, 'mass_mention_denied', null],
+    ['@everyone', true, 'mass_mention_allowed', 2],
+    ['<@&123456789012345678>', false, 'mass_mention_denied', null],
+    ['<@&123456789012345678>', true, 'mass_mention_allowed', 2],
+    ['<@100000000000000051>', true, null, null],
+    ['<@100000000000000052> @everyone', true, 'mass_mention_allowed', 3],
+  ])('typed mention audit: %s allowed=%s', async (recipients, allowed, event, expandedCount) => {
+    const int = makeInteraction({
+      guildId: '123456789012345678',
+      options: { attachment: VALID_ATTACHMENT, recipients },
+      guildMembers: { '100000000000000051': {}, [SENDER_ID]: {} },
+    });
+    int.memberPermissions = { has: jest.fn(() => allowed) };
+    await handleQurlSend(int);
+    const events = logger.audit.mock.calls.filter(([name]) => name === 'mass_mention_allowed' || name === 'mass_mention_denied');
+    if (!event) {
+      expect(events).toEqual([]);
+    } else {
+      expect(events).toEqual([[event, {
+        user_id: SENDER_ID,
+        guild_id: int.guildId,
+        channel_id: int.channelId,
+        ...(allowed ? { expanded_count: expandedCount } : {}),
+      }]]);
+    }
+  });
+
+  test.each([{}, { '100000000000000051': { bot: true } }])('allowed mass mention with no human candidates has no audit event: %j', async guildMembers => {
+    const int = makeInteraction({ options: { attachment: VALID_ATTACHMENT, recipients: '@everyone' }, guildMembers });
+    int.memberPermissions = { has: jest.fn(() => true) };
+    await handleQurlSend(int);
+    expect(logger.audit.mock.calls.filter(([name]) => name.startsWith('mass_mention_'))).toEqual([]);
+  });
+
   test('guild context + no MENTION_EVERYONE → @everyone warning renders + Alice still parses', async () => {
     const aliceId = '400000000000000001';
     const int = makeInteraction({

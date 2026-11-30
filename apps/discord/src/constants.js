@@ -177,6 +177,12 @@ const LOG_EVENTS = Object.freeze({
 // and audit_serialization_failed for faults; query $.audit.event for these
 // records. Neither fault record copies the original event or exception text.
 const AUDIT_EVENTS = {
+  // Query-only typed @everyone denials and actual cache expansions at parse time,
+  // not dispatch receipts. Allowed empty/all-bot/cap-full attempts emit neither.
+  // expanded_count is the capped total parsed candidate count, including mixed mentions.
+  // Actor/guild/channel IDs are query context, never metric dimensions; no filter required.
+  MASS_MENTION_ALLOWED: 'mass_mention_allowed',
+  MASS_MENTION_DENIED: 'mass_mention_denied',
   // UPLOAD_SUCCESS fires after upload + mintLinksInBatches + sufficiency
   // check all succeed — i.e. when the send is fully prepared and ready
   // to dispatch. It's not just the connector POST. Name is kept literal
