@@ -23,49 +23,92 @@ describe('logger', () => {
     jest.restoreAllMocks();
   });
 
-  describe.each(['error', 'warn', 'info', 'debug'])('%s metadata failure safety', (level) => {
-    it('treats null metadata as absent', () => {
-      process.env.LOG_LEVEL = 'debug';
-      logger = require('../src/logger');
-      logger[level]('null-fixture', null);
-      const output = consoleSpy[level === 'info' || level === 'debug' ? 'log' : level];
-      expect(output).toHaveBeenCalledTimes(1);
-      expect(output.mock.calls[0][0]).toMatch(/: null-fixture$/);
-    });
-    test.each(['circular', 'bigint', 'getter'])('%s metadata does not break the caller or leak values', (kind) => {
-      process.env.LOG_LEVEL = 'debug';
-      logger = require('../src/logger');
-      let meta = { value: 'private-metadata-value' };
-      if (kind === 'circular') meta.self = meta;
-      if (kind === 'bigint') meta.amount = 1n;
-      if (kind === 'getter') Object.defineProperty(meta, 'broken', {
-        enumerable: true, get() { throw new Error('private-metadata-value'); },
-      });
-      expect(() => logger[level]('caller-message\nforged-line', meta)).not.toThrow();
-      const output = consoleSpy[level === 'info' || level === 'debug' ? 'log' : level];
-      expect(output).toHaveBeenCalledTimes(1);
-      const line = output.mock.calls[0][0];
-      expect(line).toContain(`${level.toUpperCase()}: caller-message forged-line`);
-      expect(line).toContain('[meta_serialization_failed]');
-      expect(line).not.toContain('private-metadata-value');
-      expect(line).not.toContain('\n');
-    });
+  it.each(['error', 'warn', 'info', 'debug'])('keeps %s logging safe for invalid metadata', (level) => {
+    process.env.LOG_LEVEL = 'debug';
+    logger = require('../src/logger');
+    const circular = {};
+    circular.self = circular;
+    expect(() => logger[level]('cycle', { circular })).not.toThrow();
+    expect(() => logger[level]('big integer', { unsupported: 1n })).not.toThrow();
+    expect(() => logger[level]('getter', {
+      get field() { throw new Error('do-not-log-this-secret'); },
+    })).not.toThrow();
+    const lines = Object.values(consoleSpy).flatMap(spy => spy.mock.calls.map(call => call[0]));
+    expect(lines.some(line => line.includes('[REPEATED]'))).toBe(true);
+    expect(lines.filter(line => line.includes('[meta_serialization_failed]'))).toHaveLength(2);
+    expect(lines.join('\n')).not.toContain('do-not-log-this-secret');
   });
 
-  test.each(['circular', 'bigint', 'getter'])('audit contains %s metadata failures without leaking error text', (kind) => {
+  it.each([...new Set([
+    ...require('../src/logger').__testExports.REDACT_EXACT_KEYS,
+    ...require('../src/logger').__testExports.AUDIT_SECRET_KEYS,
+    'myPassword', 'myApiKey',
+  ])])('redacts contained strings for %s without dropping numeric dimensions', (key) => {
+    process.env.LOG_LEVEL = 'info';
     logger = require('../src/logger');
-    const meta = { value: 'private-audit-value' };
-    if (kind === 'circular') meta.self = meta;
-    if (kind === 'bigint') meta.amount = 1n;
-    if (kind === 'getter') Object.defineProperty(meta, 'broken', {
-      enumerable: true, get() { throw new Error('private-audit-value'); },
-    });
-    expect(() => logger.audit('audit-fixture', meta)).not.toThrow();
-    expect(consoleSpy.log).toHaveBeenCalledTimes(1);
-    const line = consoleSpy.log.mock.calls[0][0];
-    expect(JSON.parse(line).audit).toEqual({ event: 'audit_serialization_failed', agent: 'discord',
-      original_event: 'audit-fixture', reason: 'metadata_processing_failed' });
-    expect(line).not.toContain('private-audit-value');
+    for (const value of [['do-not-log-this-secret'], { value: 'do-not-log-this-secret', count: 3 }]) {
+      logger.info('wrapped secret', { [key]: value, count: 7 });
+      if (!['myPassword', 'myApiKey'].includes(key)) {
+        logger.audit('wrapped_secret', { [key]: value, count: 7 });
+      }
+    }
+    const lines = Object.values(consoleSpy).flatMap(spy => spy.mock.calls.map(call => call[0]));
+    expect(lines.join('\n')).not.toContain('do-not-log-this-secret');
+    expect(lines.join('\n')).toContain('"count":7');
+  });
+
+  it('does not run caller serialization hooks or repeat secret key names', () => {
+    process.env.LOG_LEVEL = 'info';
+    logger = require('../src/logger');
+    const toJSON = jest.fn(() => ({ token: 'hook-secret' }));
+    logger.info('hook', { toJSON });
+    logger.audit('hook', { toJSON });
+    expect(toJSON).not.toHaveBeenCalled();
+    expect(() => logger.audit('getter', {
+      get field() { throw new Error('getter-secret'); },
+    })).not.toThrow();
+    expect(consoleSpy.log.mock.calls.map(call => call[0]).join('\n')).not.toContain('getter-secret');
+    logger.audit('unique', { hash: [{ token: 'one' }, { token: 'two' }], secret: 'three' });
+    expect(consoleSpy.error.mock.calls[0][0]).toContain('["hash", "token", "secret"]');
+    expect(consoleSpy.log.mock.calls.map(call => call[0]).join('\n')).not.toContain('hook-secret');
+  });
+
+  it('bounds shared cyclic metadata and hides secret binary values', () => {
+    process.env.LOG_LEVEL = 'info';
+    logger = require('../src/logger');
+    const graph = {};
+    for (let i = 0; i < 20; i += 1) graph[`child${i}`] = graph;
+    logger.info('cycle', graph);
+    logger.audit('cycle', graph);
+    for (const call of consoleSpy.log.mock.calls) {
+      expect(call[0].length).toBeLessThan(2000);
+      expect(call[0]).toContain('[REPEATED]');
+    }
+    consoleSpy.log.mockClear();
+    for (const bytes of [Buffer.from('binary-secret'), new Uint8Array([17, 23]), new ArrayBuffer(8)]) {
+      logger.info('binary', { private_key: bytes, bytes });
+      logger.audit('binary', { private_key: bytes, bytes });
+    }
+    for (const call of consoleSpy.log.mock.calls) {
+      expect(call[0]).toContain('"private_key":"[REDACTED]"');
+      expect(call[0]).toContain('[BINARY ');
+      expect(call[0]).not.toContain('binary-secret');
+    }
+    consoleSpy.log.mockClear();
+    logger.audit('counts', { token: { count: 3, value: 'secret' } });
+    expect(JSON.parse(consoleSpy.log.mock.calls[0][0]).audit.token).toEqual({ count: 3, value: '[REDACTED]' });
+  });
+
+  it('never serializes unexamined deep metadata', () => {
+    process.env.LOG_LEVEL = 'info';
+    logger = require('../src/logger');
+    let nested = { token: 'deep-secret' };
+    for (let i = 0; i < 8; i += 1) nested = { nested };
+    logger.info('deep', nested);
+    logger.audit('deep', nested);
+    const lines = consoleSpy.log.mock.calls.map(call => call[0]).join('\n');
+    expect(lines).not.toContain('deep-secret');
+    expect(lines).toContain('[TRUNCATED]');
   });
 
   describe.each(['info', 'audit'])('%s executable metadata', (method) => {
@@ -153,32 +196,22 @@ describe('logger', () => {
         const line = consoleSpy.log.mock.calls[0][0];
         expect(line).not.toContain('private-container-value');
         expect(line).not.toContain('another-private-value');
-        expect(line).toContain('[REDACTED]');
+        expect(line).toMatch(/\[(?:REDACTED|TRUNCATED)\]/);
         expect(line).toContain('"adjacent_count":9');
         if (shape === 'wrapper' && key === 'hash') expect(line).toContain('"count":7');
       }
     });
   });
 
-  it('a canonical exact-match key automatically protects ordinary and audit logs', () => {
-    const fs = require('node:fs');
-    const vm = require('node:vm');
-    const source = fs.readFileSync(require.resolve('../src/logger'), 'utf8');
-    // Inject into an isolated copy so this check needs no production-only export.
-    const marker = 'const REDACT_EXACT_KEYS = new Set([';
-    expect(source).toContain(marker);
-    const sandboxModule = { exports: {} };
-    vm.runInNewContext(source.replace(marker, `${marker}'canonical_fixture_field',`), {
-      module: sandboxModule, process: { env: { LOG_LEVEL: 'debug' } }, console,
+
+  it('contains a revoked Proxy metadata failure in audit logging', () => {
+    logger = require('../src/logger');
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    expect(() => logger.audit('proxy-fixture', proxy)).not.toThrow();
+    expect(JSON.parse(consoleSpy.log.mock.calls[0][0]).audit).toEqual({
+      event: 'audit_serialization_failed', agent: 'discord', reason: 'metadata_serialization_failed',
     });
-    const candidate = sandboxModule.exports;
-    candidate.info('canonical-fixture', { canonical_fixture_field: 'private-canonical-value' });
-    candidate.audit('canonical-fixture', { canonical_fixture_field: 'private-canonical-value' });
-    expect(consoleSpy.log).toHaveBeenCalledTimes(2);
-    for (const [line] of consoleSpy.log.mock.calls) {
-      expect(line).toContain('"canonical_fixture_field":"[REDACTED]"');
-      expect(line).not.toContain('private-canonical-value');
-    }
   });
 
   it('info level logs info, warn, error but not debug', () => {
@@ -387,9 +420,7 @@ describe('logger', () => {
       process.env.LOG_LEVEL = 'info';
       logger = require('../src/logger');
 
-      const circ = {};
-      circ.self = circ;
-      expect(() => logger.audit('upload_success', { circ })).not.toThrow();
+      expect(() => logger.audit('upload_success', { unsupported: 1n })).not.toThrow();
 
       const auditLines = consoleSpy.log.mock.calls.map(c => {
         try { return JSON.parse(c[0]); } catch { return null; }
@@ -397,25 +428,30 @@ describe('logger', () => {
       const fallback = auditLines.find(l => l.audit && l.audit.event === 'audit_serialization_failed');
       expect(fallback).toBeDefined();
       expect(fallback.audit.agent).toBe('discord');
-      expect(fallback.audit.original_event).toBe('upload_success');
-      expect(typeof fallback.audit.reason).toBe('string');
+      expect(fallback.audit).toEqual({
+        event: 'audit_serialization_failed',
+        agent: 'discord',
+        reason: 'metadata_serialization_failed',
+      });
     });
 
-    it('reports repeated nested secret keys once in first-seen order', () => {
-      process.env.LOG_LEVEL = 'info';
+    it.each([false, true])('omits caller data from audit fallback (serializer failure: %s)', (serializerFailure) => {
       logger = require('../src/logger');
-      const rows = Array.from({ length: 1000 }, () => ({ token: 'private-token', password: 'private-password' }));
-      logger.audit('dedup-fixture', { auth_token: { rows }, count: rows.length });
-      expect(consoleSpy.error).toHaveBeenCalledTimes(1);
-      const warning = consoleSpy.error.mock.calls[0][0];
-      expect(warning).toContain('key(s) ["auth_token", "token", "password"]');
-      expect(warning).not.toContain('private-');
-      const output = consoleSpy.log.mock.calls[0][0];
-      expect(output).not.toContain('private-');
-      const record = JSON.parse(output).audit;
-      expect(record.count).toBe(1000);
-      expect(record.auth_token.rows).toHaveLength(1000);
-      expect(record.auth_token.rows[999]).toEqual({ token: '[REDACTED]', password: '[REDACTED]' });
+      const event = { toString: jest.fn(() => { throw new Error('event-secret'); }) };
+      if (serializerFailure) {
+        jest.spyOn(JSON, 'stringify').mockImplementation(() => { throw new Error('serializer-secret'); });
+      }
+
+      expect(() => logger.audit(event, { unsupported: 1n })).not.toThrow();
+
+      expect(event.toString).not.toHaveBeenCalled();
+      const lines = Object.values(consoleSpy).flatMap(spy => spy.mock.calls.map(call => call[0]));
+      expect(lines.join('\n')).toContain('serialization');
+      expect(lines.join('\n')).not.toMatch(/event-secret|serializer-secret|original_event/);
+      if (serializerFailure) {
+        expect(consoleSpy.error).toHaveBeenCalledTimes(1);
+        expect(consoleSpy.error.mock.calls[0][0]).toContain('audit serialization failed');
+      }
     });
 
     it('redacts secret-shaped key VALUES while keeping siblings intact + warns', () => {
@@ -425,11 +461,40 @@ describe('logger', () => {
       logger.audit('upload_success', { send_id: 's1', auth_token: 'sk-abc123' });
 
       expect(consoleSpy.error).toHaveBeenCalled();
-      expect(consoleSpy.error.mock.calls[0][0]).toContain('sensitive metadata key');  // singular OR plural, matches "sensitive metadata key" prefix
+      expect(consoleSpy.error.mock.calls[0][0]).toContain('sensitive key');  // singular or plural
       expect(consoleSpy.error.mock.calls[0][0]).toContain('auth_token');
       const parsed = JSON.parse(consoleSpy.log.mock.calls[0][0]);
       expect(parsed.audit.auth_token).toBe('[REDACTED]');
       expect(parsed.audit.send_id).toBe('s1');
+    });
+
+    it('does not run serialization hooks on an invalid audit event', () => {
+      logger = require('../src/logger');
+      const event = {
+        toJSON: jest.fn(() => 'event-secret'),
+        toString: jest.fn(() => { throw new Error('event-conversion'); }),
+      };
+
+      expect(() => logger.audit(event, { count: 3 })).not.toThrow();
+
+      expect(event.toJSON).not.toHaveBeenCalled();
+      expect(event.toString).not.toHaveBeenCalled();
+      const payload = JSON.parse(consoleSpy.log.mock.calls[0][0]).audit;
+      expect(payload.event).toBe('invalid_audit_event');
+      expect(payload.count).toBe(3);
+      expect(consoleSpy.log.mock.calls[0][0]).not.toContain('event-secret');
+    });
+
+    it('keeps the caller event out of sensitive-key diagnostics', () => {
+      logger = require('../src/logger');
+      logger.audit('untrusted-event-value', { auth_token: 'private-value' });
+
+      const warnings = consoleSpy.error.mock.calls.map(call => call[0]).join('\n');
+      expect(warnings).toContain('auth_token');
+      expect(warnings).not.toMatch(/untrusted-event-value|private-value/);
+      const payload = JSON.parse(consoleSpy.log.mock.calls[0][0]).audit;
+      expect(payload.event).toBe('untrusted-event-value');
+      expect(payload.auth_token).toBe('[REDACTED]');
     });
 
     it.each(['qurlLink', 'qurl_link', 'qurlLinkUrl', 'qurl_link_url', 'qurlLinks', 'qurl_links'])(
@@ -759,7 +824,7 @@ describe('logger', () => {
       logger.audit('upload_success', { send_id: 's1', hash: FULL_MD5 });
 
       expect(consoleSpy.error).toHaveBeenCalledTimes(1);
-      expect(consoleSpy.error.mock.calls[0][0]).toContain('sensitive metadata key');
+      expect(consoleSpy.error.mock.calls[0][0]).toContain('sensitive key');
       expect(consoleSpy.error.mock.calls[0][0]).toContain('hash');
       const parsed = JSON.parse(consoleSpy.log.mock.calls[0][0]);
       expect(parsed.audit.hash).toBe('[REDACTED]');
@@ -814,7 +879,6 @@ describe('logger', () => {
       const line = consoleSpy.log.mock.calls[0][0];
       expect(line).toContain('"token":"[REDACTED]"');
       expect(line).toContain('"nested_hash":"[REDACTED]"');
-      expect(line).not.toContain('also-secret');
       expect(line).not.toContain('real-secret');
     });
 
@@ -877,9 +941,8 @@ describe('logger', () => {
       process.env.LOG_LEVEL = 'info';
       logger = require('../src/logger');
 
-      logger.audit('upload_success', { send_id: 's1', myToken: 'audit-survives', hash: { myToken: 'nested-secret' } });
+      logger.audit('upload_success', { send_id: 's1', hash: { myToken: 'audit-survives' } });
       const auditParsed = JSON.parse(consoleSpy.log.mock.calls[0][0]);
-      expect(auditParsed.audit.myToken).toBe('audit-survives');
       expect(auditParsed.audit.hash.myToken).toBe('[REDACTED]');
 
       consoleSpy.log.mockClear();

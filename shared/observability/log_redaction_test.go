@@ -1334,3 +1334,24 @@ func TestRedactingJSONHandlerSuppressesSensitiveNumericGroupsButKeepsScalarCount
 		t.Fatalf("scalar counter changed: %#v", fields)
 	}
 }
+
+type panicSecretContainer struct{ Value string }
+
+func (panicSecretContainer) MarshalJSON() ([]byte, error) {
+	panic("matched secret container marshaler must not run")
+}
+
+func TestRedactingJSONHandlerSuppressesMatchedContainerBeforeMarshaling(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if recover() != nil {
+			t.Fatal("matched secret container marshaler was invoked")
+		}
+	}()
+	var buf bytes.Buffer
+	logger := slog.New(NewRedactingJSONHandler(&buf, nil))
+	logger.Info("secret-container", slog.Any("token", panicSecretContainer{Value: testRealToken}))
+	if got := decodeLogLine(t, buf.String())["token"]; got != redactedLogValue {
+		t.Fatalf("token = %#v, want redacted", got)
+	}
+}

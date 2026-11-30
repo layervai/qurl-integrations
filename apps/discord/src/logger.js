@@ -30,8 +30,8 @@ const REDACT_SUBSTRINGS = [
 
 // Exact-match keys (not substring) — content-hash names where substring
 // would catch `commitHash` / `md5_prefix`, plus `private_key` which has
-// no broad-safe substring rule. The audit policy extends this same set.
-// Go's shared observability contract also parses this canonical literal.
+// no broad-safe substring rule. AUDIT_SECRET_KEYS extends this set.
+// Go's shared observability test also parses this literal.
 const REDACT_EXACT_KEYS = new Set([
   'hash',
   'md5', 'sha1', 'sha256', 'sha512',
@@ -63,10 +63,6 @@ function isNonEmptyContainer(value) {
   return value != null && typeof value === 'object' && Object.keys(value).length > 0;
 }
 
-function isNonEmptyByteSequence(value) {
-  return (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) && value.byteLength > 0;
-}
-
 // Exact key names that audit() refuses to emit silently — these are the
 // classic secret-bearers a caller is most likely to leak by accident.
 // Exact-match for general secret names so legitimate audit dimensions like
@@ -93,7 +89,7 @@ const AUDIT_SECRET_KEYS = new Set([
   // REDACT_SUBSTRINGS' `api_key` already covers it for info/warn/debug.
   'qurl_api_key',
   // Keep canonical qURL link shapes explicit for documentation and so a
-  // scalar under one of these names still emits the secret-shaped-key warning;
+  // scalar under one of these names still emits the sensitive-key warning;
   // redactAuditSecrets additionally covers decorated string/container fields.
   'qurllink', 'qurl_link', 'qurllinkurl', 'qurl_link_url',
   'qurllinks', 'qurl_links',
@@ -103,102 +99,67 @@ function isAuditSecretKey(key) {
   return AUDIT_SECRET_KEYS.has(String(key).toLowerCase());
 }
 
-// Returns a cloned meta value with any object key in AUDIT_SECRET_KEYS
-// replaced by '[REDACTED]'. Recurses to depth 5 with redact()'s array
-// handling so a buried `{ context: { auth_token } }` is also covered.
-// Also returns `secretKeys`, a Set of every offending key observed
-// (deduped, in encounter order) so audit() can name all of them in
-// the warn line — partial reporting would let a caller fix one key
-// and re-run only to discover another the next time.
-//
-// General secrets use exact-match so legitimate dimensions like
-// `tokens_minted` survive. qURL access-link strings/containers additionally
-// use isQurlAccessLinkKey so decorated field names cannot bypass audit
-// redaction; non-string scalar dimensions still survive. Matched containers
-// hide all non-empty strings and are sealed at the depth-5 limit. qURL-link
-// containers are suppressed as a unit because bare elements can be credentials.
-function redactAuditSecrets(value, depth = 0, secretKeys = new Set(), insideSecret = false) {
-  // Omit functions within the bounded walk so JSON cannot run caller hooks.
-  if (typeof value === 'function') return { value: undefined, secretKeys };
-  if (insideSecret && isNonEmptyByteSequence(value)) return { value: '[REDACTED]', secretKeys };
+// Keep matched-key descendants secret even when inner keys are generic (value,
+// data) or absent (array elements). Audit key reporting keeps encounter order.
+function redactAuditSecrets(value, depth = 0, secretKeys = new Set(), insideSecret = false, seen = new WeakSet()) {
   if (insideSecret && typeof value === 'string' && value.length > 0) {
     return { value: '[REDACTED]', secretKeys };
   }
-  if (insideSecret && depth > 5 && value != null && typeof value === 'object') {
-    return { value: '[REDACTED]', secretKeys };
+  // Never invoke caller-provided toJSON hooks during serialization.
+  if (typeof value === 'function') return { value: undefined, secretKeys };
+  if (value == null || typeof value !== 'object') return { value, secretKeys };
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+    return { value: insideSecret ? '[REDACTED]' : `[BINARY ${value.byteLength} bytes]`, secretKeys };
   }
-  if (depth > 5 || value == null || typeof value !== 'object') {
-    return { value, secretKeys };
-  }
+  // Returning the original object at the depth limit could expose its secrets.
+  if (depth > 5) return { value: '[TRUNCATED]', secretKeys };
+  // Inspect each object once so cycles and shared graphs cannot expand the log.
+  if (seen.has(value)) return { value: '[REPEATED]', secretKeys };
+  seen.add(value);
   if (Array.isArray(value)) {
-    // A plain array copy avoids caller-controlled map and species hooks.
-    const arr = new Array(value.length);
-    for (let i = 0; i < arr.length; i += 1) {
-      arr[i] = redactAuditSecrets(value[i], depth + 1, secretKeys, insideSecret).value;
+    // Copy into a plain array without caller-controlled map/species hooks.
+    const out = new Array(value.length);
+    for (let i = 0; i < out.length; i += 1) {
+      out[i] = redactAuditSecrets(value[i], depth + 1, secretKeys, insideSecret, seen).value;
     }
-    return { value: arr, secretKeys };
+    return { value: out, secretKeys };
   }
   const out = {};
   for (const [k, v] of Object.entries(value)) {
-    const decoratedQurlLinkValue = isQurlAccessLinkKey(k)
-      && ((typeof v === 'string' && v.length > 0) || isNonEmptyContainer(v));
-    if (isAuditSecretKey(k) || decoratedQurlLinkValue) {
-      // Blank non-empty strings; recurse into non-null objects/arrays so a
-      // `{ auth_token: { ... } }` accident still has its inner sensitive
-      // keys examined. General-secret recursion uses exact-match — legit audit
-      // dimensions like `tokens_minted` survive (pinned by test). Add the outer key
-      // BEFORE recursing for parent-first warn-line order. qURL link
-      // containers are the exception and are suppressed as a unit below.
-      secretKeys.add(k);
-      if (typeof v === 'string' && v.length > 0) {
-        out[k] = '[REDACTED]';
-      } else if (isQurlAccessLinkKey(k) && isNonEmptyContainer(v)) {
-        // A qurlLinks container semantically consists of live bearer links;
-        // inner keys are not guaranteed to describe bearer values (for
-        // example, a user-id-to-link map), so suppress the whole non-empty
-        // container instead of risking a leak. Empty containers are safe.
-        out[k] = '[REDACTED]';
-      } else {
-        out[k] = redactAuditSecrets(v, depth + 1, secretKeys, true).value;
-      }
+    const secret = isAuditSecretKey(k) || (isQurlAccessLinkKey(k)
+      && ((typeof v === 'string' && v.length > 0) || isNonEmptyContainer(v)));
+    if (secret) secretKeys.add(k);
+    if (secret && isQurlAccessLinkKey(k) && isNonEmptyContainer(v)) {
+      out[k] = '[REDACTED]';
     } else {
-      out[k] = redactAuditSecrets(v, depth + 1, secretKeys, insideSecret).value;
+      out[k] = redactAuditSecrets(v, depth + 1, secretKeys, insideSecret || secret, seen).value;
     }
   }
   return { value: out, secretKeys };
 }
 
-function redact(value, depth = 0, insideSecret = false) {
-  if (typeof value === 'function') return undefined;
-  if (insideSecret && isNonEmptyByteSequence(value)) return '[REDACTED]';
+function redact(value, depth = 0, insideSecret = false, seen = new WeakSet()) {
   if (insideSecret && typeof value === 'string' && value.length > 0) return '[REDACTED]';
-  if (insideSecret && depth > 5 && value != null && typeof value === 'object') return '[REDACTED]';
-  if (depth > 5 || value == null) return value;
-  if (Array.isArray(value)) {
-    const arr = new Array(value.length);
-    for (let i = 0; i < arr.length; i += 1) arr[i] = redact(value[i], depth + 1, insideSecret);
-    return arr;
+  if (typeof value === 'function') return undefined;
+  if (value == null || typeof value !== 'object') return value;
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+    return insideSecret ? '[REDACTED]' : `[BINARY ${value.byteLength} bytes]`;
   }
-  if (typeof value !== 'object') return value;
+  if (depth > 5) return '[TRUNCATED]';
+  if (seen.has(value)) return '[REPEATED]';
+  seen.add(value);
+  if (Array.isArray(value)) {
+    const out = new Array(value.length);
+    for (let i = 0; i < out.length; i += 1) out[i] = redact(value[i], depth + 1, insideSecret, seen);
+    return out;
+  }
   const out = {};
   for (const [k, v] of Object.entries(value)) {
-    if (shouldRedact(k)) {
-      // Blank non-empty strings; recurse into non-null objects/arrays so
-      // a `{ hash: { token: 'real' } }` accident still has its inner keys
-      // examined. qURL link containers are suppressed as a unit; other
-      // primitives pass through.
-      // Asymmetry note: see redactAuditSecrets() — this recursion uses the
-      // wider substring rule; the audit pathway uses exact-match except for
-      // narrowly identified qURL access-link values.
-      if (typeof v === 'string' && v.length > 0) {
-        out[k] = '[REDACTED]';
-      } else if (isQurlAccessLinkKey(k) && isNonEmptyContainer(v)) {
-        out[k] = '[REDACTED]';
-      } else {
-        out[k] = redact(v, depth + 1, true);
-      }
+    const secret = shouldRedact(k);
+    if (secret && isQurlAccessLinkKey(k) && isNonEmptyContainer(v)) {
+      out[k] = '[REDACTED]';
     } else {
-      out[k] = redact(v, depth + 1, insideSecret);
+      out[k] = redact(v, depth + 1, insideSecret || secret, seen);
     }
   }
   return out;
@@ -215,13 +176,12 @@ function sanitizeMessage(message) {
   return message.replace(CONTROL_CHARS_RE, ' ');
 }
 function formatMessage(level, message, meta = {}) {
-  if (meta == null) meta = {};
   let metaStr = '';
   try {
     const safe = redact(meta);
-    if (Object.keys(safe).length > 0) metaStr = ` ${JSON.stringify(safe)}`;
+    if (safe != null && Object.keys(safe).length > 0) metaStr = ` ${JSON.stringify(safe)}`;
   } catch {
-    // Metadata and thrown error messages can contain secrets; emit neither on failure.
+    // The metadata and exception message can both contain secrets.
     metaStr = ' [meta_serialization_failed]';
   }
   return `[${formatTimestamp()}] ${level.toUpperCase()}: ${sanitizeMessage(message)}${metaStr}`;
@@ -272,32 +232,23 @@ const logger = {
   // The AUDIT_EVENTS allowlist in
   // constants.js documents the canonical vocabulary.
   audit(event, meta = {}) {
-    // Default param only fires for `undefined`. A caller passing `null`
-    // (easy mistake from optional chaining: `someObj?.meta`) would
-    // otherwise crash `Object.entries(null)` BEFORE the protected
-    // try/catch around JSON.stringify, defeating the "audit never
-    // breaks user flow" contract. Also coerces arrays — typeof [] is
-    // 'object' so the typeof check alone would let `audit('x', [1,2])`
-    // through and produce a confusing `{0:1,1:2,event,agent}` payload.
-    if (meta == null || typeof meta !== 'object' || Array.isArray(meta)) meta = {};
+    // Event names are strings; never invoke caller serialization hooks.
+    if (typeof event !== 'string') event = 'invalid_audit_event';
+    // Exact audit-key matching preserves dimensions such as tokens_minted.
+    // Normal logs use the broader substring policy instead.
     try {
-      // Targeted secret redaction: walk meta, replace the value of any
-      // key in AUDIT_SECRET_KEYS with '[REDACTED]', return the deduplicated
-      // offending keys so the operator log below can name all of them. Safe
-      // to redact because exact-match doesn't false-positive on
-      // legitimate dimensions (proven by the tokens_minted test).
+      // Array.isArray can throw for a revoked Proxy.
+      if (meta == null || typeof meta !== 'object' || Array.isArray(meta)) meta = {};
       const { value: cleanedMeta, secretKeys } = redactAuditSecrets(meta);
       if (secretKeys.size > 0) {
         // Logged via console.error so it surfaces at error level in
         // CloudWatch (the logger has no separate warn channel that
         // emits at error severity). Defense-in-depth alongside the
-        // value redaction above — the redacted payload still emits,
-        // but the operator can grep the error log to find every
-        // misbehaving call site and remove the key from meta. ALL
-        // offending keys are listed so a caller fixing the first
-        // doesn't have to re-run to discover the second.
-        const namedKeys = Array.from(secretKeys, k => `"${sanitizeMessage(k)}"`).join(', ');
-        console.error(`[${formatTimestamp()}] ERROR: logger.audit received sensitive metadata key(s) [${namedKeys}] in event=${sanitizeMessage(event)}; value(s) redacted in emitted payload — caller must remove from meta`);
+        // value redaction above. Report all matched keys once so callers can
+        // fix them in one pass. Event metadata stays in the structured audit
+        // record; stderr and stdout records need not arrive in order.
+        const namedKeys = [...secretKeys].map(k => `"${sanitizeMessage(k)}"`).join(', ');
+        console.error(`[${formatTimestamp()}] ERROR: logger.audit received sensitive key(s) [${namedKeys}]; value(s) redacted in emitted payload — caller must remove from meta`);
       }
       // Spread cleaned meta first, then pin event + agent last so a
       // caller passing `agent` or `event` in meta cannot overwrite the
@@ -307,11 +258,7 @@ const logger = {
       // CloudWatch filter syntax. No timestamp prefix — the JSON has
       // its own ts field. console.log adds a trailing newline.
       //
-      // Wrap JSON.stringify in try/catch — a circular reference, BigInt,
-      // or other non-serializable value in meta would otherwise throw
-      // out of audit() and into the caller, which on the per-recipient
-      // batchSettled callback would fail an entire DM. Audit must never
-      // break the user-visible flow; degrade to an error log instead.
+      // Redaction and serialization must not break the caller's user flow.
       console.log(JSON.stringify({
         audit: auditPayload,
         ts: formatTimestamp(),
@@ -320,8 +267,8 @@ const logger = {
       // Two-tier degradation: emit a minimal audit line with a fixed
       // synthetic event so CloudWatch metric filters can pattern-match
       // `{ $.audit.event = "audit_serialization_failed" }` and surface
-      // the gap. The fallback payload only contains primitive strings
-      // — no caller meta — so it cannot itself trip JSON.stringify.
+      // the gap. Omit all caller data, including the event: coercion hooks
+      // can throw and event values are not safe failure diagnostics.
       // If even this throws (effectively impossible), fall through to
       // a plain error log so an operator still sees something.
       try {
@@ -329,13 +276,12 @@ const logger = {
           audit: {
             event: 'audit_serialization_failed',
             agent: 'discord',
-            original_event: String(event),
-            reason: 'metadata_processing_failed',
+            reason: 'metadata_serialization_failed',
           },
           ts: formatTimestamp(),
         }));
       } catch {
-        console.error(`[${formatTimestamp()}] ERROR: logger.audit metadata processing failed`);
+        console.error(`[${formatTimestamp()}] ERROR: logger.audit serialization failed reason=metadata_serialization_failed fallback_reason=serialization_failed`);
       }
     }
   },

@@ -150,13 +150,13 @@ func redactMatchedValue(value slog.Value, depth int) slog.Value {
 	if value.Kind() == slog.KindString && value.String() != "" {
 		return slog.StringValue(redactedLogValue)
 	}
-	if value.Kind() == slog.KindAny && matchedScalarNeedsRedaction(value.Any()) {
-		return slog.StringValue(redactedLogValue)
-	}
 	if (value.Kind() == slog.KindGroup && len(value.Group()) > 0) ||
 		(value.Kind() == slog.KindAny && isSuppressibleContainer(value.Any())) {
 		// A matched key makes structs and non-empty collections sensitive: inner
 		// names do not reliably identify strings that carry its secret value.
+		return slog.StringValue(redactedLogValue)
+	}
+	if value.Kind() == slog.KindAny && matchedScalarNeedsRedaction(value.Any()) {
 		return slog.StringValue(redactedLogValue)
 	}
 	// Non-string scalars and empty containers retain their original values.
@@ -296,10 +296,7 @@ func anonymousJSONFieldIsFlattened(field *reflect.StructField) bool {
 
 func fieldNeedsRedaction(key string, value any, depth int) bool {
 	if shouldRedactKey(key) {
-		if matchedScalarNeedsRedaction(value) {
-			return true
-		}
-		if isSuppressibleContainer(value) {
+		if isSuppressibleContainer(value) || matchedScalarNeedsRedaction(value) {
 			return true
 		}
 	}
@@ -465,10 +462,7 @@ func logFieldName(field *reflect.StructField) string {
 
 func redactAnyField(key string, value any, depth int) (any, bool) {
 	if shouldRedactKey(key) {
-		if matchedScalarNeedsRedaction(value) {
-			return redactedLogValue, true
-		}
-		if isSuppressibleContainer(value) {
+		if isSuppressibleContainer(value) || matchedScalarNeedsRedaction(value) {
 			return redactedLogValue, true
 		}
 	}
