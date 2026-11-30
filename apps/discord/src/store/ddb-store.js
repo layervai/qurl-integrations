@@ -41,6 +41,7 @@ const {
 
 const { encryptOrPlaintext, encrypt, decrypt } = require('../utils/crypto');
 const logger = require('../logger');
+const { guildSenderKey } = require('../utils/guild-sender-key');
 const {
   DM_STATUS,
   AUDIT_EVENTS,
@@ -242,6 +243,7 @@ async function recordQURLSend(send) {
   }));
 }
 
+// Callers must validate guildSenderKey before minting links for these history rows.
 function qurlSendBatchItem(s, createdAt) {
   // qurl_id is sparsely written so an empty/missing value (e.g.
   // a future emit path that doesn't surface it) doesn't pollute
@@ -274,6 +276,7 @@ function qurlSendBatchItem(s, createdAt) {
     // TODO(upstream-contract): qurl_sends retains history; this field must not be a TTL.
     Item.expires_at = s.expiresAt;
   }
+  Item.guild_sender_id = guildSenderKey(s.guildId === '' ? null : s.guildId ?? null, s.senderDiscordId);
   return Item;
 }
 
@@ -1804,6 +1807,15 @@ async function setGuildApiKey(guildId, apiKey, configuredBy, via, binding, setup
     updatedAt: prior.updated_at,
     hadKey: 'qurl_api_key' in prior,
   }, { guildId, configuredBy, door, setupSessionId });
+  if ('qurl_api_key' in prior) {
+    bestEffortLog(() => logger.audit(AUDIT_EVENTS.QURL_SETUP_KEY_ROTATED, {
+      guild_id: guildId,
+      configured_by: configuredBy ? String(configuredBy) : null,
+      via: door,
+      prior_configured_at: prior.configured_at ?? null,
+      prior_updated_at: prior.updated_at ?? null,
+    }));
+  }
 }
 
 async function setDefaultGuildOwner(verifiedOwnerId) {
@@ -1832,6 +1844,12 @@ async function _removeGuildApiKeyRaw(guildId) {
     Key: { guild_id: guildId },
     ReturnValues: 'ALL_OLD',
   }));
+  if (res.Attributes) {
+    bestEffortLog(() => logger.audit(AUDIT_EVENTS.QURL_SETUP_CONFIG_DELETED, {
+      guild_id: guildId,
+      configured_by: res.Attributes.configured_by ? String(res.Attributes.configured_by) : null,
+    }));
+  }
   return !!res.Attributes;
 }
 
@@ -1932,9 +1950,9 @@ function decryptDefaultOwnerGuildApiKey(ciphertext) {
 
 // Webhook attributes the default-owner conversion must see unchanged.
 const DEFAULT_OWNER_CAS_FIELDS = [
-  ['webhook_secret', ':storedSecret'],
-  ['webhook_id', ':storedWebhookId'],
-  ['webhook_owner_id', ':storedOwner'],
+  ['webhook_secret', ':storedSecret', '#storedSecret'],
+  ['webhook_id', ':storedWebhookId', '#storedWebhookId'],
+  ['webhook_owner_id', ':storedOwner', '#storedOwner'],
 ];
 
 function defaultOwnerKeyChangedError() {
@@ -1995,26 +2013,34 @@ async function setGuildDefaultWebhookOwner(
   // authorize deletion for the prior owner, and sibling guilds may still share
   // it. A reference-aware reconciler is tracked in #1380.
 
-  const conditions = ['qurl_api_key = :storedApiKey'];
+  const names = { '#apiKey': 'qurl_api_key', '#updatedAt': 'updated_at' };
   const values = {
     ':woid': webhookOwnerId,
     ':u': nowIso(),
     ':storedApiKey': row.qurl_api_key,
+    ':present': true,
+    ':absent': false,
   };
-  for (const [field, placeholder] of DEFAULT_OWNER_CAS_FIELDS) {
-    if (Object.hasOwn(row, field)) {
-      conditions.push(`${field} = ${placeholder}`);
-      values[placeholder] = row[field];
-    } else {
-      conditions.push(`attribute_not_exists(${field})`);
-    }
+  for (const [field, placeholder, name] of DEFAULT_OWNER_CAS_FIELDS) {
+    const present = Object.hasOwn(row, field);
+    names[name] = field;
+    values[placeholder] = present ? row[field] : null;
+    values[`${placeholder}Present`] = present;
   }
 
   const update = {
     TableName: TABLES.guild_configs,
     Key: { guild_id: guildId },
-    ConditionExpression: conditions.join(' AND '),
-    UpdateExpression: 'REMOVE webhook_id, webhook_secret SET webhook_owner_id = :woid, updated_at = :u',
+    // Presence flags distinguish absence from stored null without interpolating attribute names.
+    ConditionExpression: '#apiKey = :storedApiKey AND ' +
+      '((:storedSecretPresent = :present AND #storedSecret = :storedSecret) OR ' +
+      '(:storedSecretPresent = :absent AND attribute_not_exists(#storedSecret))) AND ' +
+      '((:storedWebhookIdPresent = :present AND #storedWebhookId = :storedWebhookId) OR ' +
+      '(:storedWebhookIdPresent = :absent AND attribute_not_exists(#storedWebhookId))) AND ' +
+      '((:storedOwnerPresent = :present AND #storedOwner = :storedOwner) OR ' +
+      '(:storedOwnerPresent = :absent AND attribute_not_exists(#storedOwner)))',
+    UpdateExpression: 'REMOVE #storedWebhookId, #storedSecret SET #storedOwner = :woid, #updatedAt = :u',
+    ExpressionAttributeNames: names,
     ExpressionAttributeValues: values,
   };
   try {
