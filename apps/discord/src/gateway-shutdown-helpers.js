@@ -175,6 +175,7 @@ async function stopGatewayHotStandby({
 // tests rather than relying on source-shape assertions in index.js.
 async function runGracefulShutdown({
   code = 0,
+  isFatalRequested = () => false,
   claimShutdown,
   teardown,
   logger,
@@ -189,7 +190,7 @@ async function runGracefulShutdown({
   const exitOnce = (exitCode) => {
     if (exited) return;
     exited = true;
-    exit(exitCode);
+    exit(isFatalRequested() ? 1 : exitCode);
   };
   const hardExit = scheduleHardExit(() => {
     try {
@@ -233,9 +234,10 @@ function runGatewayFatalShutdown({
   exit = (code) => process.exit(code),
 }) {
   // Independent of gracefulShutdown's ownership gate: every path that owns
-  // shutdown today has its own 10/12-second backstop, but this fatal boundary
+  // fatal/handoff shutdown has its own 10/12-second backstop, but this boundary
   // must remain terminal if a future owner forgets one. Fifteen seconds stays
-  // inside ECS's 30-second SIGTERM window and trails both existing ceilings.
+  // inside ECS's 30-second SIGTERM window. Fatal graceful shutdown uses 10s;
+  // the longer normal shutdown ceiling does not apply to this path.
   scheduleHardExit(() => {
     try {
       logger.error('Gateway fatal shutdown timed out, forcing exit');
@@ -273,8 +275,8 @@ function runGatewayFatalShutdown({
 // standby is already doing the steady-state work. Four load-bearing
 // skips:
 //
-//   * gatewayShim.stop() — flushFinal=true would clobber the (newer)
-//     session row the standby has advanced past our snapshot.
+//   * final checkpoint flush — the caller seals the shim with flushFinal=false
+//     before transfer, so it cannot clobber the new peer checkpoint.
 //   * controlChannelServer close + leader stop — leader's
 //     `closed=true` sentinel (set by pushHandoff itself) short-
 //     circuits any late inbound-handoff envelopes the still-listening
@@ -316,6 +318,7 @@ function runGatewayFatalShutdown({
 // unit-testable without process.exit side effects.
 async function runPushHandoffShutdown({
   code = 0,
+  isFatalRequested = () => false,
   gatewayLeader,
   // Optional for boot-race and flag-off callers. stop() must flip its running
   // flag synchronously; its returned settlement promise is observed for
@@ -394,13 +397,17 @@ async function runPushHandoffShutdown({
   // hard-exit timer above).
   let handoffThrew = false;
   try {
-    const result = await gatewayLeader.pushHandoff();
-    logBestEffort(logger, 'info', 'pushHandoff complete', {
-      transferred: result?.transferred,
-      pushAcked: result?.pushAcked,
-      reason: result?.reason,
-      pushReason: result?.pushReason,
-    });
+    // A fatal can arrive after SIGTERM claims the shutdown gate. An already
+    // started transfer cannot be undone, but it must never report a clean exit.
+    if (!isFatalRequested()) {
+      const result = await gatewayLeader.pushHandoff();
+      logBestEffort(logger, 'info', 'pushHandoff complete', {
+        transferred: result?.transferred,
+        pushAcked: result?.pushAcked,
+        reason: result?.reason,
+        pushReason: result?.pushReason,
+      });
+    }
   } catch (err) {
     handoffThrew = true;
     logBestEffort(logger, 'error', 'pushHandoff threw — exiting anyway so the standby can cold-acquire', {
@@ -419,7 +426,7 @@ async function runPushHandoffShutdown({
   // wrappers) would observe a spurious second exit-code-1 ~12 s
   // later without this clear.
   clearHardExit(hardExit);
-  exitOnce(handoffThrew ? forcedExitCode : code);
+  exitOnce(handoffThrew || isFatalRequested() ? forcedExitCode : code);
 }
 
 module.exports = {

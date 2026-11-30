@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+
 	"github.com/layervai/qurl-integrations/apps/slack/internal/slackdata"
 )
 
@@ -361,4 +364,33 @@ func TestLogAgentSurfaceState_ConfirmMode(t *testing.T) {
 func with(s agentSurfaceState, fn func(*agentSurfaceState)) agentSurfaceState {
 	fn(&s)
 	return s
+}
+
+func TestLifecycleCleanupAgentStoreReusesClientWhenAgentDisabled(t *testing.T) {
+	t.Setenv("SLACK_LIFECYCLE_QUEUE_URL", "http://127.0.0.1:9/fixture.fifo")
+	t.Setenv("AWS_REGION", "us-east-2")
+	t.Setenv("AWS_ACCESS_KEY_ID", "synthetic")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "synthetic")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv(slackdata.EnvAgentStateTable, "agent-metadata-fixture")
+	db := dynamodb.NewFromConfig(aws.Config{Region: "us-east-2"})
+	admin := &slackdata.Store{Client: db}
+	store, queue, err := buildLifecycleCleanup(t.Context(), admin, nil, true)
+	if err != nil || queue == nil || store == nil || store.Client != db || store.TableName != "agent-metadata-fixture" {
+		t.Fatalf("cleanup metadata was not wired: %v", err)
+	}
+	if _, _, err := buildLifecycleCleanup(t.Context(), admin, nil, false); err == nil {
+		t.Fatal("enabled agent silently accepted missing store")
+	}
+	existing := &slackdata.AgentStore{Client: db, TableName: "existing"}
+	if got, _, err := buildLifecycleCleanup(t.Context(), admin, existing, false); err != nil || got != existing {
+		t.Fatal("existing agent store replaced")
+	}
+	if _, _, err := buildLifecycleCleanup(t.Context(), nil, existing, false); err == nil {
+		t.Fatal("cleanup accepted missing admin stores")
+	}
+	t.Setenv(slackdata.EnvAgentStateTable, "")
+	if _, _, err := buildLifecycleCleanup(t.Context(), admin, nil, true); err == nil {
+		t.Fatal("disabled agent accepted missing cleanup table")
+	}
 }

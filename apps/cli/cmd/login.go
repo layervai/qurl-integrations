@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -33,11 +34,11 @@ import (
 // one-time enrollment token itself: no account key is read from anywhere, and
 // the namespace is labeled externally supervised as part of the enrollment.
 func loginCmd(opts *globalOpts) *cobra.Command {
-	var enrollmentTokenFile string
+	var enrollmentTokenFile, recoveryTokenFile string
 	var anonymous bool
 	cmd := &cobra.Command{
 		Use:   "login",
-		Short: "Enroll this machine with a qURL account key, enrollment token, or anonymously",
+		Short: "Enroll this machine or repair its device credential",
 		Long: `Enroll this machine for future qURL commands.
 
 The key is read from standard input when piped, or typed at a hidden prompt
@@ -63,13 +64,24 @@ wrapping key on the inherited LAYERV_LOCAL_KEY_FD descriptor.
 A supervising app without a signed-in account can instead pass --anonymous
 under --supervision external with the same sealed key provider. qurl enrolls
 an account-free device and refuses account key configuration. An existing
-external identity is reopened, never replaced.`,
+external identity is reopened, never replaced.
+
+To repair a revoked credential in that same namespace, use --recovery-token-file
+with a fresh same-owner sign-in capability. Recovery preserves the device identity
+and requires an existing external namespace.`,
 		Example: `  qurl login
   op read op://team/qurl/key | qurl login
   qurl login --enrollment-token-file /path/to/enrollment-token --supervision external
-  qurl login --anonymous --supervision external -o json`,
+  qurl login --anonymous --supervision external -o json
+  qurl login --recovery-token-file /path/to/capability --supervision external`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("recovery-token-file") {
+				if anonymous || cmd.Flags().Changed("enrollment-token-file") {
+					return exitcode.UsageError(errors.New("--recovery-token-file cannot be combined with --anonymous or --enrollment-token-file"))
+				}
+				return runExternalRecovery(cmd.Context(), opts, recoveryTokenFile)
+			}
 			if anonymous {
 				if cmd.Flags().Changed("enrollment-token-file") {
 					return exitcode.UsageError(errors.New("--anonymous cannot be combined with --enrollment-token-file"))
@@ -86,7 +98,7 @@ external identity is reopened, never replaced.`,
 			if err := opts.requireRuntimeSupervisionIfNamespace(); err != nil {
 				return err
 			}
-			key, err := readSecret(opts, "qURL API key (input hidden): ", msgNoKeyProvided)
+			key, err := readSecret(opts, secretInput{prompt: "qURL API key (input hidden): ", missing: msgNoKeyProvided})
 			if err != nil {
 				return err
 			}
@@ -112,11 +124,13 @@ external identity is reopened, never replaced.`,
 			}
 			opts.registeredClient = client
 			opts.registeredIdentity = deviceIdentity
+			opts.reconcileRulesAfterLink(cmd.Context())
 			return opts.printer().Login(deviceIdentity)
 		},
 	}
 	cmd.Flags().BoolVar(&anonymous, "anonymous", false, "enroll without an account in a sealed externally supervised namespace")
 	cmd.Flags().StringVar(&enrollmentTokenFile, "enrollment-token-file", "", "enroll from a one-time enrollment token file written by a supervising app (requires --supervision external)")
+	cmd.Flags().StringVar(&recoveryTokenFile, "recovery-token-file", "", "repair this device credential using a fresh sign-in recovery capability (requires --supervision external)")
 	return cmd
 }
 
@@ -147,6 +161,7 @@ func runExternalLogin(ctx context.Context, opts *globalOpts, tokenPath string) e
 	}
 	opts.registeredClient = client
 	opts.registeredIdentity = deviceIdentity
+	opts.reconcileRulesAfterLink(ctx)
 	return opts.printer().Login(deviceIdentity)
 }
 
@@ -199,43 +214,69 @@ func validLocalKeyDescriptor(raw string) bool {
 // below the values a typo produces.
 const maxLocalKeyDescriptor = 1 << 20
 
-// readSecret reads a secret from piped stdin or an interactive hidden
-// prompt. It never echoes and never hangs: piped-but-empty input is an
-// error, not a wait.
-func readSecret(opts *globalOpts, prompt, emptyMessage string) (string, error) {
+// secretInput says how readSecret asks for one secret.
+type secretInput struct {
+	// prompt is written to stderr before a hidden terminal read.
+	prompt string
+	// missing is the usage error for empty input.
+	missing string
+	// exact keeps the secret as it was given, less its line ending. Without
+	// it, surrounding white space is trimmed. A secret that is compared
+	// byte for byte elsewhere, such as an origin header value, must not be
+	// changed silently: its own check refuses surrounding space instead.
+	exact bool
+}
+
+// readSecret reads a secret from piped stdin (its first line) or an
+// interactive hidden prompt. It never echoes and never hangs: piped-but-empty
+// input is an error, not a wait. The secret never appears in an error.
+func readSecret(opts *globalOpts, in secretInput) (string, error) {
+	clean := strings.TrimSpace
+	if in.exact {
+		clean = func(s string) string { return strings.TrimSuffix(s, "\r") }
+	}
 	if !opts.streams.InIsTTY {
 		scanner := bufio.NewScanner(opts.streams.In)
 		if scanner.Scan() {
-			if secret := strings.TrimSpace(scanner.Text()); secret != "" {
+			if secret := clean(scanner.Text()); secret != "" {
 				return secret, nil
 			}
 		}
 		if err := scanner.Err(); err != nil {
 			return "", err
 		}
-		return "", exitcode.UsageError(errors.New(emptyMessage))
+		return "", exitcode.UsageError(errors.New(in.missing))
 	}
 
-	if _, err := fmt.Fprint(opts.streams.Err, prompt); err != nil {
+	if _, err := fmt.Fprint(opts.streams.Err, in.prompt); err != nil {
 		return "", err
 	}
-	// Deliberate seam gap: term.ReadPassword needs a real terminal fd, so the
-	// hidden-prompt read bypasses the injected opts.streams.In that selected
-	// this branch (via InIsTTY). The piped path above stays fully injectable;
-	// this branch is only reachable on a real TTY, where os.Stdin is the
-	// stream the injector wrapped anyway.
-	secretBytes, err := term.ReadPassword(int(os.Stdin.Fd()))
+	readHidden := opts.readHidden
+	if readHidden == nil {
+		readHidden = readTerminalHidden
+	}
+	secretBytes, err := readHidden()
 	if _, printErr := fmt.Fprintln(opts.streams.Err); printErr != nil {
 		return "", printErr
 	}
 	if err != nil {
-		return "", fmt.Errorf("read secret: %w", err)
+		return "", fmt.Errorf("read hidden input: %w", err)
 	}
-	secret := strings.TrimSpace(string(secretBytes))
+	secret := clean(string(secretBytes))
 	if secret == "" {
-		return "", exitcode.UsageError(errors.New(emptyMessage))
+		return "", exitcode.UsageError(errors.New(in.missing))
 	}
 	return secret, nil
+}
+
+// readTerminalHidden reads one line from the terminal without echo.
+// term.ReadPassword needs a real terminal fd, so the hidden read bypasses the
+// injected opts.streams.In that selected this branch (via InIsTTY); it is
+// reachable only on a real TTY, where os.Stdin is the stream the injector
+// wrapped anyway. It reads one byte at a time, so a line typed after it, such
+// as a name prompted for next, is left for the next reader.
+func readTerminalHidden() ([]byte, error) {
+	return term.ReadPassword(int(os.Stdin.Fd()))
 }
 
 // runAnonymousExternalLogin enrolls an account-free device into an externally
@@ -277,4 +318,49 @@ func runAnonymousExternalLogin(ctx context.Context, opts *globalOpts) error {
 		printer.Notef("%s", msgAnonymousSupervisedDevice)
 	}
 	return printer.Login(identity)
+}
+
+// runExternalRecovery is an intentional supervisor operation. It never grants
+// enrollment authority or initializes a missing device namespace.
+func runExternalRecovery(ctx context.Context, opts *globalOpts, tokenPath string) error {
+	if opts.resolvedSupervision != connectorstate.RuntimeSupervisionExternal {
+		return exitcode.UsageError(errors.New("--recovery-token-file requires --supervision external"))
+	}
+	// Windows enrollment supports token files; this recovery handoff is Unix-only.
+	if runtime.GOOS == "windows" {
+		return exitcode.UsageError(errors.New("--recovery-token-file is unsupported on this platform"))
+	}
+	if err := auth.ValidateExternalEnrollmentTokenPath(tokenPath); err != nil {
+		return exitcode.UsageError(fmt.Errorf("--recovery-token-file: %w", err))
+	}
+	if accountKeyConfigured(opts.lookupEnv) {
+		return exitcode.UsageError(errors.New("--recovery-token-file cannot be combined with an account API key"))
+	}
+	if err := requireLocalKeyProvider(opts.lookupEnv, "--recovery-token-file"); err != nil {
+		return exitcode.UsageError(err)
+	}
+	dir, err := opts.resolveShareStateDir("")
+	if err != nil {
+		return err
+	}
+	if err := connectorstate.RequireRuntimeSupervision(dir, connectorstate.RuntimeSupervisionExternal); err != nil {
+		return err
+	}
+	// TODO(upstream-contract): the connector caches the inherited wrapping key
+	// after this completeness check consumes its descriptor; runtime open reuses it.
+	if _, err := readLocalDeviceIdentity(ctx, dir); err != nil {
+		return err
+	}
+	// TODO(upstream-contract): the connector resumes pending recovery during
+	// runtime open, before the owner and credential guards read Handoff.
+	provider := oneShotEnrollmentToken(tokenPath)
+	recovery := func(ctx context.Context) (string, error) {
+		return provider(ctx, qurl.AgentEnrollmentCredentialRequest{})
+	}
+	client, identity, err := opts.openNativeExternalRegisteredClient(ctx, dir, nil, recovery)
+	if err != nil {
+		return err
+	}
+	opts.registeredClient, opts.registeredIdentity = client, identity
+	return opts.printer().Recovered(identity)
 }
