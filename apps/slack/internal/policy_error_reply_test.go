@@ -19,6 +19,7 @@ func TestPolicyMutationReply(t *testing.T) {
 		message    string
 	}{
 		{"stale authority", slackdata.ErrCodePolicyWorkspaceChanged, http.StatusConflict, "Workspace permissions changed"},
+		{"concurrent channel write", slackdata.ErrCodePolicyChannelChanged, http.StatusConflict, "Channel settings changed"},
 		{"operator repair", slackdata.ErrCodePolicyReconciliationRequired, http.StatusConflict, "operator reconciliation"},
 		{"other conflict", slackdata.ErrCodeAdminAlreadyExists, http.StatusConflict, ""},
 		{"wrong status", slackdata.ErrCodePolicyWorkspaceChanged, http.StatusServiceUnavailable, ""},

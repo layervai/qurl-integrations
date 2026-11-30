@@ -386,12 +386,11 @@ func TestPolicyRetiredCleanupCancellationPreservesCause(t *testing.T) {
 			authorization := PolicyAuthorization{store: store, teamID: "T1", userID: testCallerSlackID, ownerID: testOwnerSlackID, generation: "current", installation: "current"}
 			err := store.ExposeResourceToChannel(authorization.Context(context.Background()), "T1", "C1", "r_requested")
 			var changed *Error
-			var condition *ddbtypes.ConditionalCheckFailedException
 			if failedItem == 0 {
 				if !errors.As(err, &changed) || changed.Code != ErrCodePolicyWorkspaceChanged {
 					t.Fatalf("workspace conflict lost: %v", err)
 				}
-			} else if !errors.As(err, &condition) || errors.As(err, &changed) && changed.Code == ErrCodePolicyWorkspaceChanged {
+			} else if !errors.As(err, &changed) || changed.Code != ErrCodePolicyChannelChanged || changed.StatusCode != http.StatusConflict {
 				t.Fatalf("row conflict misreported as authorization change: %v", err)
 			}
 			if calls != 2 {

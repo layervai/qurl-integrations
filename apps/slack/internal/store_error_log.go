@@ -44,6 +44,8 @@ func policyMutationReply(err error) string {
 	switch se.Code {
 	case slackdata.ErrCodePolicyWorkspaceChanged:
 		return "Workspace permissions changed while this was running. Run the command again."
+	case slackdata.ErrCodePolicyChannelChanged:
+		return "Channel settings changed while this was running. Run the command again."
 	case slackdata.ErrCodePolicyReconciliationRequired:
 		return "This channel's settings need operator reconciliation. Contact your qURL operator."
 	default:

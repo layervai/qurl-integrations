@@ -16,6 +16,9 @@ import (
 // ErrCodePolicyWorkspaceChanged means the operation must obtain fresh authorization.
 const ErrCodePolicyWorkspaceChanged = "workspace_policy_authorization_changed"
 
+// ErrCodePolicyChannelChanged means a concurrent channel write won cleanup.
+const ErrCodePolicyChannelChanged = "channel_policy_changed"
+
 // ErrCodePolicyReconciliationRequired requires operator repair, not a command retry.
 const ErrCodePolicyReconciliationRequired = "policy_reconciliation_required"
 
@@ -299,7 +302,12 @@ func commitPolicyUpdate(ctx context.Context, client policyTransactionClient, req
 		{Delete: &ddbtypes.Delete{TableName: update.TableName, Key: update.Key, ConditionExpression: aws.String(rowCondition), ExpressionAttributeNames: map[string]string{exprPolicyInstallation: attrPolicyInstallation}, ExpressionAttributeValues: rowValues}},
 	}})
 	if cleanupErr != nil {
-		return policyTransactionError(cleanupErr, authorization)
+		mapped := policyTransactionError(cleanupErr, authorization)
+		var condition *ddbtypes.ConditionalCheckFailedException
+		if errors.As(mapped, &condition) {
+			return &Error{StatusCode: http.StatusConflict, Code: ErrCodePolicyChannelChanged, Title: "Channel settings changed; run the command again"}
+		}
+		return mapped
 	}
 	request.ClientRequestToken = aws.String(rand.Text())
 	_, err = client.TransactWriteItems(ctx, request)
