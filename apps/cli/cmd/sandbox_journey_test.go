@@ -131,10 +131,11 @@ func sandboxJourneyEnv(t *testing.T) map[string]string {
 			"settings are built from.", missing)
 	}
 	return map[string]string{
-		"HOME":            t.TempDir(),
-		"QURL_API_KEY":    key,
-		"QURL_ENDPOINT":   endpoint,
-		"QURL_DEPLOYMENT": journeyDeploymentFile(t, issuerKey, relayURL),
+		"HOME":                           t.TempDir(),
+		"QURL_API_KEY":                   key,
+		"QURL_ENDPOINT":                  endpoint,
+		"QURL_HOMEPAGE_TITLE_API_ORIGIN": os.Getenv("QURL_HOMEPAGE_TITLE_API_ORIGIN"),
+		"QURL_DEPLOYMENT":                journeyDeploymentFile(t, issuerKey, relayURL),
 	}
 }
 

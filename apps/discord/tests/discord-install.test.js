@@ -31,6 +31,7 @@ jest.mock('../src/discord', () => ({
 
 jest.mock('../src/store', () => ({
   setGuildApiKey: jest.fn().mockResolvedValue(undefined),
+  getGuildConfigWithApiKey: jest.fn().mockResolvedValue(undefined),
   getGuildApiKey: jest.fn(),
   getPendingLink: jest.fn(),
   consumePendingLink: jest.fn(),
@@ -41,6 +42,10 @@ jest.mock('../src/commands', () => ({
   handleCommand: jest.fn(),
   commands: [],
   registerCommands: jest.fn(),
+}));
+
+jest.mock('../src/utils/auth0-jwks', () => ({
+  verifyAuth0IdToken: jest.fn().mockResolvedValue({ ok: true, payload: { sub: 'auth0|abc' } }),
 }));
 
 const crypto = require('crypto');
@@ -360,7 +365,7 @@ describe('Discord install callback', () => {
         expect(res.status).toBe(503);
         expect(res.text).toMatch(/not configured/i);
         expect(res.text).toContain('may already be in your server');
-        expect(res.text).toContain('/qurl setup');
+        expect(res.text).toContain('/qurl-admin setup');
         expect(res.text).not.toContain('KEY_ENCRYPTION_KEY');
         expect(clearedCookieHeader(
           res.headers['set-cookie'],
@@ -735,7 +740,7 @@ describe('Discord install callback', () => {
       expect(installRes.status).toBe(302);
       expect(setupRes.status).toBe(302);
       const stableParams = (location) => [...new URL(location).searchParams.entries()]
-        .filter(([key]) => !['state', 'code_challenge'].includes(key))
+        .filter(([key]) => !['state', 'code_challenge', 'nonce'].includes(key))
         .sort(([left], [right]) => left.localeCompare(right));
       expect(stableParams(installRes.headers.location))
         .toEqual(stableParams(setupRes.headers.location));
@@ -823,17 +828,22 @@ describe('Discord install callback', () => {
       expect(sessionCookieValue).not.toBeNull();
       expect(pkceCookieValue).not.toBeNull();
       const stateFromRedirect = new URL(stage2.headers.location).searchParams.get('state');
+      expect(new URL(stage2.headers.location).searchParams.get('nonce')).toBe(JSON.parse(Buffer.from(stateFromRedirect.split('.')[0], 'base64url').toString()).n);
       expect(sessionCookieValue).toBe(stateFromRedirect);
 
       globalThis.fetch = jest.fn()
         .mockResolvedValueOnce({
           ok: true, status: 200,
-          json: () => Promise.resolve({ access_token: 'jwt-xyz' }),
+          json: () => Promise.resolve({ access_token: 'jwt-xyz', id_token: 'verified.jwt.sig' }),
         })
         .mockResolvedValueOnce({
           ok: true, status: 201,
           json: () => Promise.resolve({ data: { key_id: 'key-1', api_key: 'lv_live_abc', key_prefix: 'lv_live_a' } }),
-        });
+        })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ data: {
+          owner_id: 'auth0|abc', auth_type: 'api_key',
+          api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] },
+        } }) });
       const stage1Callback = await request(app)
         .get(`/oauth/qurl/callback?code=auth0-code&state=${encodeURIComponent(stateFromRedirect)}`)
         .set('Cookie', `${QURL_OAUTH_SESSION_COOKIE}=${encodeURIComponent(sessionCookieValue)}; `

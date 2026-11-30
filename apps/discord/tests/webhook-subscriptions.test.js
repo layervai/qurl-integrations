@@ -4,6 +4,7 @@ const realFetch = global.fetch;
 const mockScan = jest.fn();
 jest.mock('../src/store', () => ({
   scanGuildSubscriptions: mockScan,
+  setDefaultGuildOwner: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('../src/logger', () => ({
@@ -37,6 +38,42 @@ afterAll(() => {
 });
 
 describe('webhook-subscriptions registry — priming + lookup', () => {
+  it('keeps BYOK delivery primed when the default owner marker cannot be saved', async () => {
+    const db = require('../src/store');
+    db.setDefaultGuildOwner.mockRejectedValueOnce(Object.assign(new Error('conflict'), { name: 'ConditionalCheckFailedException' }));
+    mockScan.mockResolvedValueOnce([{ guildId: 'g1', webhookId: 'wh_g1', webhookSecret: 'byok-secret', webhookOwnerId: 'owner-byok' }]);
+    await subs.scanOnce();
+    expect(subs.isPrimed()).toBe(true);
+    expect(subs.getSecretForOwner('owner-byok')).toBe('byok-secret');
+    expect(subs.getSecretForOwner('usr_default')).toBeNull();
+    expect(require('../src/logger').warn).toHaveBeenCalledWith(
+      'default-key owner marker unavailable (BYOK path unaffected)',
+      { error_code: 'DEFAULT_WEBHOOK_OWNER_MARKER_CONFLICT', consecutiveFailures: 1 },
+    );
+  });
+  it('pages once for persistent marker failure and resets after empty discovery', async () => {
+    const db = require('../src/store');
+    const logger = require('../src/logger');
+    logger.audit.mockClear();
+    mockScan.mockResolvedValue([]);
+    for (let i = 0; i < 4; i++) {
+      db.setDefaultGuildOwner.mockRejectedValueOnce(Object.assign(new Error('conflict'), { name: 'ConditionalCheckFailedException' }));
+      // eslint-disable-next-line no-await-in-loop
+      await subs.scanOnce();
+    }
+    const pages = () => logger.audit.mock.calls.filter(([event]) => event === 'qurl_webhook_default_discovery_fail');
+    expect(pages()).toHaveLength(1);
+    expect(pages()[0][1].error_code).toBe('DEFAULT_WEBHOOK_OWNER_MARKER_CONFLICT');
+    global.fetch.mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({ data: [] }) });
+    await subs.scanOnce();
+    for (let i = 0; i < 3; i++) {
+      global.fetch = jest.fn(async () => ({ ok: false, status: 503, text: async () => '' }));
+      // eslint-disable-next-line no-await-in-loop
+      await subs.scanOnce();
+    }
+    expect(pages()).toHaveLength(2);
+  });
+
   it('returns null + isPrimed()=false before any scan completes', () => {
     expect(subs.isPrimed()).toBe(false);
     expect(subs.getSecretForOwner('usr_test')).toBeNull();
@@ -469,14 +506,14 @@ describe('webhook-subscriptions registry — default-key discovery', () => {
     expect(global.fetch.mock.calls[2][1].headers.Authorization).toBe('Bearer lv_alias');
   });
 
-  it('primes the receiver from valid rows while linking still rejects a malformed sibling', async () => {
+  it('refuses a persistent default binding from a malformed owner listing', async () => {
     mockScan.mockResolvedValueOnce([]);
     global.fetch = jest.fn(async () => ({
       ok: true, status: 200,
       text: async () => JSON.stringify({ data: [{}, { owner_id: 'usr_default' }] }),
     }));
     await subs.scanOnce();
-    expect(subs.getSecretForOwner('usr_default')).toBe('whsec_default_key_secret_value');
+    expect(subs.getSecretForOwner('usr_default')).toBeNull();
     await expect(subs.resolveDefaultOwnerForApiKey('lv_alias'))
       .rejects.toMatchObject({ code: 'DEFAULT_WEBHOOK_OWNER_CONTRACT' });
   });
@@ -849,5 +886,111 @@ describe('webhook-subscriptions registry — first-scan-failure semantics', () =
     await subs.scanOnce();
     expect(subs.isPrimed()).toBe(true);
     expect(subs.getSecretForOwner('usr_x')).toBe('sec1');
+  });
+});
+
+
+describe('link default-owner single-flight', () => {
+  const page = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+
+  it('shares the full paginated walk across concurrent links, then rechecks deletion', async () => {
+    let release;
+    global.fetch = jest.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockResolvedValueOnce(page({ data: [{ owner_id: 'usr_default' }] }));
+    const links = Promise.all(Array.from({ length: 20 }, () => subs.resolveDefaultOwnerForApiKey('lv_test_abc')));
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    release(page({ data: [{ owner_id: 'usr_default' }], meta: { next_cursor: 'page-2' } }));
+    await expect(links).resolves.toEqual(Array(20).fill('usr_default'));
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    global.fetch.mockResolvedValueOnce(page({ data: [] }));
+    await expect(subs.resolveDefaultOwnerForApiKey('lv_test_abc'))
+      .rejects.toMatchObject({ code: 'DEFAULT_WEBHOOK_OWNER_UNDISCOVERED' });
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('starts a fresh walk once the pending walk is three seconds old', async () => {
+    let now = 10_000;
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const releases = [];
+    global.fetch = jest.fn(() => new Promise(resolve => { releases.push(resolve); }));
+    try {
+      const first = subs.resolveDefaultOwnerForApiKey('lv_test_abc');
+      now += 2_999;
+      const joined = subs.resolveDefaultOwnerForApiKey('lv_test_abc');
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      now++;
+      const fresh = subs.resolveDefaultOwnerForApiKey('lv_test_abc');
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+      releases[0](page({ data: [{ owner_id: 'usr_old' }] }));
+      await expect(Promise.all([first, joined])).resolves.toEqual(['usr_old', 'usr_old']);
+      releases[1](page({ data: [{ owner_id: 'usr_new' }] }));
+      await expect(fresh).resolves.toBe('usr_new');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('shares failures but does not cache them', async () => {
+    let release;
+    global.fetch = jest.fn().mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const links = Promise.allSettled(Array.from({ length: 20 }, () => subs.resolveDefaultOwnerForApiKey('lv_test_abc')));
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    release({ ok: false, status: 401, text: async () => 'unauthorized' });
+    for (const result of await links) {
+      expect(result).toMatchObject({ status: 'rejected', reason: { status: 401 } });
+    }
+    global.fetch.mockResolvedValueOnce(page({ data: [{ owner_id: 'usr_default' }] }));
+    await expect(subs.resolveDefaultOwnerForApiKey('lv_test_abc')).resolves.toBe('usr_default');
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not share discovery between receiver URLs', async () => {
+    const releases = [];
+    global.fetch = jest.fn(() => new Promise(resolve => { releases.push(resolve); }));
+    const a = subs.resolveDefaultOwnerForApiKey('lv_test_abc', { bridgeUrl: 'https://a.example/webhook' });
+    const b = subs.resolveDefaultOwnerForApiKey('lv_test_abc', { bridgeUrl: 'https://b.example/webhook' });
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    releases[0](page({ data: [{ owner_id: 'usr_default', url: 'https://a.example/webhook' }] }));
+    releases[1](page({ data: [{ owner_id: 'usr_default', url: 'https://b.example/webhook' }] }));
+    await expect(Promise.all([a, b])).resolves.toEqual(['usr_default', 'usr_default']);
+  });
+
+  it('still discovers each candidate key independently', async () => {
+    let release;
+    global.fetch = jest.fn((_url, options) => {
+      const key = options.headers.Authorization;
+      if (key === 'Bearer lv_test_abc') return new Promise(resolve => { release = resolve; });
+      return Promise.resolve(page({ data: [{ owner_id: key === 'Bearer lv_alias' ? 'usr_default' : 'usr_other' }] }));
+    });
+    const alias = subs.resolveDefaultOwnerForApiKey('lv_alias');
+    const other = subs.resolveDefaultOwnerForApiKey('lv_other');
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    release(page({ data: [{ owner_id: 'usr_default' }] }));
+    await expect(Promise.all([alias, other])).resolves.toEqual(['usr_default', null]);
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+    expect(global.fetch.mock.calls.slice(1).map(([, options]) => options.headers.Authorization).sort())
+      .toEqual(['Bearer lv_alias', 'Bearer lv_other']);
+  });
+
+  it.each(['QURL_API_KEY', 'QURL_ENDPOINT'])('isolates changed %s and keeps a newer pending walk', async key => {
+    const config = require('../src/config');
+    const original = config[key];
+    const releases = [];
+    global.fetch = jest.fn(() => new Promise(resolve => { releases.push(resolve); }));
+    try {
+      const old = subs.resolveDefaultOwnerForApiKey(config.QURL_API_KEY);
+      config[key] = key === 'QURL_API_KEY' ? 'lv_other_default' : 'https://other.example';
+      const current = subs.resolveDefaultOwnerForApiKey(config.QURL_API_KEY);
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+      releases[0](page({ data: [{ owner_id: 'usr_old' }] }));
+      await expect(old).resolves.toBe('usr_old');
+      const joined = subs.resolveDefaultOwnerForApiKey(config.QURL_API_KEY);
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+      releases[1](page({ data: [{ owner_id: 'usr_new' }] }));
+      await expect(Promise.all([current, joined])).resolves.toEqual(['usr_new', 'usr_new']);
+    } finally {
+      config[key] = original;
+    }
   });
 });

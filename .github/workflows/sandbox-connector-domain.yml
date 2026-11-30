@@ -25,6 +25,7 @@ jobs:
     environment: cli-customer-journey
     env:
       QURL_ENDPOINT: ${{ secrets.QURL_JOURNEY_ENDPOINT }}
+      QURL_SANDBOX_CONNECTOR_DOMAIN: ${{ secrets.QURL_JOURNEY_CONNECTOR_DOMAIN }}
       QURL_JOURNEY_OWNER_ID: ${{ secrets.QURL_JOURNEY_OWNER_ID }}
       QURL_SHARING_RUN_ID: ${{ github.run_id }}
       QURL_SHARING_RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -41,7 +42,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$QURL_ENDPOINT" == 'https://api.layerv.xyz' ]]
+          python3 - <<'PYPROFILE'
+          import os, re
+          from urllib.parse import urlsplit
+          endpoint = urlsplit(os.environ['QURL_ENDPOINT'])
+          if not (endpoint.scheme == 'https' and endpoint.hostname and endpoint.hostname != 'api.layerv.ai'):
+              raise SystemExit('Explicit non-production HTTPS API origin required')
+          if endpoint.username or endpoint.password or endpoint.port:
+              raise SystemExit('API origin must not contain credentials or a port')
+          if endpoint.path not in ('', '/') or endpoint.query or endpoint.fragment:
+              raise SystemExit('API origin must not contain a path, query or fragment')
+          domain = os.environ['QURL_SANDBOX_CONNECTOR_DOMAIN']
+          if not (len(domain) <= 253 and re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+', domain)):
+              raise SystemExit('Explicit Sandbox Connector DNS name required')
+          PYPROFILE
+          QURL_ENDPOINT="${QURL_ENDPOINT%/}"
           umask 077
           auth=$(mktemp "$RUNNER_TEMP/domain-auth.XXXXXX")
           response=$(mktemp "$RUNNER_TEMP/domain-response.XXXXXX")
@@ -55,7 +70,7 @@ jobs:
           [[ $(request "$QURL_ENDPOINT/v1/me") == 200 ]]
           jq -e --arg owner "$QURL_JOURNEY_OWNER_ID" \
             '.data.owner_id == $owner and .data.auth_type == "api_key"' "$response" >/dev/null
-          domain=connector-domain-ci-proof.layerv.xyz
+          domain="$QURL_SANDBOX_CONNECTOR_DOMAIN"
           endpoint="$QURL_ENDPOINT/v1/domains"
           status=$(request "$endpoint/$domain")
           case "$OPERATION:$status" in
@@ -86,7 +101,7 @@ jobs:
             *) echo "Unexpected Sandbox domain API status: $status" >&2; exit 1 ;;
           esac
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: inputs.operation == 'prove'
         with:
           go-version-file: go.mod
