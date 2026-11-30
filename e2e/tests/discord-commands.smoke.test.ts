@@ -148,7 +148,7 @@ describe('Discord command registration (smoke)', () => {
       const detectEnabled = rawDetectFlag === 'true';
       // eslint-disable-next-line no-console
       console.log(`smoke: DETECT_COMMAND_ENABLED="${rawDetectFlag}" (detectEnabled=${detectEnabled})`);
-      // Base set (always present) + conditionally `detect` / `map`, then sorted to
+      // Base set (always present) + conditionally `detect`, then sorted to
       // match the actual subcommand list (also sorted, above).
       const expectedSubcommands = ['help', 'revoke', 'send'];
       if (detectEnabled) expectedSubcommands.push('detect');

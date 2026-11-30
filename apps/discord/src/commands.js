@@ -911,7 +911,7 @@ const API_KEY_GATED_SUBCOMMANDS = new Set(['send', 'revoke']);
 
 // User-facing reply for stale /qurl detect submissions when DETECT_COMMAND_ENABLED
 // is off — a Discord client routing a cached `detect` submission after the
-// registration dropped it. Mirrors QURL_MAP_RETIRED_REPLY.
+// registration dropped it.
 const QURL_DETECT_DISABLED_REPLY = '❌ `/qurl detect` is currently disabled.';
 const SELF_DESTRUCT_CHOICES = [
   { name: 'No timer (default)', value: SELF_DESTRUCT_NO_TIMER_CHOICE },
@@ -1949,11 +1949,11 @@ const commands = [
         // `cmd` is used in two spots (Terms + Large servers); a
         // single token keeps them in lockstep across copy edits.
         const fileCopy = {
-            sectionVerb: 'Share files',
-            runLine: '\t1. Run `/qurl send` (attach a file)\n',
-            resource: 'the file',
-            cmd: '`/qurl send`',
-          };
+          sectionVerb: 'Share files',
+          runLine: '\t1. Run `/qurl send` (attach a file)\n',
+          resource: 'the file',
+          cmd: '`/qurl send`',
+        };
         return interaction.reply({
           content: '**qURL — Help**\n\n' +
             `**Getting started — ${fileCopy.sectionVerb} securely via one-time links:**\n` +
@@ -2099,7 +2099,7 @@ function isAckTimeoutError(err) {
 
 // Cached Maps definitions may still send autocomplete requests.
 async function handleAutocomplete(interaction) {
-  if (interaction.isAutocomplete()) return interaction.respond([]).catch(logIgnoredDiscordErr);
+  if (interaction.isAutocomplete()) return interaction.respond([]).catch(error => logger.debug('Retired Maps autocomplete acknowledgement failed', { error: error.message }));
 }
 
 async function handleCommand(interaction) {
@@ -2450,7 +2450,7 @@ module.exports = {
       // against production values via these exports rather than
       // re-stating the strings.
       handleQurlSend,
-          // /qurl detect handler + its per-(guild,user) cooldown surface
+      // /qurl detect handler + its per-(guild,user) cooldown surface
       // (#1101). The cooldown Map + predicates are exposed so tests pin
       // the abuse-guard contract (composite key, separate bucket from
       // sendCooldowns) directly, like the send cooldowns above.

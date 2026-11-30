@@ -1879,8 +1879,7 @@ async function executeSendPipeline(interaction, {
       selfDestructSeconds,
       // Guild-scope the mint so watermark attribution (/qurl detect,
       // #1101) can resolve back to this guild. interaction.guildId is
-      // guaranteed non-null here — the /qurl send + /qurl map entry
-      // points both DM-reject before reaching the pipeline.
+      // guaranteed non-null here — the /qurl send entry rejects DMs.
       guildId: interaction.guildId,
     });
 
@@ -5154,7 +5153,7 @@ async function handleQurlSend(interaction) {
   });
 }
 
-// --- Confirm-card handlers for `/qurl send` + `/qurl map` ---
+// --- Confirm-card handlers for `/qurl send` ---
 // Any future rename of the `qurl_confirm_*` wire literals (or these
 // handler names, since they're paired with them via registerFlow)
 // needs a SEND_FLOW_TTL_SECONDS (180s) drain on the prior deploy so
