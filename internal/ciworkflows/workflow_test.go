@@ -184,8 +184,29 @@ func TestCLICustomerJourneyIsConsolidatedAndTrusted(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &contract); err != nil {
 		t.Fatal(err)
 	}
+	proof := readWorkflow(t, "cli.yml").Jobs["journey"].Steps[0]
+	if proof.Shell != "bash" || !strings.Contains(proof.Run, "$GITHUB_RUN_ATTEMPT;") {
+		t.Fatal("all customer platforms must verify this queue attempt using Bash before work")
+	}
+	queue := readWorkflow(t, "cli.yml").Jobs["queue-journey"]
+	if contract.Jobs["queue-journey"].Environment != "sandbox-queue" ||
+		queue.If != strings.TrimSuffix(strings.TrimPrefix(contract.Jobs["journey"].If, "("), ") && needs.queue-journey.result == 'success'") {
+		t.Fatal("customer journey queue must protect the same trusted event predicate")
+	}
+	assertJobPermissions(t, "queue-journey", queue.Permissions, map[string]string{"actions": "read"})
+	if !slices.Contains(parseWorkflowNeeds(t, "journey", workflow.Jobs["journey"].Needs), "queue-journey") {
+		t.Fatal("customer journeys must depend on queue admission")
+	}
+	if len(queue.Steps) != 1 || queue.Steps[0].Shell != "bash" || queue.Steps[0].Run != proof.Run {
+		t.Fatal("queue and runtime must execute the same attempt-qualified receipt check")
+	}
+	for _, required := range []string{"Sandbox queue admission: $GITHUB_REPOSITORY:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT;", ".state == \"approved\"", "startswith($marker)", ".name == \"sandbox-queue\""} {
+		if !strings.Contains(proof.Run, required) {
+			t.Errorf("queue receipt omits %q", required)
+		}
+	}
 	journeyContract := contract.Jobs["journey"]
-	if journeyContract.If != "github.ref == 'refs/heads/main' && contains(fromJson('[\"schedule\",\"workflow_dispatch\"]'), github.event_name) && needs.changes.outputs.cli == 'true' && needs.customer-artifacts.result == 'success'" ||
+	if journeyContract.If != "(github.ref == 'refs/heads/main' && contains(fromJson('[\"schedule\",\"workflow_dispatch\"]'), github.event_name) && needs.changes.outputs.cli == 'true' && needs.customer-artifacts.result == 'success') && needs.queue-journey.result == 'success'" ||
 		journeyContract.Environment != "cli-customer-journey" || journeyContract.RunsOn != "${{ matrix.os }}" ||
 		fmt.Sprint(journeyContract.Strategy.Matrix) != "${{ fromJSON(needs.changes.outputs.journey_matrix) }}" ||
 		journeyContract.Strategy.FailFast == nil || *journeyContract.Strategy.FailFast {
@@ -502,6 +523,10 @@ func TestCLICustomerJourneyIsConsolidatedAndTrusted(t *testing.T) {
 	}
 	if fmt.Sprint(cleanup.Env["QURL_JOURNEY_OWNER_ID"]) != "${{ secrets.QURL_JOURNEY_OWNER_ID }}" {
 		t.Errorf("terminal cleanup exposes its owner ID through a non-secret source: %#v", cleanup.Env)
+	}
+	if len(cleanup.Steps) == 0 || !strings.HasPrefix(cleanup.Steps[0].Uses, checkoutActionPrefix) ||
+		cleanup.Steps[0].With["ref"] != "${{ github.sha }}" || cleanup.Steps[0].With["persist-credentials"] != false {
+		t.Error("terminal cleanup must use the trusted workflow source with no persisted credentials")
 	}
 	var cleanupRun *step
 	for index := range cleanup.Steps {
@@ -2799,7 +2824,7 @@ func TestCLIReleaseValidatesPackagesBeforePublication(t *testing.T) {
 	}
 	download := archiveSteps["Download the staged Windows release archive"]
 	windows := archiveSteps["Validate the exact Windows archive command roster"]
-	if download == nil || download.Uses != "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c" ||
+	if download == nil || download.Uses != "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" ||
 		download.With["digest-mismatch"] != "error" || windows == nil {
 		t.Fatal("Windows release archive validation is not exact and fail closed")
 	}
