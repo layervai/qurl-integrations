@@ -830,14 +830,18 @@ jobs:
     environment: sandbox-queue
     steps:
       - name: Verify queue approval receipt
+        shell: bash
         timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           marker="Sandbox queue admission: $GITHUB_REPOSITORY:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT;"
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
-            jq -es --arg marker "$marker" 'add | any(.[]; .state == "approved" and ((.comment // "") | startswith($marker)) and any(.environments[]; .name == "sandbox-queue"))' > /dev/null
+          if ! gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -es --arg marker "$marker" 'add | any(.[]; .state == "approved" and ((.comment // "") | startswith($marker)) and any(.environments[]; .name == "sandbox-queue"))' > /dev/null; then
+            echo "::error::No verified Sandbox queue admission for attempt $GITHUB_RUN_ATTEMPT. A partial retry cannot reuse prior admission; use Re-run all jobs for a new queued attempt."
+            exit 1
+          fi
 
   journey:
     # Keep the check context stable. GitHub appends the matrix values to each
@@ -889,8 +893,11 @@ jobs:
         run: |
           set -euo pipefail
           marker="Sandbox queue admission: $GITHUB_REPOSITORY:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT;"
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
-            jq -es --arg marker "$marker" 'add | any(.[]; .state == "approved" and ((.comment // "") | startswith($marker)) and any(.environments[]; .name == "sandbox-queue"))' > /dev/null
+          if ! gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -es --arg marker "$marker" 'add | any(.[]; .state == "approved" and ((.comment // "") | startswith($marker)) and any(.environments[]; .name == "sandbox-queue"))' > /dev/null; then
+            echo "::error::No verified Sandbox queue admission for attempt $GITHUB_RUN_ATTEMPT. A partial retry cannot reuse prior admission; use Re-run all jobs for a new queued attempt."
+            exit 1
+          fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
