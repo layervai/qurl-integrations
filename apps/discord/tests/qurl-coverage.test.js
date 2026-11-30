@@ -152,7 +152,7 @@ describe('qURL client — getIdentity', () => {
       owner_id: ownerId, api_key: {},
     }));
     await expect(qurl.getIdentity('stored-guild-key'))
-      .rejects.toThrow('qURL API GET /me failed (unknown_error)');
+      .rejects.toThrow('qURL API GET /me failed (identity_invalid_shape)');
   });
 
   it('rejects an identity response missing the API-key identity block', async () => {
