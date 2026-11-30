@@ -56,10 +56,10 @@ class ProviderTests(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
-    def test_private_request_url_and_sigterm_cleanup(self):
+    def test_private_request_url_and_process_group_sigterm_cleanup(self):
         proc = self.start()
         self.assertEqual(proc.stdout.readline().strip(), ADDRESS)
-        proc.send_signal(signal.SIGTERM)
+        os.killpg(proc.pid, signal.SIGTERM)
         out, err = proc.communicate(timeout=5)
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(out, "")
