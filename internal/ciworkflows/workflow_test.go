@@ -184,6 +184,10 @@ func TestCLICustomerJourneyIsConsolidatedAndTrusted(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &contract); err != nil {
 		t.Fatal(err)
 	}
+	proof := readWorkflow(t, "cli.yml").Jobs["journey"].Steps[0]
+	if proof.Shell != "bash" || !strings.Contains(proof.Run, "$GITHUB_RUN_ATTEMPT;") {
+		t.Fatal("all customer platforms must verify this queue attempt using Bash before work")
+	}
 	journeyContract := contract.Jobs["journey"]
 	if journeyContract.If != "(github.ref == 'refs/heads/main' && contains(fromJson('[\"schedule\",\"workflow_dispatch\"]'), github.event_name) && needs.changes.outputs.cli == 'true' && needs.customer-artifacts.result == 'success') && needs.queue-journey.result == 'success'" ||
 		journeyContract.Environment != "cli-customer-journey" || journeyContract.RunsOn != "${{ matrix.os }}" ||

@@ -882,6 +882,7 @@ jobs:
       SOURCE_SHA: ${{ needs.changes.outputs.source_sha }}
     steps:
       - name: Verify current queue turn before credentials
+        shell: bash
         timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
