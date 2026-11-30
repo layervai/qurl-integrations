@@ -114,3 +114,14 @@ test.each([
     else process.env.AWS_REGION = oldRegion;
   }
 });
+
+
+test('the CLI prints its safe usage error for an invalid flag', () => {
+  const { spawnSync } = require('node:child_process');
+  const result = spawnSync(process.execPath, [require.resolve('../scripts/backfill-guild-sender-index'), table, '--aply'], {
+    env: { ...process.env, AWS_REGION: 'us-east-2' }, encoding: 'utf8',
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('Usage: AWS_REGION=<region>');
+  expect(result.stderr).not.toContain('inspect configuration and AWS permissions');
+});

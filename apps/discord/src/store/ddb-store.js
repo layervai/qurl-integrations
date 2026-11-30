@@ -243,6 +243,7 @@ async function recordQURLSend(send) {
   }));
 }
 
+// Callers must validate guildSenderKey before minting links for these history rows.
 function qurlSendBatchItem(s, createdAt) {
   // qurl_id is sparsely written so an empty/missing value (e.g.
   // a future emit path that doesn't surface it) doesn't pollute
