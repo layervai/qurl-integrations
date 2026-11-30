@@ -16,22 +16,22 @@ const { isPrivateHost, revokeOrdinaryLinks, REVOKE_BATCH_MAX_IDS } = require('./
 const { sanitizeFilename } = require('./utils/sanitize');
 const { formatSessionDurationSeconds, isPositiveFinite, settlesWithin } = require('./utils/time');
 
-const { MAX_FILE_SIZE, MAX_OVERFLOW_REVOKE_IDS } = require('./constants');
+const { AUDIT_EVENTS, MAX_FILE_SIZE, MAX_OVERFLOW_REVOKE_IDS, REVOKE_CHILD_BATCH_SIZE } = require('./constants');
 const MAX_CDN_REDIRECTS = 3;
 // TODO(upstream-contract): infra repo #1551's POST /api/revoke_links
 // processes at most 10 unique ids under one 55s handler deadline. Leave 10s for
 // response transport so the caller, not an accidental race, owns the bound.
 // The endpoint rejects larger requests atomically, so chunk rather than couple
-// to commands.js's independently tunable TOKENS_PER_RESOURCE. The same chunk
+// to commands.js's independently tunable MINT_BATCH_SIZE. The same chunk
 // feeds the SDK fallback, so its size is CONNECTOR_REVOKE_MAX_IDS below. A 404
 // is remembered only within one call, so each resource re-probes the route on
 // purpose: a process-wide negative cache would hide the route once enabled.
 const REVOKE_LINKS_TIMEOUT_MS = 65_000;
-// Chunk size: #1551's 10-id request cap, bounded by construction by the SDK
-// fallback's per-call cap because every chunk may be handed to it whole. (A
-// missing import yields NaN, which the coverage check in revokeMintedLinks
-// turns into a throw, never a false success.)
-const CONNECTOR_REVOKE_MAX_IDS = Math.min(10, REVOKE_BATCH_MAX_IDS);
+// Each chunk may be handed to the SDK whole, so both caps must hold.
+const CONNECTOR_REVOKE_MAX_IDS = Math.min(REVOKE_CHILD_BATCH_SIZE, REVOKE_BATCH_MAX_IDS);
+if (!Number.isSafeInteger(CONNECTOR_REVOKE_MAX_IDS) || CONNECTOR_REVOKE_MAX_IDS < 1) {
+  throw new Error('Invalid connector revoke chunk size');
+}
 const REVOKE_RETRY_AFTER_MAX_SECONDS = 2;
 // Waiting budget for inline partial-mint cleanup before the mint error is
 // rethrown: one connector revoke chunk plus slack. Larger partial sets (up to
@@ -81,8 +81,8 @@ async function cdnFetchFollowSafe(sourceUrl) {
 // Log the raw connector body at debug level and throw a body-free Error.
 // Mirrors qurl.js — connector responses may echo request headers/tokens, and
 // upstream callers log err.message into application logs.
-// qURL API error codes the connector can pass back via the `error` string.
-// Surface them as Error.apiCode so the caller can branch on a typed value
+// qURL API codes come from connector code or legacy error prose.
+// Surface known codes as Error.apiCode so the caller can branch on a typed value
 // instead of substring-matching the human-readable message (which the
 // connector / upstream API can rephrase without notice).
 const QUOTA_EXCEEDED_PATTERNS = [
@@ -99,10 +99,11 @@ function parseConnectorBody(bodyText) {
 
   try {
     parsed = JSON.parse(bodyText);
-    // Connector wraps upstream API errors as `{success:false, error:"..."}`.
-    // The wrapped string is what we pattern-match for known codes.
+    // TODO(upstream-contract): connector code values take precedence over legacy prose.
     const errStr = typeof parsed.error === 'string' ? parsed.error : '';
-    if (QUOTA_EXCEEDED_PATTERNS.some((rx) => rx.test(errStr))) {
+    if (parsed.code === 'quota_exceeded') {
+      apiCode = 'quota_exceeded';
+    } else if (!parsed.code && QUOTA_EXCEEDED_PATTERNS.some((rx) => rx.test(errStr))) {
       apiCode = 'quota_exceeded';
       apiDetail = errStr;
     }
@@ -120,9 +121,8 @@ function partialQurlIdsFromLinks(links, n) {
   if (!Array.isArray(links)) {
     return { partialQurlIds: [], unrevokedQurlIds: [], unidentifiedCount: 0, overMintedCount: 0, cappedCount: 0 };
   }
-  // This runs while reporting a failed mint: never let a bad `n` replace that
-  // error. Skip cleanup instead and let the capped count below surface it.
-  const cap = Number.isInteger(n) && n > 0 ? n + MAX_OVERFLOW_REVOKE_IDS : 0;
+  // mintLinks validates n before any network call.
+  const cap = n + MAX_OVERFLOW_REVOKE_IDS;
   const normalized = links.map(link => qurlIdForCleanup(link?.qurl_id));
   const identified = [...new Set(normalized.filter(id => id !== null))];
   return {
@@ -130,7 +130,7 @@ function partialQurlIdsFromLinks(links, n) {
     // Bounded, non-secret slice of ids left for hand reconciliation.
     unrevokedQurlIds: identified.slice(cap, cap + MAX_OVERFLOW_REVOKE_IDS),
     unidentifiedCount: normalized.filter(id => id === null).length,
-    overMintedCount: cap ? Math.max(0, identified.length - n) : 0,
+    overMintedCount: Math.max(0, identified.length - n),
     cappedCount: Math.max(0, identified.length - cap),
   };
 }
@@ -164,8 +164,13 @@ async function throwConnectorError(label, response) {
   try {
     bodyText = await response.text();
   } catch { /* network read failed, fall through with empty body */ }
-  const { apiCode, apiDetail } = parseConnectorBody(bodyText);
-  throwConnectorErrorFromBody(label, response, { bodyText, apiCode, apiDetail });
+  const { parsed, apiCode, apiDetail } = parseConnectorBody(bodyText);
+  // TODO(upstream-contract): /api/upload returns 400 + this fixed size error.
+  const uploadTooLarge = response.status === 400 && parsed?.success === false
+    && typeof parsed.error === 'string' && /^File too large(?:, max \d+MB)?$/.test(parsed.error);
+  throwConnectorErrorFromBody(label, response, {
+    bodyText, apiCode: uploadTooLarge ? 'upload_too_large' : apiCode, apiDetail,
+  });
 }
 
 // The connector answers `/api/upload` with HTTP 200 + `success: true` but no
@@ -227,6 +232,7 @@ function assertUploadResult(label, result) {
   // `success: false`; report it as such (the no_resource_id message, which the
   // connector alarm counts).
   if (!result || typeof result !== 'object') {
+    logger.audit(AUDIT_EVENTS.CONNECTOR_NO_RESOURCE_ID, { operation: label });
     throw new Error(`${label} returned no resource_id`);
   }
   // `success: false` deliberately stays untyped: the create-failed shape is
@@ -236,6 +242,7 @@ function assertUploadResult(label, result) {
     throw new Error(`${label} returned success: false`);
   }
   if (result.resource_id) return;
+  logger.audit(AUDIT_EVENTS.CONNECTOR_NO_RESOURCE_ID, { operation: label });
   const errStr = typeof result.error === 'string' ? result.error : '';
   if (QURL_CREATION_FAILED_PATTERN.test(errStr)) {
     const err = new Error(`${label} stored the file but upstream qURL creation failed`);
@@ -337,16 +344,24 @@ function connectorAuthHeaders(apiKey) {
   return headers;
 }
 
+// TODO(upstream-contract): qurl-s3-connector API.md viewer_ttl_seconds is 0.5–3600s.
+const MIN_VIEWER_TTL_SECONDS = 0.5;
+const MAX_VIEWER_TTL_SECONDS = 3600;
+function assertViewerTtlSeconds(seconds) {
+  if (isPositiveFinite(seconds) && (seconds < MIN_VIEWER_TTL_SECONDS || seconds > MAX_VIEWER_TTL_SECONDS)) {
+    throw new Error('Viewer timer must be between 0.5 and 3600 seconds');
+  }
+}
+
 // Append `viewer_ttl_seconds` to the multipart form when a positive value
 // is provided. Centralized so all four upload paths (file initial,
 // re-upload, file via Discord CDN download, JSON) thread the same wire
-// field name. The connector validates the value (PR #477); we forward
-// it as a string and let the connector own the contract.
+// field name. Upload entrypoints validate before CDN or connector HTTP.
 //
 // Asymmetry note: viewer_ttl_seconds is forwarded VERBATIM (so 0.5 →
 // "0.5"; the fileviewer's client-side blank reads the value directly).
 // The sibling formatSessionDurationSeconds() helper in utils/time.js
-// FLOORS 0.5 to "1s" because qurl-service's MinSessionDuration is
+// ROUNDS UP 0.5 to "1s" because qurl-service's MinSessionDuration is
 // 1 * time.Second. A reader looking at one wire field should know the
 // other has the opposite handling for the 0.5s preset.
 function appendViewerTtl(form, viewerTtlSeconds) {
@@ -369,6 +384,7 @@ function appendViewerTtl(form, viewerTtlSeconds) {
  * cases would lose coverage if it were removed.
  */
 async function uploadToConnector(sourceUrl, filename, contentType, apiKey, viewerTtlSeconds) {
+  assertViewerTtlSeconds(viewerTtlSeconds);
   filename = sanitizeFilename(filename);
   if (!apiKey && !config.QURL_API_KEY) throw new Error('QURL_API_KEY is not configured');
   if (!isAllowedSourceUrl(sourceUrl)) {
@@ -377,7 +393,7 @@ async function uploadToConnector(sourceUrl, filename, contentType, apiKey, viewe
 
   const downloadResponse = await cdnFetchFollowSafe(sourceUrl);
   if (!downloadResponse.ok) {
-    throw new Error(`Failed to download from Discord CDN: ${downloadResponse.status}`);
+    throw Object.assign(new Error(`Failed to download from Discord CDN: ${downloadResponse.status}`), { cdnStatus: downloadResponse.status });
   }
 
   const contentLengthHeader = downloadResponse.headers.get('content-length');
@@ -415,7 +431,7 @@ async function uploadToConnector(sourceUrl, filename, contentType, apiKey, viewe
 
   logger.info('Uploaded to connector', {
     md5_prefix: md5Prefix(result.hash),
-    resource_id: result.resource_id,
+    resource_ref: resourceIdLogRef(result.resource_id),
   });
 
   return result;
@@ -423,11 +439,11 @@ async function uploadToConnector(sourceUrl, filename, contentType, apiKey, viewe
 
 /**
  * Re-register an already-downloaded file buffer with the connector.
- * Creates a new qURL resource (with a fresh token pool) without
- * re-downloading from Discord CDN. Used when the per-resource token
- * quota (10) is exhausted and more recipients need links.
+ * Used by the standalone load test without a Discord CDN download.
+ * Identical content can resolve to an existing resource.
  */
 async function reUploadBuffer(fileBuffer, filename, contentType, apiKey, viewerTtlSeconds) {
+  assertViewerTtlSeconds(viewerTtlSeconds);
   filename = sanitizeFilename(filename);
   if (!apiKey && !config.QURL_API_KEY) throw new Error('QURL_API_KEY is not configured');
 
@@ -452,7 +468,7 @@ async function reUploadBuffer(fileBuffer, filename, contentType, apiKey, viewerT
 
   logger.info('Re-uploaded to connector (new resource)', {
     md5_prefix: md5Prefix(result.hash),
-    resource_id: result.resource_id,
+    resource_ref: resourceIdLogRef(result.resource_id),
   });
 
   return result;
@@ -463,6 +479,7 @@ async function reUploadBuffer(fileBuffer, filename, contentType, apiKey, viewerT
  * The buffer is cached so subsequent re-uploads don't re-download.
  */
 async function downloadAndUpload(sourceUrl, filename, contentType, apiKey, viewerTtlSeconds) {
+  assertViewerTtlSeconds(viewerTtlSeconds);
   filename = sanitizeFilename(filename);
   if (!isAllowedSourceUrl(sourceUrl)) {
     throw new Error('Source URL is not a valid Discord CDN URL');
@@ -470,7 +487,7 @@ async function downloadAndUpload(sourceUrl, filename, contentType, apiKey, viewe
 
   const downloadResponse = await cdnFetchFollowSafe(sourceUrl);
   if (!downloadResponse.ok) {
-    throw new Error(`Failed to download from Discord CDN: ${downloadResponse.status}`);
+    throw Object.assign(new Error(`Failed to download from Discord CDN: ${downloadResponse.status}`), { cdnStatus: downloadResponse.status });
   }
 
   const contentLengthHeader = downloadResponse.headers.get('content-length');
@@ -531,7 +548,7 @@ async function mintLinks(resourceId, { expiresAt, n, apiKey, selfDestructSeconds
   // cross-wired token into a caller's logs.
   validateResourceId(resourceId);
   // Bound `n` defensively — callers in this codebase already cap at 10
-  // (TOKENS_PER_RESOURCE) or 50 (recipient max), but mintLinks is exported
+  // (MINT_BATCH_SIZE) or 50 (recipient max), but mintLinks is exported
   // so validate at the API boundary. Negative or non-integer values would
   // make the qURL backend behave unpredictably; 100 is a comfortable ceiling.
   if (!Number.isInteger(n) || n < 1 || n > 100) {
@@ -572,7 +589,7 @@ async function mintLinks(resourceId, { expiresAt, n, apiKey, selfDestructSeconds
     const { parsed } = parseConnectorBody(bodyText);
     const retryAfter = response.headers?.get?.('retry-after')?.trim() ?? '';
     if (response.status !== 429 || parsed?.success !== false
-        || parsed.code !== 'request_admission_rejected'
+        || !['request_admission_rejected', 'tenant_admission_rejected'].includes(parsed.code)
         || !Array.isArray(parsed.links) || parsed.links.length !== 0
         || !/^[0-2]$/.test(retryAfter) || attempt >= 5) break;
     await delay(Math.max(Number(retryAfter), 2 ** attempt) * 1000, undefined, { signal: budget });
@@ -646,7 +663,7 @@ async function mintLinks(resourceId, { expiresAt, n, apiKey, selfDestructSeconds
     throw new Error('Connector mint_link returned no links array');
   }
 
-  logger.info('Minted links', { resource_id: resourceId, count: result.links.length });
+  logger.info('Minted links', { resource_ref: resourceIdLogRef(resourceId), count: result.links.length });
   return result.links;
 }
 
@@ -657,11 +674,12 @@ async function discardBody(response) {
 }
 
 // POST one revoke chunk. A 429 from the connector's local admission gate
-// (Retry-After: 1) is retried once, so /qurl revoke's own 5-resource fan-out
-// does not fail itself; a second 429 is returned for the caller to fail closed.
+// (Retry-After: 1) is retried once. The caller fans out two resources per owner;
+// a second 429 is returned for the caller to fail closed.
 // Both attempts share one REVOKE_LINKS_TIMEOUT_MS budget.
-async function postRevokeLinks(resourceId, batchIds, apiKey) {
-  const signal = AbortSignal.timeout(REVOKE_LINKS_TIMEOUT_MS);
+async function postRevokeLinks(resourceId, batchIds, apiKey, parentSignal) {
+  const signal = AbortSignal.any([AbortSignal.timeout(REVOKE_LINKS_TIMEOUT_MS), ...(parentSignal ? [parentSignal] : [])]);
+  signal.throwIfAborted();
   const post = () => fetch(`${config.CONNECTOR_URL}/api/revoke_links`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...connectorAuthHeaders(apiKey) },
@@ -713,9 +731,11 @@ async function postRevokeLinks(resourceId, batchIds, apiKey) {
  * outcome per requested id throw. Callers keep the send and its parent resource
  * as retry anchors for the user's next revoke.
  *
- * @throws when any requested link may still be live.
+ * @throws when any requested link may still be live; confirmedQurlIds retains
+ * only this resource's children whose revocation was confirmed.
  */
-async function revokeMintedLinks(resourceId, qurlIds, apiKey) {
+async function revokeMintedLinks(resourceId, qurlIds, apiKey, { signal } = {}) {
+  signal?.throwIfAborted();
   validateResourceId(resourceId);
   if (!Array.isArray(qurlIds)) throw new Error('Invalid connector revoke token list');
   const normalizedIds = qurlIds.map(qurlIdForCleanup);
@@ -730,13 +750,27 @@ async function revokeMintedLinks(resourceId, qurlIds, apiKey) {
   // Ids revoked through the SDK (route absent or not_connector_managed), so
   // count reconciles with the outcomes tally.
   let fallbackCount = 0;
+  const confirmedQurlIds = new Set();
+  const revokeOrdinary = async batchIds => {
+    try {
+      signal?.throwIfAborted();
+      await revokeOrdinaryLinks(resourceId, batchIds, apiKey, ...(signal ? [{ signal }] : []));
+      for (const id of batchIds) confirmedQurlIds.add(id);
+    } catch (err) {
+      const confirmed = new Set(Array.isArray(err?.confirmedQurlIds) ? err.confirmedQurlIds : []);
+      for (const id of batchIds) {
+        if (confirmed.has(id)) confirmedQurlIds.add(id);
+      }
+      throw err;
+    }
+  };
   // Connector outages must not block ordinary revokes that never needed it:
   // on a transport failure or 5xx, try the SDK fallback, which is fail-closed
   // on its own (it can only confirm children it DELETEs under the verified
   // parent), and rethrow the connector error if that fallback fails too.
   const fallbackOrThrow = async (batchIds, connectorError) => {
     try {
-      await revokeOrdinaryLinks(resourceId, batchIds, apiKey);
+      await revokeOrdinary(batchIds);
     } catch (fallbackError) {
       // Keep the connector error (and its api_code) as the verdict, but carry
       // the fallback's diagnosis so failed_child_count survives.
@@ -747,24 +781,23 @@ async function revokeMintedLinks(resourceId, qurlIds, apiKey) {
     }
     fallbackCount += batchIds.length;
   };
-  let confirmedCount = 0;
   // Ids the connector itself confirmed on a 200 (not via any SDK fallback),
   // counted before any handoff so a failed handoff still shows its progress.
   let connectorDirectCount = 0;
   try {
     for (let offset = 0; offset < ids.length; offset += CONNECTOR_REVOKE_MAX_IDS) {
+      signal?.throwIfAborted();
       const batchIds = ids.slice(offset, offset + CONNECTOR_REVOKE_MAX_IDS);
       // An empty chunk (a broken cap) would confirm vacuously; never let it.
       if (batchIds.length === 0) throw new Error('Connector revoke chunk is empty');
       if (routeAbsent) {
-        await revokeOrdinaryLinks(resourceId, batchIds, apiKey);
+        await revokeOrdinary(batchIds);
         fallbackCount += batchIds.length;
-        confirmedCount += batchIds.length;
         continue;
       }
       let response;
       try {
-        response = await postRevokeLinks(resourceId, batchIds, apiKey);
+        response = await postRevokeLinks(resourceId, batchIds, apiKey, signal);
       } catch (transportError) {
         logger.warn('Connector revoke_links unreachable', {
           resource_ref: resourceIdLogRef(resourceId),
@@ -772,16 +805,14 @@ async function revokeMintedLinks(resourceId, qurlIds, apiKey) {
           count: batchIds.length,
         });
         await fallbackOrThrow(batchIds, transportError);
-        confirmedCount += batchIds.length;
         continue;
       }
 
       if (response.status === 404) {
         routeAbsent = true;
         await discardBody(response);
-        await revokeOrdinaryLinks(resourceId, batchIds, apiKey);
+        await revokeOrdinary(batchIds);
         fallbackCount += batchIds.length;
-        confirmedCount += batchIds.length;
         continue;
       }
       if (!response.ok) {
@@ -814,7 +845,6 @@ async function revokeMintedLinks(resourceId, qurlIds, apiKey) {
         connectorError ??= new Error(`Connector revoke_links failed (${response.status})`);
         if (response.status < 500) throw connectorError;
         await fallbackOrThrow(batchIds, connectorError);
-        confirmedCount += batchIds.length;
         continue;
       }
 
@@ -833,30 +863,37 @@ async function revokeMintedLinks(resourceId, qurlIds, apiKey) {
       const requested = new Set(batchIds);
       const statuses = new Map();
       const results = Array.isArray(parsed.results) ? parsed.results : [];
-      if (results.length !== batchIds.length) {
+      const resultIds = results.map(result => result?.qurl_id);
+      if (resultIds.some(id => !requested.has(id)) || new Set(resultIds).size !== results.length) {
         throw new Error('Connector revoke_links did not confirm every requested link');
       }
       for (const result of results) {
-        if (requested.has(result?.qurl_id) && REVOKE_TERMINAL_STATUSES.has(result.status)
-            && !statuses.has(result.qurl_id)) {
+        if (REVOKE_TERMINAL_STATUSES.has(result.status)) {
           statuses.set(result.qurl_id, result.status);
+        }
+      }
+      for (const [id, status] of statuses) {
+        if (status !== 'not_connector_managed') {
+          confirmedQurlIds.add(id);
+          connectorDirectCount++;
         }
       }
       if (statuses.size !== batchIds.length) {
         throw new Error('Connector revoke_links did not confirm every requested link');
       }
       const ordinaryIds = batchIds.filter(id => statuses.get(id) === 'not_connector_managed');
-      connectorDirectCount += batchIds.length - ordinaryIds.length;
       if (ordinaryIds.length > 0) {
-        await revokeOrdinaryLinks(resourceId, ordinaryIds, apiKey);
+        await revokeOrdinary(ordinaryIds);
         fallbackCount += ordinaryIds.length;
       }
       // Tally only once the chunk is confirmed, so outcomes stay exact on failure.
       for (const status of statuses.values()) outcomes[status] = (outcomes[status] || 0) + 1;
-      confirmedCount += batchIds.length;
     }
     // Belt and braces for the chunk loop: never report success short of every id.
-    if (confirmedCount !== ids.length) throw new Error('Connector revoke did not cover every requested link');
+    if (confirmedQurlIds.size !== ids.length) throw new Error('Connector revoke did not cover every requested link');
+  } catch (err) {
+    err.confirmedQurlIds = [...confirmedQurlIds];
+    throw err;
   } finally {
     // route_absent tells rollout verification whether #1551 is live here; the
     // tally is logged on failure too so partial progress stays visible.
@@ -867,12 +904,12 @@ async function revokeMintedLinks(resourceId, qurlIds, apiKey) {
       outcomes,
       fallback_count: fallbackCount,
     };
-    if (confirmedCount === ids.length) {
+    if (confirmedQurlIds.size === ids.length) {
       logger.info('Revoked minted links', summary);
     } else {
       logger.warn('Minted link revoke incomplete', {
         ...summary,
-        confirmed_count: confirmedCount,
+        confirmed_count: confirmedQurlIds.size,
         connector_direct_count: connectorDirectCount,
       });
     }
@@ -884,24 +921,15 @@ const DETECT_LINK_EXPIRES_IN = '5m';
 const DETECT_RESOURCE_LIST_LIMIT = 100;
 const DETECT_RESOURCE_FAILURE_BACKOFF_MS = 30 * 1000;
 // TODO(upstream-contract): keep these suffixes in lockstep with qurl-service /
-// qURL tunnel infra hostnames for production, sandbox, and staging.
+// qURL tunnel infra production hostname; other suffixes come from deployment inputs.
 const DETECT_TUNNEL_PROD_HOST_SUFFIX = '.qurl.site';
-const DETECT_TUNNEL_NON_PROD_HOST_SUFFIXES = [
-  '.qurl.site.layerv.xyz',
-  '.qurl.site.layerv.ai',
-];
-// Extended (built-ins ∪ extras) via config.DETECT_EXTRA_NON_PROD_QURL_ENDPOINT_HOSTS
-// — env-injected by the private infra repo so real sandbox/staging hostnames
-// never need to be committed to this public repo. `|| []` keeps every mock of
-// ../src/config in the test suite that omits the field working unchanged
-// (empty extra set == today's behavior). See config.js for the parsing +
-// fail-fast shape validation of both DETECT_EXTRA_NON_PROD_* env vars.
+// Deployment configuration supplies non-production API hosts and tunnel suffixes.
+// Local API fixtures remain useful without naming any real environment.
 const DETECT_TUNNEL_NON_PROD_QURL_ENDPOINT_HOSTS = new Set([
   'localhost',
   '127.0.0.1',
   '[::1]',
   'api.test.local',
-  'api.staging.layerv.ai',
   ...(config.DETECT_EXTRA_NON_PROD_QURL_ENDPOINT_HOSTS || []),
 ]);
 
@@ -917,7 +945,6 @@ function detectTunnelHostSuffixesForEndpoint(endpoint) {
   if (DETECT_TUNNEL_NON_PROD_QURL_ENDPOINT_HOSTS.has(host)) {
     return [
       DETECT_TUNNEL_PROD_HOST_SUFFIX,
-      ...DETECT_TUNNEL_NON_PROD_HOST_SUFFIXES,
       ...(config.DETECT_EXTRA_NON_PROD_HOST_SUFFIXES || []),
     ];
   }
@@ -1323,6 +1350,7 @@ async function detectWatermark(imageBytes, { guildId, contentType } = {}) {
  * Used for structured payloads like location data.
  */
 async function uploadJsonToConnector(jsonPayload, filename, apiKey, viewerTtlSeconds) {
+  assertViewerTtlSeconds(viewerTtlSeconds);
   filename = sanitizeFilename(filename);
   if (!apiKey && !config.QURL_API_KEY) throw new Error('QURL_API_KEY is not configured');
 
@@ -1347,7 +1375,7 @@ async function uploadJsonToConnector(jsonPayload, filename, apiKey, viewerTtlSec
 
   logger.info('Uploaded JSON to connector', {
     md5_prefix: md5Prefix(result.hash),
-    resource_id: result.resource_id,
+    resource_ref: resourceIdLogRef(result.resource_id),
   });
 
   return result;
