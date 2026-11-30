@@ -95,11 +95,15 @@ For the first Sandbox activation:
 3. Read the complete send-config counter inventory again after that drain.
    If any counter already exists, stop this first-activation procedure and
    qualify reconciliation before starting writers. Do not reset live counters.
-4. Deploy the exact qualified counter-aware image through the managed path
-   while the writer service stays at zero. Terraform ignores this service's
-   desired count, so it does not restore capacity for the operator.
-5. Verify the service points to that exact image, then restore its saved count.
-   Check every running writer image before restoring the saved scaling state.
+4. With those drain proofs recorded, complete the ready-head review and merge
+   the exact qualified head. Use its normal managed main deployment so later
+   main images also retain the counter. Keep HTTP writers at zero and scaling
+   suspended during the apply. Terraform ignores HTTP desired count and the
+   operator must restore it explicitly.
+5. Verify the HTTP service has completed its new-image deployment at zero,
+   then restore its saved count. This makes restoration a scale operation,
+   with no capacity-blind deployment left to roll back to. Check every running
+   writer image before restoring the saved scaling state.
 6. Check a new send's persisted count and recipient rows, then its retry and
    revoke behavior. Retain the stopped-task and first-counter timestamps as
    evidence that the old fleet stopped before initialization.
