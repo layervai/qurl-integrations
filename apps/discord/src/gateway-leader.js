@@ -84,6 +84,8 @@ const DEFAULT_TICK_INTERVAL_MS = 2_000;
 // takes over next tick). Makes the leader self-sufficient rather
 // than relying on the WS shim's wiring to enforce a timeout.
 const DEFAULT_INBOUND_CONNECT_TIMEOUT_MS = 5_000;
+// TODO(upstream-contract): Recheck against managed health probes after Sandbox latency tests.
+const MAX_TICK_AGE_MS = 15_000;
 
 // `manager` is conventionally the gateway-ws-shim instance (passed
 // from startHotStandby), but any object satisfying connect() +
@@ -117,8 +119,8 @@ function createGatewayLeader({
   if (!logger) throw new Error('createGatewayLeader: logger is required');
   // tickIntervalMs=0 would saturate the renew loop; negative would
   // produce surprising setTimeout behavior. Fail loud at boot.
-  if (!Number.isInteger(tickIntervalMs) || tickIntervalMs <= 0) {
-    throw new Error('createGatewayLeader: tickIntervalMs must be a positive integer');
+  if (!Number.isInteger(tickIntervalMs) || tickIntervalMs <= 0 || tickIntervalMs >= MAX_TICK_AGE_MS) {
+    throw new Error(`createGatewayLeader: tickIntervalMs must be a positive integer below ${MAX_TICK_AGE_MS}ms`);
   }
   // inboundConnectTimeoutMs=0 would race the timer against the
   // connect immediately; negative would be undefined behavior.
@@ -129,7 +131,8 @@ function createGatewayLeader({
   let heldLock = false;
   // Set true around `handleInboundHandoff`'s in-flight
   // `manager.connect()`. The watchdog observes this via
-  // `isConnecting()` and skips its own `manager.connect()` call —
+  // `isConnecting()` and skips its own `manager.connect()` call while
+  // bounding the wait with its recovery deadline —
   // a Discord WS cold-connect routinely takes 1-3 s, longer than
   // the watchdog's 1 s tick, so without this flag the two would
   // race and call `connect()` concurrently. @discordjs/ws's
@@ -143,6 +146,7 @@ function createGatewayLeader({
   // handler to never call start() again.
   let closed = false;
   let loopPromise = null;
+  let lastTickStartedAt = 0;
   let knownPeerInstanceIds = new Set();
 
   // Best-effort lock release for pushHandoff's bail-out paths. The
@@ -214,6 +218,7 @@ function createGatewayLeader({
     // diverging from the closed-sentinel invariant the rest of the
     // module enforces.
     if (closed) return;
+    lastTickStartedAt = performance.now();
     // Heartbeat write + peer-list refresh run in parallel — both are
     // independent DDB ops, neither feeds into the other. Sequencing
     // them adds ~one DDB RTT to every tick for no correctness gain.
@@ -313,6 +318,7 @@ function createGatewayLeader({
     // task.
     if (loopPromise || closed) return;
     running = true;
+    lastTickStartedAt = performance.now();
     loopPromise = loop().finally(() => { loopPromise = null; });
   }
 
@@ -429,10 +435,9 @@ function createGatewayLeader({
       //
       // Internal timeout: a hung `manager.connect()` (e.g., Discord
       // WS endpoint resolution black-holed) would otherwise pin
-      // `connecting=true` indefinitely and the watchdog would
-      // no-op every tick. Racing connect against a timer lets us
-      // throw on timeout so the caller (control-channel server)
-      // returns 500 to the active.
+      // `connecting=true` until the watchdog exits. This shorter timer
+      // returns 500 to the active while the watchdog retains its process
+      // deadline; neither path starts a second connect.
       //
       // Critical: `connecting=true` MUST stay true until the
       // UNDERLYING `manager.connect()` actually settles — not just
@@ -448,22 +453,9 @@ function createGatewayLeader({
       // returns when EITHER settles, but the flag stays held until
       // the underlying connect resolves or rejects.
       //
-      // Bounded-settlement assumption: @discordjs/ws's
-      // WebSocketManager.connect() is contracted to settle in
-      // bounded time — the shim wraps it and the underlying
-      // WebSocket has its own handshake/heartbeat timeouts. A
-      // truly-never-settling connect would pin `connecting=true`
-      // forever and the watchdog would no-op every tick, leaving
-      // a stuck standby. We trust the upstream contract here
-      // rather than racing ANOTHER timer (which would re-introduce
-      // the concurrent-connect race this guard exists to prevent).
-      // If a future @discordjs/ws version ever drops that contract,
-      // either set a hard ceiling here that accepts the concurrent
-      // risk, or wire a `manager.destroy()`-on-timeout escape in
-      // the shim layer. Tracking issue #415 covers a process-level
-      // health check (alert on `connecting=true` duration > 30s
-      // and exit(1) so ECS replaces the task) — preferred recovery
-      // over racing another timer.
+      // Keep the flag until the original connect settles; a second connect
+      // would race the same manager. The watchdog bounds a stuck flag with
+      // its process-wide recovery deadline and replaces this process.
       connecting = true;
       // `manager.connect()` is inside the try so a synchronous throw
       // (defensive — @discordjs/ws's WebSocketManager.connect contract
@@ -713,7 +705,7 @@ function createGatewayLeader({
 
   // For the connection-watchdog: when the leader is itself mid-
   // `manager.connect()` (inbound-handoff path), the watchdog must
-  // back off rather than fire its own concurrent connect.
+  // avoid concurrent connect while retaining its process-wide deadline.
   function isConnecting() {
     return connecting;
   }
@@ -722,22 +714,11 @@ function createGatewayLeader({
     return knownPeerInstanceIds.has(instanceId);
   }
 
-  // True when the tick loop has been started AND has not yet
-  // exited (loopPromise nulls itself via `.finally` when the loop
-  // returns — start-fail, stop(), or post-pushHandoff drain all
-  // clear it). Consumed by index.js's /health probe on the standby
-  // path so a standby that has no WS by design isn't reported as
-  // unhealthy.
-  //
-  // Limitation worth knowing: this is loop-exists, NOT loop-is-
-  // progressing. A tick wedged inside a hanging DDB call (lock
-  // renew, heartbeat write, peer-cache refresh) would still report
-  // healthy here. Acceptable for now — the 2 s renew + 60 s lock
-  // TTL means a hung loop loses the lock to a peer's cold-acquire
-  // within ~1 min anyway. Tracked: issue #420 (lastTickAt
-  // freshness check follow-up).
+  // Standbys have no WebSocket by design. Readiness needs a running loop
+  // and recent entry into a serialized tick, including startup grace.
+  // A monotonic clock keeps wall-clock corrections out of this deadline.
   function hasStartedTickLoop() {
-    return loopPromise !== null;
+    return loopPromise !== null && performance.now() - lastTickStartedAt <= MAX_TICK_AGE_MS;
   }
 
   return {
@@ -761,4 +742,5 @@ module.exports = {
   createGatewayLeader,
   DEFAULT_TICK_INTERVAL_MS,
   DEFAULT_INBOUND_CONNECT_TIMEOUT_MS,
+  MAX_TICK_AGE_MS,
 };
