@@ -5119,6 +5119,22 @@ describe('Connector upload-size rejection reaches Discord (#1373)', () => {
 });
 
 describe('retired location producers', () => {
+  test.each(['location', 'url', undefined])('unsupported resource type %s stops before side effects', async resourceType => {
+    const interaction = makeInteraction();
+    _test.setCooldown(interaction.user.id);
+    await expect(executeSendPipeline(interaction, makePipelineParams({ resourceType })))
+      .rejects.toThrow(`executeSendPipeline: unsupported resourceType ${String(resourceType)}`);
+    expect(interaction.editReply).toHaveBeenCalledWith(expect.objectContaining({
+      content: expect.stringContaining('Internal error — send cancelled'), components: [],
+    }));
+    expect(_test.isOnCooldown(interaction.user.id)).toBe(false);
+    expect(logger.audit).toHaveBeenCalledWith('dispatch_blocked', { reason: 'unsupported_resource_type' });
+    expect(mockDownloadAndUpload).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDb.saveSendConfig).not.toHaveBeenCalled();
+    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
+  });
+
   test('a saved Maps confirm cannot mint', async () => {
     const interaction = makeInteraction();
     await executeSendPipeline(interaction, makePipelineParams({ resourceType: 'maps', attachment: null }));
