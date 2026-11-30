@@ -58,10 +58,11 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const parser = require('@babel/parser');
+let parser;
 
 let traverse;
 beforeAll(async () => {
+  parser = await import('@babel/parser');
   ({ default: traverse } = await import('@babel/traverse'));
 });
 
@@ -815,7 +816,7 @@ describe('loadtest script — static checks on call sites no test can reach', ()
       sourceType: 'unambiguous',
     });
 
-  const ast = parseFile('scripts', 'loadtest-standalone.js');
+  let ast;
   const staticName = (node, computed) => {
     if (node.type === 'StringLiteral') return node.value;
     if (node.type === 'TemplateLiteral' && node.expressions.length === 0) {
@@ -866,6 +867,7 @@ describe('loadtest script — static checks on call sites no test can reach', ()
 
   let calleeName;
   beforeAll(() => {
+    ast = parseFile('scripts', 'loadtest-standalone.js');
     calleeName = makeCalleeName(ast);
   });
 
