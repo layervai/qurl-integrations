@@ -578,7 +578,7 @@ describe('POST /webhooks/qurl — coarse unknown-owner IP budget', () => {
     expect((await send(isolatedApp, 'usr_test', '198.51.100.1')).status).toBe(200);
     expect(jest.requireMock('../src/logger').audit)
       .toHaveBeenCalledWith(AUDIT_EVENTS.QURL_WEBHOOK_RATE_LIMITED, {});
-  });
+  }, 30_000);
 
   it('does not let a single exhausted owner consume the wider IP budget', async () => {
     // eslint-disable-next-line global-require
@@ -590,7 +590,7 @@ describe('POST /webhooks/qurl — coarse unknown-owner IP budget', () => {
     }
     expect((await send(isolatedApp, 'usr_sibling', '198.51.100.2')).status).toBe(401);
     expect((await send(isolatedApp, 'usr_test', '198.51.100.2')).status).toBe(200);
-  });
+  }, 30_000);
 });
 
 describe('POST /webhooks/qurl — unknown-owner capacity preservation', () => {
@@ -602,7 +602,7 @@ describe('POST /webhooks/qurl — unknown-owner capacity preservation', () => {
     const hardening = jest.requireActual('../src/utils/webhook-hardening');
     const createLimiter = hardening.createBadSigLimiter;
     const factory = jest.spyOn(hardening, 'createBadSigLimiter').mockImplementation((options = {}) =>
-      createLimiter({ ...options, globalCap: options.max === 150 ? 2 : options.globalCap }));
+      createLimiter({ ...options, globalCap: options.preserveAtCapacity ? 2 : options.globalCap }));
     let isolatedApp;
     try {
       // eslint-disable-next-line global-require

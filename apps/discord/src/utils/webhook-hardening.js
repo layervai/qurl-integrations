@@ -42,12 +42,13 @@ function createBadSigLimiter({
     // Skip the .filter() allocation when there's no prior entry — the
     // happy path of legit traffic never has a bad-sig history.
     shouldThrottle(ip) {
-      // Unknown-owner buckets must not evict active counters under owner rotation.
+      // At capacity, reject new unknown tuples from every IP until sweep frees space.
       if (preserveAtCapacity && attempts.size >= globalCap && !attempts.has(ip)) return true;
       const list = attempts.get(ip);
       if (!list) return false;
       return list.filter(t => t > Date.now() - windowMs).length >= max;
     },
+    // Returns max without recording when a new key is refused at capacity.
     recordBadSig(ip) {
       if (preserveAtCapacity && attempts.size >= globalCap && !attempts.has(ip)) return max;
       const now = Date.now();
