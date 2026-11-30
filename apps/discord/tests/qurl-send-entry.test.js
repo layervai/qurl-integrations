@@ -198,11 +198,11 @@ describe('handleQurlSend — slash entry', () => {
   });
 
   test.each([
-    ['@everyone', false, 'mass_mention_denied'],
+    ['@everyone', false, 'mass_mention_denied', null],
     ['@everyone', true, 'mass_mention_allowed', 2],
-    ['<@&123456789012345678>', false, 'mass_mention_denied'],
+    ['<@&123456789012345678>', false, 'mass_mention_denied', null],
     ['<@&123456789012345678>', true, 'mass_mention_allowed', 2],
-    ['<@100000000000000051>', true, null],
+    ['<@100000000000000051>', true, null, null],
     ['<@100000000000000052> @everyone', true, 'mass_mention_allowed', 3],
   ])('typed mention audit: %s allowed=%s', async (recipients, allowed, event, expandedCount) => {
     const int = makeInteraction({
