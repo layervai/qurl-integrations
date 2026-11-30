@@ -325,9 +325,10 @@ const errEnvelopeKey = "error"
 // [Handler.SetOAuthSetup]); do not add a "swap PostDM / OpenView at
 // runtime" path without that same posture.
 type Config struct {
-	AuthProvider       auth.Provider
-	SlackSigningSecret string
-	NewClient          func(apiKey string) *client.Client
+	LifecyclePurgeQueue LifecyclePurgeQueue
+	AuthProvider        auth.Provider
+	SlackSigningSecret  string
+	NewClient           func(apiKey string) *client.Client
 	// ConnectorAPIURL is the qURL platform API base including /v1. Guided
 	// tunnel setup writes it into every rendered runtime definition so sandbox
 	// installs never silently fall back to production.
@@ -576,13 +577,10 @@ type Config struct {
 	// resolve error never fails the turn.
 	ResolveChannelName ResolveChannelNameFunc
 
-	// ResolveConversationInfo resolves Slack conversation metadata for snapshot-less
-	// confirm delivery decisions. Current cards use the snapshotted Events API
-	// channel_type first, but legacy/snapshot-less G-prefixed gets can still use
-	// is_mpim to avoid minting an access link into a group DM until that surface is
-	// explicitly proven safe. Nil or lookup errors preserve the existing G-prefixed
-	// ephemeral path so private-channel approvals do not regress in installs without
-	// mpim:read; ordinary channels and 1:1 DMs do not need this lookup.
+	// ResolveConversationInfo classifies get delivery when no authoritative Events API
+	// channel_type is available. Group DMs can have C or G IDs, so only D-prefixed
+	// 1:1 DMs skip this lookup. Confirmed mpim refuses minting; nil or lookup errors
+	// preserve the existing ephemeral fallback for installs without mpim:read.
 	ResolveConversationInfo ResolveConversationInfoFunc
 
 	// ChannelMembership reports whether a user is a member of a channel
@@ -791,7 +789,8 @@ type ReactionPort interface {
 
 // Handler processes Slack events and commands.
 type Handler struct {
-	cfg Config
+	lifecycleWorkersOnce sync.Once
+	cfg                  Config
 	// now is injected so tests can pin the clock for timestamp-skew checks
 	// without touching a package global. Defaults to time.Now.
 	now func() time.Time
@@ -2024,6 +2023,7 @@ func (h *Handler) uninstallWorkspaceReply(ctx context.Context, teamID, userID st
 	// tight sync budget. h.Go is wg-tracked so shutdown waits for the purge
 	// goroutine to unwind; because the purge context derives from h.baseCtx,
 	// shutdown cancellation may abort the best-effort sweep before it completes.
+	// shortcut: slash-command disconnect cleanup remains best-effort; add a scoped durable job before extending #927 beyond lifecycle callbacks.
 	schedulePurge := func(reason string) {
 		ids := append([]string(nil), purgeWorkspaceIDs...)
 		// Capture the cutoff only after DeleteAPIKey reaches a terminal local
@@ -2041,7 +2041,7 @@ func (h *Handler) uninstallWorkspaceReply(ctx context.Context, teamID, userID st
 			}
 			for _, workspaceID := range ids {
 				purgeCtx, purgeCancel := context.WithTimeout(baseCtx, lifecyclePurgeTimeout)
-				h.purgeWorkspaceWithRetry(purgeCtx, purgeLog.With("workspace_id", workspaceID), workspaceID, purgeCutoff, purgeScopeDisconnect)
+				_ = h.purgeWorkspaceWithRetry(purgeCtx, purgeLog.With("workspace_id", workspaceID), workspaceID, purgeCutoff, purgeScopeDisconnect)
 				purgeCancel()
 			}
 		})
@@ -2556,10 +2556,12 @@ func (h *Handler) handleEvent(w http.ResponseWriter, body []byte) {
 	case env.Type == slackEnvelopeTypeEventCallback && isLifecycleEvent(&env.Event, h.cfg.SlackBotTokenRotationEnabled):
 		// App uninstall / token revoke. Routed here BEFORE handleAgentEvent
 		// because the cascade must run regardless of conversation-mode wiring
-		// (handleAgentEvent returns early when the agent is disabled). It only
-		// schedules the async purge; the 200 below is the ack Slack needs to stop
-		// retrying.
-		h.handleLifecycleEvent(&env)
+		// (handleAgentEvent returns early when the agent is disabled). Persist
+		// cleanup before the 200 below; failure must remain retryable.
+		if err := h.handleLifecycleEvent(h.baseCtx, &env); err != nil {
+			http.Error(w, "Lifecycle cleanup unavailable; retry delivery", http.StatusServiceUnavailable)
+			return
+		}
 	case env.Type == slackEnvelopeTypeEventCallback:
 		// Conversation mode. handleAgentEvent only schedules async work (or
 		// no-ops when disabled/filtered); we always ack 200 below so Slack

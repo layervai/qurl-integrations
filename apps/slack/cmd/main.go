@@ -344,6 +344,11 @@ func run() error {
 		agentLLM = buildAgentLLM()
 		agentStore = buildAgentStore(shutdownSignals.ctx)
 	}
+
+	agentStore, lifecycleQueue, err := buildLifecycleCleanup(shutdownSignals.ctx, adminStore, agentStore, agentDisabled)
+	if err != nil {
+		return err
+	}
 	logAgentSurfaceState(agentSurfaceState{
 		llmWired:              agentLLM != nil,
 		storeWired:            agentStore != nil,
@@ -371,6 +376,7 @@ func run() error {
 		SlackSigningSecret:             slackSigningSecret,
 		SlackBotTokenRotationEnabled:   slackBotTokenRotationEnabled,
 		BaseContext:                    handlerCtx,
+		LifecyclePurgeQueue:            lifecycleQueue,
 		MaxConcurrentAsync:             maxConcurrentAsync,
 		MaxConcurrentFollowupAsync:     maxConcurrentFollowupAsync,
 		MaxConcurrentFollowupGateAsync: maxConcurrentFollowupGateAsync,
@@ -480,6 +486,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("bind %s: %w", listenAddr, err)
 	}
+	handler.StartLifecyclePurgeWorkers()
 
 	shutdownDone := make(chan struct{})
 	var shutdownOnce sync.Once
@@ -1743,4 +1750,29 @@ func buildPostFeedback(userAgent string) internal.PostFeedbackFunc {
 		slog.Info("feedback delivery wired via Slack incoming webhook")
 		return newFeedbackWebhookPoster(feedbackWebhookURL, userAgent, nil)
 	}
+}
+
+func buildLifecycleCleanup(ctx context.Context, adminStore *slackdata.Store, agentStore *slackdata.AgentStore, agentDisabled bool) (*slackdata.AgentStore, internal.LifecyclePurgeQueue, error) {
+	if adminStore == nil {
+		return nil, nil, errors.New("lifecycle cleanup requires the workspace mapping and channel policy stores")
+	}
+	queue, err := internal.NewLifecyclePurgeQueue(ctx, os.Getenv("SLACK_LIFECYCLE_QUEUE_URL"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("lifecycle purge queue init: %w", err)
+	}
+	if agentStore != nil {
+		return agentStore, queue, nil
+	}
+	if !agentDisabled {
+		return nil, nil, fmt.Errorf("lifecycle cleanup requires %s", slackdata.EnvAgentStateTable)
+	}
+	table := strings.TrimSpace(os.Getenv(slackdata.EnvAgentStateTable))
+	if table == "" {
+		return nil, nil, fmt.Errorf("lifecycle cleanup requires %s", slackdata.EnvAgentStateTable)
+	}
+	cleanupClient, ok := adminStore.Client.(slackdata.AgentDynamoDBClient)
+	if !ok {
+		return nil, nil, errors.New("lifecycle cleanup DDB client cannot purge agent metadata")
+	}
+	return &slackdata.AgentStore{Client: cleanupClient, TableName: table}, queue, nil
 }
