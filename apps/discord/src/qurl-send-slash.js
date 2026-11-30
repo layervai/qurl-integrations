@@ -2962,16 +2962,16 @@ async function cleanupFreshMintedLinks(batchSends, apiKey, sendId, options = {})
   }
 }
 
+function recipientLimitMessage(remaining) {
+  return remaining > 0
+    ? `This send has room for ${remaining} more ${remaining === 1 ? 'recipient' : 'recipients'}. Choose fewer people, or create a new send.`
+    : 'This send has reached its recipient limit. Create a new send to add more people.';
+}
+
 // Handle adding new recipients to an existing send. senderDiscordId is
 // derived from originalInteraction directly so no caller can pass a
 // mismatched value and accidentally let one user add recipients to another
 // user's send.
-function recipientLimitMessage(remaining) {
-  return remaining > 0
-    ? `This send has room for ${remaining} more recipients. Choose fewer people, or create a new send.`
-    : 'This send has reached its recipient limit. Create a new send to add more people.';
-}
-
 async function handleAddRecipients(sendId, usersCollection, originalInteraction, apiKey) {
   const senderDiscordId = originalInteraction.user.id;
   const sendConfig = await db.getSendConfig(sendId, senderDiscordId);
@@ -3311,6 +3311,15 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
   try {
     await db.recordQURLSendBatch(batchSends, { requireSendConfigUnrevoked: true, maxRecipients: config.QURL_SEND_MAX_RECIPIENTS });
   } catch (err) {
+    if (err?.code === 'SEND_RECIPIENT_EXISTS') {
+      await cleanupFreshMintedLinks(batchSends, apiKey, sendId, {
+        rowsMayHavePersisted: false, reason: 'recipient_exists',
+      });
+      return {
+        msg: 'A selected person is already in this send. Choose only new recipients.',
+        newLinks: [], newRecipients: [], delivered: 0, failed: 0,
+      };
+    }
     if (err?.code === 'SEND_RECIPIENT_LIMIT') {
       await cleanupFreshMintedLinks(batchSends, apiKey, sendId, {
         rowsMayHavePersisted: false, reason: 'recipient_limit',

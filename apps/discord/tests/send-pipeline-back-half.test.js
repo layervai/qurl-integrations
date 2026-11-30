@@ -3551,6 +3551,23 @@ describe('handleAddRecipients — DB failure mid-flow', () => {
     expect(mockSendDM).not.toHaveBeenCalled();
   });
 
+  it('preserves existing recipients and revokes fresh children after a duplicate selection', async () => {
+    mockDb.getSendConfig.mockResolvedValueOnce({
+      recipient_count: 49, expires_in: '30m', attachment_url: 'https://cdn.discordapp.com/x.png',
+      attachment_name: 'x.png', attachment_content_type: 'image/png',
+    });
+    mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-new', fileBuffer: new ArrayBuffer(8) });
+    mockMintLinks.mockResolvedValueOnce([{ qurl_id: 'q_aaaaaaaaaa1', qurl_link: 'https://q.test/1', expires_at: new Date(Date.now() + 86400000).toISOString(), resource_id: 'res-new' }]);
+    mockDb.recordQURLSendBatch.mockRejectedValueOnce(Object.assign(new Error('limit'), { code: 'SEND_RECIPIENT_EXISTS' }));
+    const result = await handleAddRecipients('send-1', makeUsersCollection([
+      { id: 'u1', username: 'Alice', bot: false },
+    ]), makeInteraction(), 'apikey');
+    expect(result.msg).toContain('already in this send');
+    expect(result.newLinks).toEqual([]);
+    expect(result.newRecipients).toEqual([]);
+    expect(mockRevokeMintedLinks).toHaveBeenCalledWith('res-new', ['q_aaaaaaaaaa1'], 'apikey');
+    expect(mockSendDM).not.toHaveBeenCalled();
+  });
 
   it('aborts before DMs when recordQURLSendBatch fails (no orphan live links)', async () => {
     mockDb.getSendConfig.mockResolvedValueOnce({

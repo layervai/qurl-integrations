@@ -940,12 +940,26 @@ describe('qurl sends', () => {
     ], { requireSendConfigUnrevoked: true, maxRecipients: 50 });
     const items = ddbMock.commandCalls(TransactWriteCommand)[0].args[0].input.TransactItems;
     expect(items).toHaveLength(3);
+    expect(items.slice(1).map(item => item.Put.ConditionExpression)).toEqual([
+      'attribute_not_exists(recipient_discord_id)', 'attribute_not_exists(recipient_discord_id)',
+    ]);
     expect(items[0].Update).toEqual(expect.objectContaining({
       TableName: 'test-prefix-qurl-send-configs', Key: { send_id: 's1' },
       UpdateExpression: 'ADD recipient_count :adding',
       ConditionExpression: 'sender_discord_id = :sender AND attribute_not_exists(revoking_at) AND attribute_not_exists(revoked_at) AND recipient_count <= :remaining',
       ExpressionAttributeValues: { ':sender': 'sender', ':adding': 2, ':remaining': 48 },
     }));
+  });
+
+  test('recordQURLSendBatch: refuses an existing recipient without retrying the reservation', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: { sender_discord_id: 'sender', recipient_count: 1 } });
+    ddbMock.on(TransactWriteCommand).rejects(Object.assign(new Error('cancelled'), {
+      name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+    }));
+    await expect(store.recordQURLSendBatch([
+      { sendId: 's1', senderDiscordId: 'sender', recipientDiscordId: 'r1', resourceId: 'res', resourceType: 'file', expiresIn: '24h' },
+    ], { requireSendConfigUnrevoked: true, maxRecipients: 50 })).rejects.toMatchObject({ code: 'SEND_RECIPIENT_EXISTS' });
+    expect(ddbMock.commandCalls(TransactWriteCommand)).toHaveLength(1);
   });
 
   test('recordQURLSendBatch: reports capacity instead of revocation when another collector fills the send', async () => {

@@ -441,6 +441,7 @@ async function recordQURLSendBatch(sends, options = {}) {
       Put: {
         TableName: TABLES.qurl_sends,
         Item: qurlSendBatchItem(s, now),
+        ...(maxRecipients === undefined ? {} : { ConditionExpression: 'attribute_not_exists(recipient_discord_id)' }),
       },
     })),
   ];
@@ -463,6 +464,10 @@ async function recordQURLSendBatch(sends, options = {}) {
           }
         }
         throw new SendConfigRevokedError(failed);
+      }
+      if (maxRecipients !== undefined && err?.name === 'TransactionCanceledException'
+          && err.CancellationReasons?.slice(sendIds.length).some(reason => reason?.Code === 'ConditionalCheckFailed')) {
+        throw Object.assign(new Error('A selected recipient already belongs to this send'), { code: 'SEND_RECIPIENT_EXISTS' });
       }
       if (attempt < MAX_RETRIES && transactionWriteRetryable(err)) {
         await new Promise(resolve => setTimeout(resolve, 50 * Math.pow(2, attempt)));
