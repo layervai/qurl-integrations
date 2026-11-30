@@ -40,8 +40,9 @@ import (
 )
 
 const (
-	httpURLScheme  = "http"
-	httpsURLScheme = "https"
+	listCommandName = "list"
+	httpURLScheme   = "http"
+	httpsURLScheme  = "https"
 )
 
 // globalOpts carries flag values, injected process context, and the settings

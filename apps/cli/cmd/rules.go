@@ -36,7 +36,7 @@ func rulesCmd(opts *globalOpts) *cobra.Command {
 	command := &cobra.Command{Use: "rules", Short: "Manage access rules for future shares", Long: "Share with a default access rule or save your own. Rules work locally before account linking. Changing or deleting a saved rule leaves existing shares unchanged.", Args: noArgs, RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
 	command.AddCommand(ruleCreateCmd(opts))
 	command.AddCommand(&cobra.Command{Use: "capabilities", Short: "Report supported access rules as JSON without signing in", Args: noArgs, RunE: func(_ *cobra.Command, _ []string) error { return opts.printer().AccessRuleCapabilities() }})
-	command.AddCommand(&cobra.Command{Use: "list", Short: "List the default access rules and your saved rules", Args: noArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	command.AddCommand(&cobra.Command{Use: listCommandName, Short: "List the default access rules and your saved rules", Args: noArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return opts.printRuleStore(func(store *connectorstate.AccessRuleStore) (accessrules.Snapshot, error) {
 			return store.Snapshot(cmd.Context())
 		})
