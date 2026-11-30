@@ -44,7 +44,30 @@ describe('/qurl detect activation', () => {
       content: enabled
         ? '❌ The `image:` option is required. Re-run with an image attached.'
         : commands._test.QURL_DETECT_DISABLED_REPLY,
-      ephemeral: true,
+      flags: 64,
+    });
+  });
+});
+
+describe('qURL command data builder', () => {
+  test.each([
+    [false, false], [false, true], [true, false], [true, true],
+  ])('uses explicit map=%s and detect=%s flags', (map, detect) => {
+    withFreshEnv({ MAP_COMMAND_ENABLED: String(!map), DETECT_COMMAND_ENABLED: String(!detect) }, () => {
+      const { _test } = require('../src/commands');
+      const cfg = { MAP_COMMAND_ENABLED: map, DETECT_COMMAND_ENABLED: detect };
+      const data = _test.buildQurlCommandData(cfg).toJSON();
+      expect(data.name).toBe('qurl');
+      expect(data.options.map(option => option.name)).toEqual([
+        'send', ...(detect ? ['detect'] : []),
+        'revoke', 'help',
+      ]);
+      const send = data.options.find(option => option.name === 'send');
+      expect(send.options.map(option => option.name))
+        .toEqual(['attachment', 'recipients', 'expires-in', 'self-destruct', 'personal-message']);
+      expect(send.options[0]).toMatchObject({ name: 'attachment', type: 11, required: true });
+      expect(data.options.some(option => option.name === 'map')).toBe(false);
+      expect(_test.buildQurlCommandData(cfg).toJSON()).toEqual(data);
     });
   });
 });
