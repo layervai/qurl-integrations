@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { Page, Request } from 'playwright';
-import { attachBrowserCleanup, checkNativeCleanupConfig, observeBrowserCleanup, parseNativeCleanupConfig, nativeCleanupBundle, nativeCleanupDisposition } from '../helpers/nativeBrowserCleanup';
+import { attachBrowserCleanup, checkNativeCleanupConfig, observeBrowserCleanup, parseNativeCleanupConfig, nativeCleanupBundle, nativeCleanupDisposition, sandboxOrigins } from '../helpers/nativeBrowserCleanup';
 
 class AuthenticatedDenial extends Error {}
 const publicConfig = `const QURL_LINK_CONFIG = {
@@ -142,8 +142,11 @@ test.each(['current', 'old-flag', 'old-bundle', 'wrong-bytes'])('pre-fixture con
     process.env.QURL_NATIVE_CLEANUP_ENABLED = '1';
     process.env.QURL_NATIVE_CLEANUP_PORTAL_MODULE = module;
     process.env.QURL_NATIVE_CLEANUP_BUNDLE_SHA256 = hash;
-    process.env.MINT_API_URL = 'https://api.layerv.xyz/v1/qurls';
-    process.env.QURL_PUBLIC_CONFIG_URL = 'https://qurl.link.layerv.xyz/';
+    process.env.MINT_API_URL = 'https://api.sandbox.example.test/v1/qurls';
+    process.env.QURL_SANDBOX_API_ORIGIN = 'https://api.sandbox.example.test';
+    process.env.QURL_SANDBOX_LINK_ORIGIN = 'https://link.sandbox.example.test';
+    process.env.QURL_SANDBOX_TUNNEL_SUFFIX = '.qurl.site.sandbox.example.test';
+    process.env.QURL_PUBLIC_CONFIG_URL = 'https://link.sandbox.example.test/';
     global.fetch = jest.fn().mockResolvedValueOnce(new Response(html)).mockResolvedValueOnce(new Response(kind === 'wrong-bytes' ? 'old-sdk' : bundle));
     jest.resetModules();
     const gate = require('../helpers/nativeBrowserCleanup') as typeof import('../helpers/nativeBrowserCleanup');
@@ -190,4 +193,35 @@ test('transport, malformed, absent and successful admissions cannot substitute f
     { exchanges: 1, closed: 1, denied: 0, unresolved: 0 },
     { exchanges: 2, closed: 0, denied: 2, unresolved: 0 },
   ]) expect(nativeCleanupDisposition(result, true, false)).toBe('unresolved');
+});
+
+ test('private Sandbox origins reject missing metadata, production, and mismatched routing before a request', () => {
+  const old = { ...process.env };
+  const profile = {
+    QURL_SANDBOX_API_ORIGIN: 'https://api.sandbox.example.test',
+    QURL_SANDBOX_LINK_ORIGIN: 'https://link.sandbox.example.test',
+    QURL_SANDBOX_TUNNEL_SUFFIX: '.qurl.site.sandbox.example.test',
+    MINT_API_URL: 'https://api.sandbox.example.test/v1/qurls',
+    QURL_PUBLIC_CONFIG_URL: 'https://link.sandbox.example.test/',
+  };
+  try {
+    Object.assign(process.env, profile);
+    expect(sandboxOrigins()).toEqual({ api: profile.QURL_SANDBOX_API_ORIGIN, link: profile.QURL_SANDBOX_LINK_ORIGIN, tunnelSuffix: profile.QURL_SANDBOX_TUNNEL_SUFFIX });
+    for (const [key, value] of [
+      ['QURL_SANDBOX_API_ORIGIN', ''], ['QURL_SANDBOX_API_ORIGIN', 'https://api.layerv.ai'],
+      ['QURL_SANDBOX_API_ORIGIN', 'https://api.sandbox.example.test/path'],
+      ['QURL_SANDBOX_API_ORIGIN', 'https://user@api.sandbox.example.test'],
+      ['QURL_SANDBOX_LINK_ORIGIN', 'https://qurl.link'],
+      ['QURL_SANDBOX_LINK_ORIGIN', 'https://get.qurl.link'],
+      ['QURL_SANDBOX_TUNNEL_SUFFIX', '.qurl.site'],
+      ['QURL_SANDBOX_TUNNEL_SUFFIX', ''], ['QURL_SANDBOX_TUNNEL_SUFFIX', 'example.test'],
+      ['MINT_API_URL', 'https://other.example.test/v1/qurls'],
+      ['QURL_PUBLIC_CONFIG_URL', 'https://other.example.test/'],
+    ]) {
+      Object.assign(process.env, profile, { [key]: value });
+      if (key === 'QURL_SANDBOX_API_ORIGIN') process.env.MINT_API_URL = `${value}/v1/qurls`;
+      if (key === 'QURL_SANDBOX_LINK_ORIGIN') process.env.QURL_PUBLIC_CONFIG_URL = `${value}/`;
+      expect(() => sandboxOrigins()).toThrow();
+    }
+  } finally { process.env = old; }
 });
