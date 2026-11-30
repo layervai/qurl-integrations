@@ -1,8 +1,8 @@
 package internal
 
 import (
-	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -251,7 +251,14 @@ func TestHandleBlockActions_CreateQurlMints(t *testing.T) {
 	// Bind $prod-db → r_prod_db in C_test so the token resolves, exactly
 	// as the typed `/qurl get $prod-db` happy path does.
 	ts.seedPolicySet(t, testAdminTeamID, "C_test", "prod-db", []string{testResourceIDFix})
-	ts.addCustomer("POST", mintByTestResourcePath, func(w http.ResponseWriter, _ *http.Request) {
+	ts.addCustomer(http.MethodGet, "/v1/me/access-rules", func(http.ResponseWriter, *http.Request) {
+		t.Error("the Get button read the access rules")
+	})
+	var mint map[string]any
+	ts.addCustomer("POST", mintByTestResourcePath, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&mint); err != nil {
+			t.Errorf("decode mint body: %v", err)
+		}
 		writeCreateFixture(t, w, "https://qurl.link/btn", testResourceIDFix)
 	})
 	h := newAdminTestHandler(t, ts)
@@ -274,6 +281,10 @@ func TestHandleBlockActions_CreateQurlMints(t *testing.T) {
 	}
 	if !strings.Contains(async, "one-time use") {
 		t.Errorf("async reply missing one-time-use note: %q", async)
+	}
+	// The button takes no rule, so it keeps the default limits.
+	if mint["one_time_use"] != true || mint["expires_in"] != resourceLinkExpiry || mint["max_sessions"] != float64(resourceMaxSessions) {
+		t.Errorf("mint body = %v, want the default one-time limits", mint)
 	}
 }
 
@@ -439,37 +450,39 @@ func TestHandleBlockActions_UnknownActionIgnored(t *testing.T) {
 // parallel test reading the default. Race-safe too: the no-op path is synchronous
 // (spawns no worker), so the buffer is only ever touched on this goroutine.
 func TestHandleBlockActions_EnterPortalNoOp(t *testing.T) {
-	var logBuf bytes.Buffer
-	prevDefault := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
-	t.Cleanup(func() { slog.SetDefault(prevDefault) })
+	// The link-site unlock button of a CRID entry reply is the same kind of URL button.
+	for _, actionID := range []string{enterPortalActionID, linkSiteAccessActionID} {
+		t.Run(actionID, func(t *testing.T) {
+			logs := captureDefaultSlog(t)
 
-	ts := newAdminTestServers(t)
-	var mintHits atomic.Int32
-	ts.addCustomer("POST", mintByTestResourcePath, func(w http.ResponseWriter, _ *http.Request) {
-		mintHits.Add(1)
-		w.WriteHeader(http.StatusOK)
-	})
-	h := newAdminTestHandler(t, ts)
-	inv := newAdminSlashInvoker(t, h)
+			ts := newAdminTestServers(t)
+			var mintHits atomic.Int32
+			ts.addCustomer("POST", mintByTestResourcePath, func(w http.ResponseWriter, _ *http.Request) {
+				mintHits.Add(1)
+				w.WriteHeader(http.StatusOK)
+			})
+			h := newAdminTestHandler(t, ts)
+			inv := newAdminSlashInvoker(t, h)
 
-	// A URL button carries no value; the empty value is irrelevant — the no-op
-	// branch matches on action_id and returns before reading it.
-	body := listCreateQurlBlockActionsBody(t, testAdminTeamID, testAdminUserID, "C_test", inv.responseU.URL, enterPortalActionID, "")
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, newSignedRequest(t, pathSlackInteractions, body, body))
+			// A URL button carries no value; the empty value is irrelevant — the no-op
+			// branch matches on action_id and returns before reading it.
+			body := listCreateQurlBlockActionsBody(t, testAdminTeamID, testAdminUserID, "C_test", inv.responseU.URL, actionID, "")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, newSignedRequest(t, pathSlackInteractions, body, body))
 
-	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "{}" {
-		t.Fatalf("Enter Portal ack = %d %q, want 200 and {}", w.Code, w.Body.String())
-	}
-	if strings.Contains(logBuf.String(), "no recognized action") {
-		t.Fatalf("Enter Portal click must not fire the unrecognized-action breadcrumb; logs=%q", logBuf.String())
-	}
-	// No async worker is started for the no-op; the brief wait gives a (buggy)
-	// one a chance to fire so the negative assertion bites.
-	time.Sleep(50 * time.Millisecond)
-	if mintHits.Load() != 0 {
-		t.Errorf("Enter Portal no-op must not reach the mint (hits = %d)", mintHits.Load())
+			if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "{}" {
+				t.Fatalf("URL button ack = %d %q, want 200 and {}", w.Code, w.Body.String())
+			}
+			if logs.contains("no recognized action") {
+				t.Fatal("URL button click must not fire the unrecognized-action breadcrumb")
+			}
+			// No async worker is started for the no-op; the brief wait gives a (buggy)
+			// one a chance to fire so the negative assertion bites.
+			time.Sleep(50 * time.Millisecond)
+			if mintHits.Load() != 0 {
+				t.Errorf("URL button no-op must not reach the mint (hits = %d)", mintHits.Load())
+			}
+		})
 	}
 }
 
@@ -584,4 +597,91 @@ func TestHandleList_PrimaryCreateScopedToAdminRows(t *testing.T) {
 			t.Errorf("Create qURL accessory missing on create-only row: %v", vals)
 		}
 	})
+}
+
+func TestHandleList_TunnelTokenShadowedByChannelAlias(t *testing.T) {
+	const slugID, boundID = "r_slug_docs", "r_bound_docs"
+	for _, tc := range []struct {
+		name      string
+		alternate bool
+	}{{"no safe alias", false}, {"safe alternate alias", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newAdminTestServers(t)
+			ts.seedAdmin(t)
+			bindings := map[string]string{"docs": boundID}
+			if tc.alternate {
+				bindings["kb"] = slugID
+			}
+			policy := seedChannelPolicySet(testAdminTeamID, "C_test", "", []string{slugID, boundID})
+			policy[fAttrAliasBindings] = seedChannelPolicyAliasBindings(testAdminTeamID, "C_test", bindings)[fAttrAliasBindings]
+			ts.ddb.seedItem(t, ts.tableNames.channelPolicy, policy)
+			ts.addCustomer("GET", "/v1/resources", func(w http.ResponseWriter, _ *http.Request) {
+				writeResourceListFixture(t, w, []map[string]any{
+					{testKeyResourceID: slugID, testKeyType: client.ResourceTypeTunnel, testKeySlug: "docs", testKeyDescription: "Original tunnel"},
+					{testKeyResourceID: boundID, testKeyType: client.ResourceTypeTunnel, testKeyDescription: "Channel alias target"},
+				}, "", false)
+			})
+			h := newAdminTestHandler(t, ts)
+			inv := newAdminSlashInvoker(t, h)
+			if status, _ := inv.invokeAdmin("list", testAdminTeamID, testAdminUserID); status != http.StatusOK {
+				t.Fatal(status)
+			}
+			body := inv.captured.waitForBody(t, 2*time.Second)
+			values := createQurlButtonValues(t, parseSlackBlocks(t, body))
+			want := []string{"docs"}
+			if tc.alternate {
+				want = append(want, "kb")
+			}
+			if fmt.Sprint(values) != fmt.Sprint(want) {
+				t.Fatalf("buttons=%v, want %v", values, want)
+			}
+			for _, token := range values {
+				got, err := h.resolveTokenForGet(t.Context(), slog.Default(), testAdminTeamID, "C_test", testAdminUserID, token)
+				expected := boundID
+				if token == "kb" {
+					expected = slugID
+				}
+				if err != nil || got != expected {
+					t.Fatalf("get %s = %s, %v; want %s", token, got, err, expected)
+				}
+			}
+			for _, rawBlock := range parseSlackBlocks(t, body) {
+				block, _ := rawBlock.(map[string]any)
+				text, _ := block["text"].(map[string]any)
+				value, _ := text["text"].(string)
+				if strings.Contains(value, "Original tunnel") && (strings.Contains(value, "*`$docs`*") || !strings.Contains(value, "cannot select this resource here")) {
+					t.Fatalf("section advertises the shadowed token: %s", value)
+				}
+			}
+			fallback := parseSlackText(t, body)
+			if !strings.Contains(fallback, "cannot select this resource here") {
+				t.Fatalf("missing collision guidance: %s", fallback)
+			}
+			if strings.Contains(fallback, "• `$docs` — Original tunnel") {
+				t.Fatalf("fallback advertises shadowed tunnel: %s", fallback)
+			}
+		})
+	}
+}
+
+func TestHandleList_AliasSnapshotFailureDoesNotAdvertiseTokens(t *testing.T) {
+	ts := newAdminTestServers(t)
+	ts.seedAdmin(t)
+	ts.seedChannelExposure(t, testAdminTeamID, "C_test", testListResIDProdDB)
+	var listCalls atomic.Int32
+	ts.addCustomer("GET", "/v1/resources", func(w http.ResponseWriter, _ *http.Request) {
+		listCalls.Add(1)
+		writeResourceListFixture(t, w, []map[string]any{{testKeyResourceID: testListResIDProdDB, testKeyType: client.ResourceTypeTunnel, testKeySlug: "docs"}}, "", false)
+	})
+	// Let the scope read succeed, then fail the alias snapshot read.
+	ts.ddb.SetGetItemErrAfter(ts.tableNames.channelPolicy, 1, errors.New("alias snapshot unavailable"))
+	h := newAdminTestHandler(t, ts)
+	inv := newAdminSlashInvoker(t, h)
+	_, _, reply := inv.invokeAdminAsync("list", testAdminTeamID, testAdminUserID)
+	if listCalls.Load() != 1 {
+		t.Fatalf("scope failed before resource listing: calls=%d", listCalls.Load())
+	}
+	if !strings.Contains(reply, serviceUnreachableMessage) {
+		t.Fatalf("unverified alias snapshot rendered: %s", reply)
+	}
 }

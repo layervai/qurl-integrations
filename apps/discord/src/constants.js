@@ -20,9 +20,9 @@ const RESOURCE_TYPES = {
 };
 
 // Trust signals surfaced on the per-recipient DM embed (sender provenance
-// + "is this real?" verify path). The destination domain in the footer
-// mirrors the host of the minted qURL — keep in lockstep with whatever
-// host qurl-service returns from POST /v1/qurls. The landing URL is the
+// + "is this real?" verify path). DESTINATION_DOMAIN is the footer fallback
+// for embeds without a minted link. Linked embeds
+// derive their destination host from the link. The landing URL is the
 // public brand page first-time recipients can hit to verify qURL is a
 // real service before clicking Step Through.
 //
@@ -32,16 +32,6 @@ const RESOURCE_TYPES = {
 // real?", not "is this tenant real?"; routing through the canonical
 // brand page is the correct trust signal regardless of which host
 // served the link.
-//
-// TODO(branded-domain) — tracked: layervai/qurl-integrations#383
-// DESTINATION_DOMAIN is a brand-default literal. qurl-service already
-// supports a `branded_domain` concept (tenant-custom hosts on minted
-// links — see qurl-service api.gen.go). Discord doesn't consume that
-// field today, but the moment it does, the footer "opens qurl.link"
-// becomes factually wrong while Step Through opens e.g.
-// `door.acme.com`. When qurl-integrations starts honoring
-// branded_domain in the minted-link response, derive the footer text
-// from link.qurlLink's host rather than this literal.
 const TRUST = {
   LANDING_URL: 'https://layerv.ai/qurl/',
   DESTINATION_DOMAIN: 'qurl.link',
@@ -66,7 +56,8 @@ const ROLE_COLORS = {
 const TIMEOUTS = {
   BUTTON_INTERACTION: 60000,  // 1 minute
   DEFER_REPLY: 3000,          // 3 seconds
-  QURL_REVOKE_WINDOW: 900000, // 15 minutes - button stays active, /qurl revoke works forever
+  // TODO(upstream-contract): Discord tokens last 15m; collectors subtract age and close headroom.
+  QURL_REVOKE_WINDOW: 900000, // /qurl revoke remains available after this token expires
 };
 
 // Limits
@@ -97,19 +88,14 @@ function ddbSendConfigGuardFitsTransaction(sends = []) {
 // Keep in sync with Discord's own 25MB attachment limit.
 const MAX_FILE_SIZE = 25 * 1024 * 1024;
 
-// TODO(upstream-contract): max access tokens the qURL API allows per resource.
-// Draining the pool means a new resource (re-upload) is needed for a fresh
-// one; exceeding it comes back as connector.js's `quota_exceeded` apiCode.
-//
-// The cap is qurl-service's and we do not control it, so nothing here fails
-// loudly if it moves — a smaller cap turns mintLinksInBatches' later batches
-// into quota errors mid-send, a larger one leaves us re-uploading more often
-// than we need to. Lives here rather than in commands.js so the send pipeline
-// and scripts/loadtest-standalone.js read one value: commands.js cannot be
-// required from a standalone script (it pulls in ./store, which throws
-// without DDB_TABLE_PREFIX), and a copy in the script had no way to notice
-// this one moving.
-const TOKENS_PER_RESOURCE = 10;
+// Shared with the standalone load test, which cannot import commands.js without a store.
+// Bound each connector mint request; this is not a per-resource quota.
+const MINT_BATCH_SIZE = 10;
+// TODO(upstream-contract): shared SDK/connector child-revoke request cap.
+// Connector revoke chunks must never exceed this SDK cap.
+const REVOKE_BATCH_MAX_IDS = 10;
+// TODO(upstream-contract): Connector POST /api/revoke_links accepts 10 ids.
+const REVOKE_CHILD_BATCH_SIZE = 10;
 // Over-minted children beyond the requested count that mint-failure
 // compensation still revokes (commands.js 2xx path and connector.js non-2xx
 // partial path); further overflow ids are only logged for reconciliation.
@@ -126,15 +112,6 @@ const DISCORD_MEMBERS_PAGE_SIZE = 1000;
 // Discord's per-guild ceiling (~1M) means an upstream bug is returning
 // steady-state full pages without advancing the `after` cursor.
 const PREWARM_MAX_PAGES = 1000;
-
-// Fraction of `effectiveGuildMemberCount` the cache must reach for
-// `/unlinked` to consider its member set complete. Below this we
-// surface a degraded-API message instead of reporting "all linked" —
-// mid-pagination failures (e.g. 429 on page 6 of 12) otherwise leave
-// a non-empty but incomplete cache that would silent-false-positive.
-// 0.9 absorbs `approximateMemberCount` drift in either direction
-// without letting a substantive shortfall through.
-const UNLINKED_CACHE_COMPLETENESS_THRESHOLD = 0.9;
 
 // GitHub event actions we care about
 const GITHUB_ACTIONS = {
@@ -181,20 +158,31 @@ const LOG_EVENTS = Object.freeze({
 // Justin's review comment on infra repo #309.
 //
 // SECRETS CONTRACT: callers SHOULD pass only non-sensitive meta values
-// from a small, pre-vetted vocabulary: `send_id`, `kind`, `count`,
-// `expires_in`, `api_code`, `success`, `total`. logger.audit()
+// from a small, pre-vetted vocabulary: `send_id`, `kind`, `count`, `operation`,
+// `expires_in`, `api_code`, `success`, `total`, `active_file_sends`,
+// `max_concurrent`. logger.audit()
 // defends in two layers if a caller still slips a secret-shaped key
 // in (top-level OR nested):
 //   1. The value is redacted to '[REDACTED]' in the emitted payload.
 //   2. A CloudWatch-visible `console.error` line names the offending
-//      key so the call site is grep-able from the dashboard.
+//      keys without copying the caller event or values. Event metadata
+//      remains in the structured audit record; cross-stream order is not guaranteed.
 // Sibling keys are unaffected, so legitimate dimensions still flow.
 // Detection uses an EXACT-MATCH set (AUDIT_SECRET_KEYS in logger.js),
 // not the top-level logger's substring-based REDACT_SUBSTRINGS — that
 // way `tokens_minted` / `token_count` / similar legitimate dimensions
 // don't trigger false-positive redactions. The substring approach
 // would have made the redaction unsafe; exact-match makes it safe.
+// Event names must be primitive strings. The logger reserves invalid_audit_event
+// and audit_serialization_failed for faults; query $.audit.event for these
+// records. Neither fault record copies the original event or exception text.
 const AUDIT_EVENTS = {
+  // Query-only typed @everyone denials and actual cache expansions at parse time,
+  // not dispatch receipts. Allowed empty/all-bot/cap-full attempts emit neither.
+  // expanded_count is the capped total parsed candidate count, including mixed mentions.
+  // Actor/guild/channel IDs are query context, never metric dimensions; no filter required.
+  MASS_MENTION_ALLOWED: 'mass_mention_allowed',
+  MASS_MENTION_DENIED: 'mass_mention_denied',
   // UPLOAD_SUCCESS fires after upload + mintLinksInBatches + sufficiency
   // check all succeed — i.e. when the send is fully prepared and ready
   // to dispatch. It's not just the connector POST. Name is kept literal
@@ -210,8 +198,23 @@ const AUDIT_EVENTS = {
   // from handleAddRecipients on a sendConfig that has both file +
   // location.
   UPLOAD_SUCCESS: 'upload_success',
+  // Entry or atomic slot-claim rejection, once per attempt (including retries).
+  // Payload counts are forensic only; the paired alarm counts both gates together.
+  // TODO(upstream-contract): paired UploadRejectedCapacityCount filter in infra.
+  UPLOAD_REJECTED_CAPACITY: 'upload_rejected_capacity',
+  SEND_CONFIRM_OPENED: 'send_confirm_opened',
+  SEND_CONFIRM_CANCELLED: 'send_confirm_cancelled',
+  SEND_CONFIRM_PICKED: 'send_confirm_picked',
+  // Failed pre-DM record writes; link_count counts attempts, not confirmed orphans.
+  // TODO(upstream-contract): SendPersistFailed filters this exact event/agent pair.
+  PERSIST_FAILED: 'persist_failed',
+  // TODO(upstream-contract): ConnectorNoResourceId matches this event/agent after producer rollout.
+  CONNECTOR_NO_RESOURCE_ID: 'connector_no_resource_id',
   DISPATCH_SENT: 'dispatch_sent',
   DISPATCH_FAILED: 'dispatch_failed',
+  // One rejected batch before upload/DM work; multiple invalid fields count once.
+  // TODO(upstream-contract): DispatchBlocked matches this exact event/agent pair.
+  DISPATCH_BLOCKED: 'dispatch_blocked',
   // DISPATCH_SENT_NO_REFS fires when sendDM resolved ok:true but the
   // channelId / messageId came back missing — the audit-vs-DDB
   // divergence persistDispatchResult records as `failed`. Distinct
@@ -227,11 +230,11 @@ const AUDIT_EVENTS = {
   // a canary for an oncall-relevant DDB issue separate from the
   // dispatch-success-rate signal — should always read zero.
   DISPATCH_PERSIST_FAILED: 'dispatch_persist_failed',
-  // REVOKE_SUCCESS fires when at least one per-link delete succeeded;
-  // REVOKE_FAILED fires when every per-link delete threw (success === 0
-  // && total > 0). When total === 0 (nothing to revoke — already-revoked
-  // or unknown sendId) neither event fires. Splitting the two stops a
-  // dashboard from counting all-failed revokes as successes.
+  // REVOKE_SUCCESS requires every recorded child to be confirmed revoked.
+  // REVOKE_FAILED includes partial failures and unresolvable recipient rows.
+  // Counts are per resource: a shared resource succeeds only if all its
+  // bounded child groups succeed. Recipient outcomes remain separate.
+  // An empty send emits neither event; partial revokes stay retryable.
   REVOKE_SUCCESS: 'revoke_success',
   REVOKE_FAILED: 'revoke_failed',
 
@@ -294,6 +297,14 @@ const AUDIT_EVENTS = {
   // predicate (#210 backed out the false-positive on idle bots). Don't
   // alarm on activity_age_ms; alarm on missing healthy emissions.
   GATEWAY_HEARTBEAT_UNHEALTHY: 'gateway_heartbeat_unhealthy',
+  GATEWAY_DISPATCH_PROBE_OK: 'gateway_dispatch_probe_ok',
+  GATEWAY_DISPATCH_PROBE_MISSED: 'gateway_dispatch_probe_missed',
+  GATEWAY_DISPATCH_PROBE_UNAVAILABLE: 'gateway_dispatch_probe_unavailable',
+  GATEWAY_DISPATCH_PROBE_ERROR: 'gateway_dispatch_probe_error',
+
+  // No identity metadata: count fresh foreign-writer replacements after startup.
+  // TODO(upstream-contract): paired GatewayInstanceIdCollision filter/alarm in infra.
+  GATEWAY_INSTANCE_ID_COLLISION: 'gateway_instance_id_collision',
 
   // Bot added/removed from a guild. Single emission on the
   // guildCreate / guildDelete event. `guild_id` is in the payload
@@ -417,7 +428,7 @@ const AUDIT_EVENTS = {
   //                   posture as FLOW_CREATED.
   FLOW_TRANSITION: 'flow_transition',
 
-  // Emitted on every explicit deleteFlow() call — flow numerator for
+  // Emitted on ordinary explicit deleteFlow() calls — flow numerator for
   // the "Flow continuity" SLI (completed_flows). TTL-reaped flows do
   // NOT emit this event; the SLI math relies on that asymmetry to
   // identify silent drops (FLOW_CREATED count minus FLOW_DELETED
@@ -437,6 +448,10 @@ const AUDIT_EVENTS = {
   //               sustained 'abort' rate indicates a UX problem.
   //   - `flow_id`: HIGH-cardinality. Forensic-query ONLY.
   FLOW_DELETED: 'flow_deleted',
+
+  // Expired-only recovery removes a row without marking its abandoned flow complete.
+  // Same payload as FLOW_DELETED; native DynamoDB TTL deletion emits no audit.
+  FLOW_REAPED: 'flow_reaped',
 
   // Emitted when a request to a dependency returns 401 or 403 — catches
   // rotation drift (qurl-service API key, GitHub App token, etc.) that
@@ -468,7 +483,7 @@ const AUDIT_EVENTS = {
   DEPENDENCY_AUTH_FAILURE: 'dependency_auth_failure',
 
   // Emitted by setGuildApiKey when a successful guild setup (OAuth callback or
-  // `/qurl setup` paste) rebinds an existing guild to a different configured_by
+  // `/qurl-admin setup` paste) rebinds an existing guild to a different configured_by
   // admin. TODO(upstream-contract): keep the infra repo's
   // qurl_setup_admin_changed CloudWatch filter/alarm in sync with this string
   // (pinned literally in ddb-store.test.js). Scope: an administrator change
@@ -534,7 +549,7 @@ const AUDIT_EVENTS = {
   // Per-row decrypt failure during scanGuildSubscriptions. Sustained
   // rate = KMS key rotation drift, partial migration, or manual DDB
   // tamper — a guild's secret is unrecoverable from the cache until
-  // re-encrypted via backfill or /qurl setup.
+  // re-encrypted via backfill or /qurl-admin setup.
   QURL_WEBHOOK_CACHE_ROW_DECRYPT_FAIL: 'qurl_webhook_cache_row_decrypt_fail',
   // Mass-decrypt-fail escalation. Fires once per scan when >50% of
   // provisioned rows fail decrypt (min 3 rows). Distinguishes a KMS-
@@ -596,14 +611,12 @@ const AUDIT_EVENTS = {
   // it does NOT split on `reason`, because a systemic outage can be a 4xx
   // (the 2026-05-13 incident was a sub-floor-session_duration 400) — and
   // pages on a sustained spike. `reason`/`kind` are forensic + dashboard
-  // dimensions, not the alarm gate. `quota_exceeded` — the one genuinely
-  // high-volume normal condition (a viral upload hitting the per-qURL token
-  // quota) — is skipped at source below, so it can't inflate the metric.
+  // dimensions, not the alarm gate. User-resolvable `quota_exceeded` failures
+  // are skipped at source so account limits cannot inflate the outage metric.
   //
   // Everything else emits, by design. Other "expected, user-recoverable"
   // conditions — an expired Discord CDN URL (Add Recipients on a >24h-old
-  // send) or per-resource pool exhaustion (429, which mintLinksInBatches
-  // auto-handles via re-upload) — are RARE at the catch, so the alarm's
+  // send) or temporary throttling (429) — are RARE at the catch, so the alarm's
   // sustained threshold absorbs them; they are NOT skipped at source.
   // A source-side message/phase-based skip was tried for CDN-expiry and
   // removed: it kept mis-bucketing real connector 403/auth outages as
@@ -649,7 +662,7 @@ const AUDIT_EVENTS = {
   //                            abuse signal; the one rejection that keeps
   //                            the cooldown). No connector call.
   //   - `result: 'unconfigured'` — the guild has no qURL API key (no
-  //                            /qurl setup). No connector call.
+  //                            /qurl-admin setup). No connector call.
   //   - `result: 'rate_limited'` — the connector 429'd this guild (an abuse
   //                            signal that KEEPS the cooldown, mirroring
   //                            'rejected'); the connector call was throttled.
@@ -702,7 +715,7 @@ const GATEWAY_DISPATCH_TYPES = Object.freeze({
 // qurl-service subscription description (`via=<value>`; the backfill script
 // writes its own `via=backfill-script`). Renaming a value forks both. An enum
 // so a typo cannot silently split a grouping. OAUTH deliberately covers both
-// /oauth/qurl/callback entries (`/qurl setup` and the install link): the signed
+// /oauth/qurl/callback entries (`/qurl-admin setup` and the install link): the signed
 // state carries no stage marker.
 const SETUP_VIA = Object.freeze({
   OAUTH: 'oauth',
@@ -728,7 +741,10 @@ const LOG_KINDS = Object.freeze({
   UNHANDLED_REJECTION: 'unhandledRejection',
 });
 
+const GUILD_WEBHOOK_PENDING_NOTICE = 'View counting is not fully set up yet. Views may update more slowly. Run /qurl-admin setup again if this continues.';
+
 module.exports = {
+  GUILD_WEBHOOK_PENDING_NOTICE,
   COLORS,
   RESOURCE_TYPES,
   DM_STATUS,
@@ -739,12 +755,13 @@ module.exports = {
   ddbSendConfigGuardActionCount,
   ddbSendConfigGuardFitsTransaction,
   MAX_FILE_SIZE,
-  TOKENS_PER_RESOURCE,
+  MINT_BATCH_SIZE,
+  REVOKE_BATCH_MAX_IDS,
+  REVOKE_CHILD_BATCH_SIZE,
   MAX_OVERFLOW_REVOKE_IDS,
   MAX_CONCURRENT_MONITORS,
   DISCORD_MEMBERS_PAGE_SIZE,
   PREWARM_MAX_PAGES,
-  UNLINKED_CACHE_COMPLETENESS_THRESHOLD,
   GITHUB_ACTIONS,
   GOOD_FIRST_ISSUE_PATTERNS,
   LOG_EVENTS,

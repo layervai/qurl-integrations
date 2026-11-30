@@ -13,7 +13,9 @@ test.each(['mint', 'readback', 'retry-readback', 'cleanup', 'browser'])('URL-tar
       '--config', resolve(__dirname, '../jest.config.js'), '--runTestsByPath',
       resolve(__dirname, '../tests/url-target-one-time.test.ts'), '--runInBand', '--reporters=default',
       `--setupFilesAfterEnv=${resolve(__dirname, 'fixtures/url-target-failure.cjs')}`], {
-      env: { ...process.env, QURL_NATIVE_CLEANUP_ENABLED: '1', MINT_API_URL: 'https://api.layerv.xyz/v1/qurls',
+      env: { ...process.env, QURL_NATIVE_CLEANUP_ENABLED: '1', MINT_API_URL: 'https://api.sandbox.example.test/v1/qurls',
+        QURL_SANDBOX_API_ORIGIN: 'https://api.sandbox.example.test', QURL_SANDBOX_LINK_ORIGIN: 'https://link.sandbox.example.test',
+        QURL_SANDBOX_TUNNEL_SUFFIX: '.qurl.site.sandbox.example.test', QURL_PUBLIC_CONFIG_URL: 'https://link.sandbox.example.test/',
         QURL_API_KEY: 'not-a-real-key', QURL_OWNERSHIP_RECEIPTS: journal, QURL_TEST_FAILURE: mode, QURL_TEST_NETWORK: network },
       encoding: 'utf8', timeout: 30_000,
     });
