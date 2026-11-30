@@ -6854,14 +6854,27 @@ async function handleConfirmNoteModal(interaction, { flow_id, row }) {
       flags: MessageFlags.Ephemeral,
     }).catch(logIgnoredDiscordErr);
   }
-  if (result.result === 'conflict') {
-    return refreshConflictedConfirmCard(interaction, flow_id, row);
-  }
-  if (result.result === 'not_found') {
-    return interaction.editReply({
-      content: 'This send expired — re-run the command.',
-      components: [],
-    }).catch(logIgnoredDiscordErr);
+  if (result.result === 'conflict' || result.result === 'not_found') {
+    if (result.result === 'conflict') {
+      await refreshConflictedConfirmCard(interaction, flow_id, row).catch(logIgnoredDiscordErr);
+    } else {
+      await interaction.editReply({
+        content: 'This send expired — re-run the command.',
+        components: [],
+      }).catch(logIgnoredDiscordErr);
+    }
+    if (!personalMessageRaw) return undefined;
+    const recovery = {
+      content: `Your typed note (copy and paste it when you retry):\n\`\`\`\n${rawCapped}\n\`\`\``,
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    };
+    // A fence in the note would change its rendered text; a private file keeps it exact.
+    if (rawCapped.includes('```')) {
+      recovery.content = 'Your typed note is attached. Copy and paste it when you retry.';
+      recovery.files = [new AttachmentBuilder(Buffer.from(rawCapped, 'utf8'), { name: 'note.txt' })];
+    }
+    return interaction.followUp(recovery).catch(logIgnoredDiscordErr);
   }
   return rerenderConfirmCard(interaction, flow_id, newPayload);
 }
