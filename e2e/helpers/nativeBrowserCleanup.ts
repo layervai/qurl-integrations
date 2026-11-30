@@ -25,6 +25,23 @@ export interface NativeCleanupResult {
 }
 let configured: Promise<CleanupConfig> | undefined;
 
+/** Private fixture metadata pins the test API, link site and tunnel suffix. */
+export function sandboxOrigins(): { api: string; link: string; tunnelSuffix: string } {
+  const api = new URL(process.env.QURL_SANDBOX_API_ORIGIN ?? '');
+  const link = new URL(process.env.QURL_SANDBOX_LINK_ORIGIN ?? '');
+  for (const value of [api, link]) {
+    if (value.protocol !== 'https:' || value.username || value.password || value.port ||
+        value.href !== `${value.origin}/`) throw new Error('Explicit Sandbox HTTPS origins required');
+  }
+  const tunnelSuffix = process.env.QURL_SANDBOX_TUNNEL_SUFFIX ?? '';
+  if (api.hostname === 'api.layerv.ai' || link.hostname === 'qurl.link' || link.hostname.endsWith('.qurl.link') ||
+      tunnelSuffix === '.qurl.site' ||
+      !/^\.[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(tunnelSuffix) ||
+      process.env.MINT_API_URL !== `${api.origin}/v1/qurls` ||
+      process.env.QURL_PUBLIC_CONFIG_URL !== `${link.origin}/`) throw new Error('Sandbox fixture profile mismatch');
+  return { api: api.origin, link: link.origin, tunnelSuffix };
+}
+
 /** The workflow supplies a resolved PUBLIC package export from its pinned build. */
 export async function checkNativeCleanupConfig(): Promise<void> {
   if (process.env.QURL_NATIVE_CLEANUP_ENABLED !== '1') return;
@@ -36,18 +53,18 @@ async function cleanupConfig(): Promise<CleanupConfig> {
 }
 async function loadCleanupConfig(): Promise<CleanupConfig> {
   try {
-    if (process.env.MINT_API_URL !== 'https://api.layerv.xyz/v1/qurls' ||
-        process.env.QURL_PUBLIC_CONFIG_URL !== 'https://qurl.link.layerv.xyz/') throw new Error();
+    const publicConfigURL = `${sandboxOrigins().link}/`;
     const modulePath = process.env.QURL_NATIVE_CLEANUP_PORTAL_MODULE;
     if (!modulePath || !isAbsolute(modulePath)) throw new Error();
-    const sdk = require(modulePath) as PortalSDK;
+    // Jest's loader cannot bridge the SDK's CJS export to its ESM crypto dependencies.
+    const sdk = process.getBuiltinModule('module').createRequire(modulePath)(modulePath) as PortalSDK;
     if (typeof sdk.observeQurlV2SessionCleanup !== 'function' || typeof sdk.ServerDenyError !== 'function') throw new Error();
-    const html = (await readPublicBody(process.env.QURL_PUBLIC_CONFIG_URL)).toString('utf8');
+    const html = (await readPublicBody(publicConfigURL)).toString('utf8');
     const config = parseNativeCleanupConfig(html);
     const expected = process.env.QURL_NATIVE_CLEANUP_BUNDLE_SHA256;
     if (!expected || !/^[0-9a-f]{64}$/.test(expected)) throw new Error();
     const script = nativeCleanupBundle(html, expected);
-    const bundle = await readPublicBody(new URL(script.path, process.env.QURL_PUBLIC_CONFIG_URL).toString());
+    const bundle = await readPublicBody(new URL(script.path, publicConfigURL).toString());
     if (createHash('sha256').update(bundle).digest('hex') !== expected ||
         'sha384-' + createHash('sha384').update(bundle).digest('base64') !== script.integrity) throw new Error();
     return {

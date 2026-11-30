@@ -64,6 +64,9 @@ async function processJob(original) {
     if (!claim) {
       return db.finishCredentialCleanup(job, 'retry', 'references_or_migration_pending');
     }
+    if (claim === 'referenced' && job.reason === 'unlinked_webhook') {
+      return db.finishCredentialCleanup(job, 'manual', 'shared_webhook_reconciliation');
+    }
     if (claim === true) {
       await deleteSubscription({ apiEndpoint: config.QURL_ENDPOINT.replace(/\/+$/, ''), apiKey, webhookId: job.webhook_id });
       await db.completeWebhookCleanup(job);
