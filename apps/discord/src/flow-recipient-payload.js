@@ -4,8 +4,9 @@ const RECIPIENT_SET_FIELD = '__qurl_recipient_set';
 function readFlowRecipients(payload) {
   if (Object.hasOwn(payload, RECIPIENT_SET_FIELD)) throw new TypeError('Flow recipients must be hydrated before use');
   if (Object.hasOwn(payload, 'recipients')) {
-    if (!Array.isArray(payload.recipients) || payload.recipients.some(recipient => !recipient
-        || typeof recipient.id !== 'string' || !recipient.id || typeof recipient.alias !== 'string')) {
+    // findIndex checks sparse slots that JSON would turn into null.
+    if (!Array.isArray(payload.recipients) || payload.recipients.findIndex(recipient => !recipient
+        || typeof recipient.id !== 'string' || !recipient.id || typeof recipient.alias !== 'string') !== -1) {
       throw new TypeError('Flow recipients must be an array of id/alias objects');
     }
     return payload.recipients;

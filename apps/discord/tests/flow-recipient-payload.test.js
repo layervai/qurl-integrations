@@ -18,6 +18,13 @@ test.each([null, {}, [null], [{ id: '', alias: 'Alice' }], [{ id: 'one' }]])('ma
   expect(() => readFlowRecipients({ ...legacy, recipients: value })).toThrow(TypeError);
 });
 
+test('sparse canonical recipients are rejected before serialization', () => {
+  const sparse = new Array(2);
+  sparse[1] = recipients[0];
+  expect(() => withFlowRecipients({}, sparse)).toThrow(TypeError);
+  expect(() => readFlowRecipients({ recipients: sparse })).toThrow(TypeError);
+});
+
 test('new and repicked legacy flows write canonical recipients without parallel fields', () => {
   for (const payload of [{ note: 'kept' }, { ...legacy, note: 'kept' }]) {
     expect(withFlowRecipients(payload, recipients)).toEqual({ note: 'kept', recipients });
