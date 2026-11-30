@@ -6,14 +6,16 @@ import { checkOwnershipConfig } from '../helpers/tunnelView';
 import { getLinkStatus, StatusCheckError } from '../helpers/qurl-api';
 import { fetchWithTransientRetry } from '../helpers/http';
 import { resolveUrlTargetViaQurlLink } from '../helpers/urlTargetView';
+import { sandboxOrigins } from '../helpers/nativeBrowserCleanup';
 
-const api = 'https://api.layerv.xyz/v1/qurls';
+const api = process.env.MINT_API_URL ?? '';
 const suite = process.env.QURL_NATIVE_CLEANUP_ENABLED === '1' ? describe : describe.skip;
 suite('URL-target one-use', () => {
   const tracked = trackedQurlResources({ MINT_API_URL: api, QURL_API_KEY: process.env.QURL_API_KEY ?? '' });
   let configured = false;
   let mintAttempted = false;
   let fixtureBound = false;
+  let origins: ReturnType<typeof sandboxOrigins>;
   function journal(record: Record<string, unknown>): void {
     appendFileSync(process.env.QURL_OWNERSHIP_RECEIPTS!, JSON.stringify({
       ...record, observed_at: new Date().toISOString(),
@@ -21,7 +23,8 @@ suite('URL-target one-use', () => {
   }
 
   beforeAll(async () => {
-    if (process.env.MINT_API_URL !== api || process.env.QURL_NATIVE_CLEANUP_ENABLED !== '1') {
+    origins = sandboxOrigins();
+    if (process.env.QURL_NATIVE_CLEANUP_ENABLED !== '1') {
       throw new Error('URL-target one-use test requires the reviewed Sandbox ownership/cleanup configuration');
     }
     await checkOwnershipConfig();
@@ -46,7 +49,7 @@ suite('URL-target one-use', () => {
     const browser = await chromium.launch({ headless: true });
     try {
       const nonce = randomUUID();
-      const target = `https://api.layerv.xyz/health?_e2e_nonce=${nonce}`;
+      const target = `${origins.api}/health?_e2e_nonce=${nonce}`;
       journal({ event: 'owned_url_target_mint_intent', nonce, target_url: target });
       mintAttempted = true;
       // Raw calls retain policy and target binding fields omitted by the shared helpers.
@@ -87,7 +90,7 @@ suite('URL-target one-use', () => {
       let parsed: URL;
       try { parsed = new URL(link); }
       catch { throw new Error('URL-target fixture returned an invalid link'); }
-      expect(parsed.origin).toBe('https://qurl.link.layerv.xyz');
+      expect(parsed.origin).toBe(origins.link);
       expect(parsed.username + parsed.password).toBe('');
       expect(Number.isFinite(Date.parse(expires_at))).toBe(true);
       const ownership = { resource_id, qurl_id, expires_at };

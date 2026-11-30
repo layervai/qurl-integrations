@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/layervai/qurl-integrations/apps/slack/internal/agent"
-	"github.com/layervai/qurl-integrations/apps/slack/internal/nethost"
 	"github.com/layervai/qurl-integrations/apps/slack/internal/slackdata"
 	"github.com/layervai/qurl-integrations/shared/auth"
 	"github.com/layervai/qurl-integrations/shared/client"
@@ -52,7 +51,6 @@ const (
 	tunnelScopeAgent           = "qurl:agent"
 	tunnelScopeWrite           = "qurl:write"
 	tunnelEnvAPIKey            = "QURL_API_KEY"
-	connectorAPIVersionPath    = "/v1"
 	connectorPIDsLimit         = 512
 	connectorTmpfsCompose      = "/tmp:rw,size=64m"
 	// Pinned multi-arch Docker Official Image used only to prepare exact PVC
@@ -67,9 +65,7 @@ const (
 )
 
 var (
-	errConnectorAPIURLMissing = errors.New("QURL_API_URL is missing")
-	errConnectorAPIURLInvalid = errors.New("QURL_API_URL is invalid")
-	tunnelSlugPattern         = regexp.MustCompile(`^[a-z][a-z0-9-]{1,62}[a-z0-9]$`)
+	tunnelSlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,62}[a-z0-9]$`)
 	// TODO(upstream-contract): keep the unpadded base64url public-key charset
 	// in lockstep with qurl-service#1206/#1225. The validator below separately
 	// rejects the legacy r_ prefix during the producer-first rollout.
@@ -332,8 +328,8 @@ func tunnelInstallUsage() string {
 		"Usage:",
 		"• `/qurl-admin protect-connector` for guided setup",
 		"Guided setup is exactly `/qurl-admin protect-connector` with no arguments; add arguments only when using typed setup.",
-		"• Docker: `/qurl-admin protect-connector <id|$id> [port:8080] [alias:$alias] [env:docker] [container:<name>|web_container:<name>]`",
-		"• Compose: `/qurl-admin protect-connector <id|$id> env:docker-compose [port:8080] [alias:$alias] [service:<name>]`",
+		"• Docker: `/qurl-admin protect-connector <id|$id> [port:8080] [alias:$alias] [env:docker] [container:<container-name>|web_container:<container-name>]`",
+		"• Compose: `/qurl-admin protect-connector <id|$id> env:docker-compose [port:8080] [alias:$alias] [service:<service-name>]`",
 		"• ECS/Fargate or Kubernetes: `/qurl-admin protect-connector <id|$id> env:ecs-fargate|kubernetes [port:8080] [alias:$alias]`",
 		"`env:compose` is accepted as shorthand for `env:docker-compose`.",
 		"Example: `/qurl-admin protect-connector prod-dashboard port:8080`",
@@ -375,7 +371,7 @@ func (e tunnelInstallEnvironment) label() (string, error) {
 // [opts]` is the typed power-user form that skips the modal. This is the
 // single-word rename of the former two-word `tunnel install` (the resource type
 // is still a "tunnel" internally — see client.ResourceTypeTunnel).
-func (h *Handler) handleExposeConnector(w http.ResponseWriter, values url.Values) {
+func (h *Handler) handleExposeConnector(requestCtx context.Context, w http.ResponseWriter, values url.Values) {
 	text := strings.TrimSpace(values.Get(fieldText))
 	if tunnelInstallWizardRequest(text) {
 		h.handleTunnelInstallWizard(w, values)
@@ -402,7 +398,7 @@ func (h *Handler) handleExposeConnector(w http.ResponseWriter, values url.Values
 		respondSlack(w, ":warning: missing channel_id in slash command payload")
 		return
 	}
-	if !h.requireAdminSync(w, teamID, userID, AdminActionExposeConnector) {
+	if !h.requireAdminSync(requestCtx, w, teamID, userID, AdminActionExposeConnector) {
 		return
 	}
 
@@ -580,10 +576,7 @@ func (h *Handler) openTunnelInstallWizard(ctx context.Context, log *slog.Logger,
 // unchanged. Shared by the guided tunnel installer and `/qurl feedback`.
 func (h *Handler) openViewWithGridFallback(ctx context.Context, log *slog.Logger, teamID, enterpriseID, triggerID string, view []byte) error {
 	err := h.cfg.OpenView(ctx, teamID, triggerID, view)
-	if err == nil || !errors.Is(err, auth.ErrSlackBotTokenNotConfigured) {
-		return err
-	}
-	if enterpriseID == "" || enterpriseID == teamID {
+	if !auth.SlackGridFallbackAllowed(teamID, enterpriseID, err) {
 		return err
 	}
 	log.Warn("workspace Slack bot token missing; retrying modal with Enterprise Grid install token",
@@ -689,7 +682,7 @@ func (h *Handler) buildTunnelInstall(ctx context.Context, log *slog.Logger, team
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
 		log.Error("tunnel install: failed to get API key", "error", err)
-		return nil, authErrorMessage(err), err
+		return nil, authErrorMessage(err, commandUser), err
 	}
 	connectorAPIURL := strings.TrimSpace(h.cfg.ConnectorAPIURL)
 	if err := ValidateConnectorAPIURL(connectorAPIURL); err != nil {
@@ -713,7 +706,9 @@ func (h *Handler) buildTunnelInstall(ctx context.Context, log *slog.Logger, team
 		Type:         client.ResourceTypeTunnel,
 		Slug:         args.Slug,
 		FindOrCreate: true,
-		Description:  defaultTunnelDisplayName(args.Slug),
+		// The admin-chosen Connector ID is already public in the link host.
+		Name:        args.Slug,
+		Description: defaultTunnelDisplayName(args.Slug),
 	})
 	if err != nil {
 		log.Error("tunnel install: create/find resource failed", withAPIErrorAttrs(err, "error", err, "slug", sanitizeLogValue(args.Slug))...)
@@ -1620,38 +1615,6 @@ func validateTunnelRouteIdentity(args *tunnelInstallArgs) error {
 		return errors.New("tunnel install args are missing")
 	}
 	return requirePinnedConnectorResource(args.ResourceID, args.ConnectorRoutingID, args.KnockResourceID)
-}
-
-// ValidateConnectorAPIURL validates the API base rendered into customer
-// connector manifests. It is exported so the Slack process can reject an
-// invalid QURL_ENDPOINT at startup, before an admin attempts an install.
-// cmd/main.connectorAPIURLFromEndpoint deliberately overlaps these checks on
-// the raw origin to provide field-specific operator messages; keep both sides
-// in sync until the typed-reason consolidation tracked by issue #967.
-func ValidateConnectorAPIURL(raw string) error {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return errConnectorAPIURLMissing
-	}
-	parsed, err := url.ParseRequestURI(trimmed)
-	// ParseRequestURI retains a literal #fragment in Path; the /v1 suffix
-	// requirement below therefore rejects it even though Fragment stays empty.
-	if err != nil || !parsed.IsAbs() || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" {
-		return errConnectorAPIURLInvalid
-	}
-	if strings.TrimRight(parsed.Path, "/") != connectorAPIVersionPath {
-		return errConnectorAPIURLInvalid
-	}
-	if parsed.Scheme == resourceExposeSchemeHTTPS {
-		return nil
-	}
-	if parsed.Scheme != resourceExposeSchemeHTTP {
-		return errConnectorAPIURLInvalid
-	}
-	if !nethost.IsLoopback(parsed.Hostname()) {
-		return errConnectorAPIURLInvalid
-	}
-	return nil
 }
 
 func qurlEndpointFromConnectorAPIURL(raw string) (string, error) {
