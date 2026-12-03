@@ -1,0 +1,16 @@
+name: Probe Windows 11 Smart App Control
+on:
+  push:
+    branches: [fix/cli-windows-signing]
+    paths: [.github/workflows/cli-sac-host-probe.yml]
+permissions: {}
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    steps:
+      - shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, BuildNumber
+          Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -Name VerifiedAndReputablePolicyState
+          & CiTool.exe -lp -json
