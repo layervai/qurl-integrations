@@ -457,7 +457,7 @@ describe('qurl-oauth routes', () => {
       expect(globalThis.fetch.mock.calls[1][0]).toBe('http://localhost:9999/v1/me');
       expect(globalThis.fetch.mock.calls[1][1].headers.Authorization).toBe('Bearer legacy-saved-key');
       expect(db.setGuildApiKey).toHaveBeenCalledWith('guild-1', 'new-saved-key', 'admin-2', 'oauth', {
-        ownerId: 'auth0|abc', expectedApiKey: 'legacy-saved-key',
+        ownerId: 'auth0|abc', expectedApiKey: 'legacy-saved-key', keyId: 'new-key-id', keyKind: 'dedicated',
       }, expect.any(String));
     });
 
@@ -574,7 +574,7 @@ describe('qurl-oauth routes', () => {
       expect(res.text).toContain('qURL is connected');
       expect(res.text).toContain('/qurl send is ready');
       expect(res.text).not.toContain('/qurl map');
-      expect(db.setGuildApiKey).toHaveBeenCalledWith('guild-1', 'lv_live_abc123', 'admin-2', 'oauth', { ownerId: 'auth0|abc', expectedApiKey: null }, expect.any(String));
+      expect(db.setGuildApiKey).toHaveBeenCalledWith('guild-1', 'lv_live_abc123', 'admin-2', 'oauth', { ownerId: 'auth0|abc', expectedApiKey: null, keyId: 'key-123', keyKind: 'dedicated' }, expect.any(String));
       expect(logger.audit).toHaveBeenCalledWith(QUERY_ONLY_AUDIT_EVENTS.QURL_GUILD_KEY_CONFIGURED, {
         guild_id: 'guild-1',
         configured_by: 'admin-2',
@@ -643,7 +643,7 @@ describe('qurl-oauth routes', () => {
         'lv_live_abc',
         'admin-2',
         'oauth',
-        { ownerId: 'auth0|abc', expectedApiKey: null }, expect.any(String));
+        { ownerId: 'auth0|abc', expectedApiKey: null, keyId: 'key-123', keyKind: 'dedicated' }, expect.any(String));
       expect(logger.audit).toHaveBeenCalledWith(
         QUERY_ONLY_AUDIT_EVENTS.QURL_GUILD_KEY_CONFIGURED,
         expect.objectContaining({
@@ -680,7 +680,7 @@ describe('qurl-oauth routes', () => {
 
       expect(res.status).toBe(200);
       expect(res.text).toContain('qURL is connected');
-      expect(db.setGuildApiKey).toHaveBeenCalledWith('guild-1', 'lv_live_abc', 'admin-2', 'oauth', { ownerId: 'auth0|abc', expectedApiKey: null }, expect.any(String));
+      expect(db.setGuildApiKey).toHaveBeenCalledWith('guild-1', 'lv_live_abc', 'admin-2', 'oauth', { ownerId: 'auth0|abc', expectedApiKey: null, keyId: 'key-123', keyKind: 'dedicated' }, expect.any(String));
       expect(discord.sendDM).toHaveBeenCalledWith(
         'admin-2', expect.stringContaining('qURL is connected'),
       );
@@ -883,7 +883,7 @@ it.each([true, false])('persists setup and reports confirmed or pending view cou
       }
       expect(res.text).toContain('/qurl send is ready');
       expect(res.text).not.toContain('/qurl map');
-      expect(db.setGuildApiKey).toHaveBeenCalledWith('guild-1', 'lv_live_abc123', 'admin-2', 'oauth', { ownerId: 'auth0|abc', expectedApiKey: null }, expect.any(String));
+      expect(db.setGuildApiKey).toHaveBeenCalledWith('guild-1', 'lv_live_abc123', 'admin-2', 'oauth', { ownerId: 'auth0|abc', expectedApiKey: null, keyId: 'key-123', keyKind: 'dedicated' }, expect.any(String));
       expect(logger.audit).toHaveBeenCalledWith(QUERY_ONLY_AUDIT_EVENTS.QURL_GUILD_KEY_CONFIGURED, {
         guild_id: 'guild-1',
         configured_by: 'admin-2',
@@ -921,6 +921,24 @@ it('does not trust a known mint code with the wrong HTTP status', async () => {
       expect(res.status).toBe(502);
       expect(res.text).toContain('Could not provision qURL key');
       expect(db.setGuildApiKey).not.toHaveBeenCalled();
+    });
+
+    it('does not revoke a minted key when its persistence outcome is uncertain', async () => {
+      const state = signCallbackState('guild-1', 'admin-2');
+      db.setGuildApiKey.mockRejectedValueOnce(Object.assign(new Error('confirmation unavailable'), {
+        code: 'GUILD_SETUP_UNCONFIRMED',
+      }));
+      globalThis.fetch = jest.fn()
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ access_token: 'jwt', id_token: 'verified.jwt.sig' }) })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ data: { key_id: 'new-id', api_key: 'new-secret' } }) })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ data: { owner_id: 'auth0|abc', auth_type: 'api_key', api_key: { kind: 'api_key', scopes: ['qurl:read', 'qurl:write'] } } }) });
+      const res = await request(app).get(`/oauth/qurl/callback?code=grant&state=${encodeURIComponent(state)}`)
+        .set('Cookie', cookieFor(state));
+      expect(res.status).toBe(503);
+      expect(res.text).toContain('before starting setup again');
+      expect(res.text).not.toContain('new-secret');
+      expect(globalThis.fetch).toHaveBeenCalledTimes(3);
+      expect(discord.sendDM).not.toHaveBeenCalled();
     });
 
 it('fresh grant on the same state cannot replay a key revoked after persistence failed', async () => {
