@@ -14,3 +14,21 @@ jobs:
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption, BuildNumber
           Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -Name VerifiedAndReputablePolicyState
           & CiTool.exe -lp -json
+      - name: Test enabling the inbox Smart App Control policy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy'
+          $value = 'VerifiedAndReputablePolicyState'
+          $policyId = '0283ac0f-fff1-49ae-ada1-8a933130cad6'
+          Write-Host "Initial Smart App Control state: $((Get-ItemProperty -LiteralPath $key -Name $value -ErrorAction SilentlyContinue).$value)"
+          New-ItemProperty -LiteralPath $key -Name $value -PropertyType DWord -Value 1 -Force | Out-Null
+          & CiTool.exe -r
+          if ($LASTEXITCODE -ne 0) { throw 'Windows rejected the policy refresh' }
+          $result = & CiTool.exe -lp -json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not query Windows code integrity' }
+          $sac = $result.Policies | Where-Object { $_.PolicyID -eq $policyId }
+          $sac | Select-Object PolicyID,FriendlyName,IsSystemPolicy,IsAuthorized,IsEnforced | Format-List
+          if (-not $sac.IsSystemPolicy -or -not $sac.IsEnforced) {
+            throw 'The inbox Smart App Control policy is not enforcing on this hosted runner'
+          }
