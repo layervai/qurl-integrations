@@ -1238,7 +1238,7 @@ test('slash-text @everyone shows the dropped-recipient warning before confirmati
   expect(mockSupersedeOrCreate).toHaveBeenCalledTimes(1);
   const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
   expect(payload.recipients.map(recipient => recipient.id)).toHaveLength(25);
-  expect(payload.warningsBlock).toContain('Capped at 25 — 1 recipient(s) past the cap were dropped.');
+  expect(payload.warningsBlock).toContain('Capped at 25 — at least 1 recipient(s) past the cap were dropped.');
   expect(interaction.editReply.mock.calls.at(-1)[0].content).toContain(payload.warningsBlock);
 });
 

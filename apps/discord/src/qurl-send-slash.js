@@ -10,7 +10,6 @@ const {
   ButtonStyle,
   ComponentType,
   StringSelectMenuBuilder,
-  UserSelectMenuBuilder,
   MentionableSelectMenuBuilder,
   ModalBuilder,
   TextInputBuilder,
@@ -725,7 +724,7 @@ function isValidSavedExpiry(v) {
   return isValidExpiry(v) || v === '7d';
 }
 
-// Per-pick cap on UserSelectMenuBuilder.setMaxValues, set to Discord's
+// Per-pick cap on recipient menus' setMaxValues, set to Discord's
 // max_values hard limit. Used by both the initial confirm-card picker
 // and the post-send "Add Recipients" flow — keep them in lockstep.
 const USER_SELECT_PER_PICK_CAP = 25;
@@ -1123,7 +1122,7 @@ function buildRevokedDMPayload({ senderAlias }) {
 // + handleAddRecipients both honor this — recordQURLSendBatch awaits
 // completion (with an early-
 // return on throw) before the batchSettled dispatch loop starts.
-async function persistDispatchResult(sendId, recipientDiscordId, result) {
+async function persistDispatchResult(sendId, recipientDiscordId, result, retryClaimId) {
   // Wraps the DDB call so a write failure can't propagate up as a
   // failed dispatch. `delivered` ⇒ the DM is real and the operator
   // should still see this recipient as reached.
@@ -1142,7 +1141,7 @@ async function persistDispatchResult(sendId, recipientDiscordId, result) {
 
   if (result.ok === true && result.channelId && result.messageId) {
     await persist(
-      () => db.markSendDMDelivered(sendId, recipientDiscordId, result.channelId, result.messageId),
+      () => db.markSendDMDelivered(sendId, recipientDiscordId, result.channelId, result.messageId, ...(retryClaimId ? [retryClaimId] : [])),
       true,
     );
     return;
@@ -1161,7 +1160,7 @@ async function persistDispatchResult(sendId, recipientDiscordId, result) {
       hasMessageId: Boolean(result.messageId),
     });
     await persist(
-      () => db.updateSendDMStatus(sendId, recipientDiscordId, DM_STATUS.SENT),
+      () => db.updateSendDMStatus(sendId, recipientDiscordId, DM_STATUS.SENT, ...(retryClaimId ? [retryClaimId] : [])),
       true,
     );
     return;
@@ -1169,7 +1168,7 @@ async function persistDispatchResult(sendId, recipientDiscordId, result) {
   // sendDM failed — the DM is not real. A bookkeeping error here is
   // strictly a dropped status update; the recipient was never reached.
   await persist(
-    () => db.updateSendDMStatus(sendId, recipientDiscordId, DM_STATUS.FAILED),
+    () => db.updateSendDMStatus(sendId, recipientDiscordId, DM_STATUS.FAILED, ...(retryClaimId ? [retryClaimId] : [])),
     false,
   );
 }
@@ -2207,9 +2206,12 @@ async function executeSendPipeline(interaction, {
     return { recipientId: link.recipientId, username: recipient?.username, sent: result.ok === true };
   }, 5);
 
+  // Collector-local delivery history; a restored collector must seed this from persisted items.
+  const addRecipientExclusions = new Set([interaction.user.id]);
   for (const r of dmResults) {
     if (r.status === 'fulfilled' && r.value.sent) {
       delivered++;
+      addRecipientExclusions.add(r.value.recipientId);
     } else {
       failed++;
       if (r.status === 'fulfilled') {
@@ -2714,16 +2716,16 @@ async function executeSendPipeline(interaction, {
           }
           setCooldown(interaction.user.id);
 
-          // Show user select menu — collect the response on the REPLY message.
+          // Collect users and roles on the private picker reply.
           const maxSelect = Math.min(
             USER_SELECT_PER_PICK_CAP,
             remaining,
             DISCORD_SELECT_MAX_VALUES_HARD_CAP,
           );
           const userSelectRow = new ActionRowBuilder().addComponents(
-            new UserSelectMenuBuilder()
+            new MentionableSelectMenuBuilder()
               .setCustomId(`qurl_addusers_${sendId}`)
-              .setPlaceholder('Select users to send to')
+              .setPlaceholder('Select users or roles to send to')
               .setMinValues(1)
               .setMaxValues(maxSelect)
           );
@@ -2736,17 +2738,54 @@ async function executeSendPipeline(interaction, {
 
           try {
             const selectInteraction = await selectReply.awaitMessageComponent({
-              componentType: ComponentType.UserSelect,
+              componentType: ComponentType.MentionableSelect,
               time: 60000,
             });
 
             await selectInteraction.deferUpdate();
-            const addResult = await handleAddRecipients(
-              sendId, selectInteraction.users, interaction, apiKey,
-            );
+            let warnings = '';
+            let emptySelection = false;
+            const addResult = await handleAddRecipients(sendId, async () => {
+              const canMentionEveryone = !!selectInteraction.guild
+                && selectInteraction.memberPermissions?.has(PermissionFlagsBits.MentionEveryone) === true;
+              if ([...(selectInteraction.roles?.values() || [])].some(role =>
+                canMentionEveryone || (role?.id !== selectInteraction.guild?.id && role?.mentionable === true))) {
+                await prewarmGuildMembersCache(selectInteraction.guild, { caller: 'addRecipients' });
+              }
+              const selection = resolveMentionableSelection({
+                interaction: selectInteraction,
+                excludedUserIds: addRecipientExclusions,
+                canMentionEveryone,
+              });
+              const { valid, droppedBots } = partitionRecipients(selection.users, interaction.user.id, { excludeSender: true });
+              // One role can exceed the remaining send capacity even when only one picker value is selected.
+              const additional = valid.slice(0, remaining);
+              warnings = renderRecipientWarnings({
+                droppedBots,
+                droppedFromRoles: selection.droppedFromRoles,
+                droppedFromEveryoneRoleOnly: selection.droppedFromEveryoneRoleOnly,
+                iterationBoundHit: selection.iterationBoundHit,
+                unavailableRoleCount: selection.unavailableRoleCount,
+                alreadyDeliveredCount: selection.alreadyDeliveredCount,
+                massMentionDenied: selection.massMentionDenied,
+                everyoneCacheCold: selection.everyoneCacheCold,
+                roleMentionsDeniedNames: resolveRoleNames(selectInteraction.guild, selection.roleMentionsDenied),
+                cappedCount: valid.length - additional.length,
+              });
+              emptySelection = additional.length === 0;
+              return additional;
+            }, interaction, apiKey);
+            if (emptySelection) {
+              await selectInteraction.editReply({
+                content: ['No new recipients could be added.', warnings].filter(Boolean).join('\n'),
+                components: [],
+              });
+              return;
+            }
+            for (const id of addResult.deliveredRecipientIds || []) addRecipientExclusions.add(id);
 
             // Extend recipients[] for the post-revoke names line.
-            // Dedupe by id — re-Add of an already-included user.
+            // Dedupe names by id — a failed delivery can be retried.
             if (addResult.newRecipients?.length) {
               const existingIds = new Set(recipients.map(r => r.id));
               for (const r of addResult.newRecipients) {
@@ -2799,7 +2838,10 @@ async function executeSendPipeline(interaction, {
               }
             }
 
-            await selectInteraction.editReply({ content: addResult.msg, components: [] });
+            await selectInteraction.editReply({
+              content: [addResult.msg, addResult.dispatchAttempted ? warnings : ''].filter(Boolean).join('\n'),
+              components: [],
+            });
           } catch (err) {
             const isTimeout = err?.code === 'InteractionCollectorError' || err?.message?.includes('time');
             // Generic user-facing message; real details only land in logs.
@@ -2985,7 +3027,7 @@ function recipientLimitMessage(remaining) {
 // derived from originalInteraction directly so no caller can pass a
 // mismatched value and accidentally let one user add recipients to another
 // user's send.
-async function handleAddRecipients(sendId, usersCollection, originalInteraction, apiKey) {
+async function handleAddRecipients(sendId, usersSource, originalInteraction, apiKey) {
   const senderDiscordId = originalInteraction.user.id;
   try {
     guildSenderKey(originalInteraction.guildId === '' ? null : originalInteraction.guildId ?? null, senderDiscordId);
@@ -3029,20 +3071,50 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
     };
   }
 
-  // Filter out bots and the sender. Convert the Discord Collection to a
-  // plain array so later callers (map/forEach over newRecipients[i]) work.
-  const newRecipients = [...usersCollection
+  // Arrays and Discord Collections both support filter/values. Normalize
+  // to an array while excluding bots and the sender before dispatch.
+  // Resolve potentially slow picker work only after the stored-state gates pass.
+  const usersCollection = typeof usersSource === 'function' ? await usersSource() : usersSource;
+  const selectedRecipients = [...usersCollection
     .filter(u => !u.bot && u.id !== senderDiscordId)
     .values()];
   // {id, username} returned on every path after this point so the
   // caller can extend its recipients[] after a successful add. Most
   // non-revoked failure paths return it for contract consistency; revoked
   // paths return [] so the post-revoke render cannot show phantom grants.
-  const resolvedRecipients = newRecipients.map(u => ({ id: u.id, username: u.username }));
+  const resolvedRecipients = selectedRecipients.map(u => ({ id: u.id, username: u.username }));
 
-  if (newRecipients.length === 0) {
+  if (selectedRecipients.length === 0) {
     return { msg: 'No valid recipients selected (bots and yourself are excluded).', newLinks: [], delivered: 0, failed: 0, newRecipients: resolvedRecipients };
   }
+
+  if (!ddbSendConfigGuardFitsTransaction(selectedRecipients.map(() => ({ sendId })))) {
+    return { msg: 'Cannot add recipients — too many recipients selected. Try fewer recipients.',
+      newLinks: [], newRecipients: [], delivered: 0, failed: 0 };
+  }
+  const retryRows = new Map();
+  try {
+    const priorRows = await batchSettled(selectedRecipients,
+      recipient => db.getSendRecipient(sendId, recipient.id, senderDiscordId), 5);
+    for (let i = 0; i < selectedRecipients.length; i++) {
+      const result = priorRows[i];
+      if (result.status === 'rejected') throw result.reason;
+      const prior = result.value;
+      if (!prior) continue;
+      if (prior.dm_status !== DM_STATUS.FAILED || typeof prior.qurl_link !== 'string' || !prior.qurl_link
+          || typeof prior.qurl_id !== 'string' || !prior.qurl_id
+          || !Number.isSafeInteger(prior.expires_at) || prior.expires_at <= Math.floor(Date.now() / 1000)) {
+        return { msg: 'A selected person already has a delivered, pending, or expired link. Choose new recipients or create a new send.',
+          newLinks: [], newRecipients: [], delivered: 0, failed: 0 };
+      }
+      retryRows.set(selectedRecipients[i].id, prior);
+    }
+  } catch (err) {
+    logger.warn('Could not check saved recipient delivery state', { sendId, errorName: err?.name });
+    return { msg: 'Could not check the saved delivery state. Try again later.',
+      newLinks: [], newRecipients: [], delivered: 0, failed: 0 };
+  }
+  const newRecipients = selectedRecipients.filter(recipient => !retryRows.has(recipient.id));
 
   if (Number.isSafeInteger(sendConfig.recipient_count)
       && sendConfig.recipient_count + newRecipients.length > config.QURL_SEND_MAX_RECIPIENTS) {
@@ -3055,6 +3127,12 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
   // Create new qURL links for each resource type in the send config
   // recipientLinks[recipientId] = [{ qurlLink, resourceId, resType, label }]
   const recipientLinks = {};
+  for (const [recipientId, prior] of retryRows) {
+    recipientLinks[recipientId] = [{ retryClaimId: crypto.randomUUID(), qurlLink: prior.qurl_link, qurlId: prior.qurl_id,
+      resourceId: prior.resource_id, resType: prior.resource_type, expiresAt: prior.expires_at,
+      label: prior.resource_type === RESOURCE_TYPES.FILE
+        ? `File (${sanitizeFilename(sendConfig.attachment_name || 'file')})` : sendConfig.location_name || 'Google Maps' }];
+  }
   // connector_resource_id exists for file AND location sends because maps are
   // uploaded as JSON resources before minting. Classify by the persisted
   // payload shape instead, or a location send would look like a mixed send and
@@ -3105,7 +3183,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
   // lands kind=null, which is discoverable in CloudWatch.
   let activeKind = null;
   try {
-    if (hasFile) {
+    if (hasFile && newRecipients.length > 0) {
       activeKind = 'file';
       // Resolve the retained attachment through the connector, then reuse
       // its returned resource for every mint batch.
@@ -3215,7 +3293,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
       }
       preparedKinds.push('file');
     }
-    if (hasLocation) {
+    if (hasLocation && newRecipients.length > 0) {
       activeKind = 'location';
       const locPayload = { type: 'google-map', url: sendConfig.actual_url, name: sendConfig.location_name || 'Google Maps Location' };
       const firstUpload = await uploadJsonToConnector(locPayload, 'location.json', apiKey, inheritedDestruct);
@@ -3291,6 +3369,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
     for (const link of links) {
       batchSends.push({
         sendId, senderDiscordId, recipientDiscordId: rid, resourceId: link.resourceId,
+        ...(retryRows.has(rid) ? { retryOf: retryRows.get(rid), retryClaimId: link.retryClaimId } : {}),
         resourceType: link.resType, qurlLink: link.qurlLink,
         // qurl_id threads through addRecipients the same way it does
         // through executeSendPipeline — needed for the qurl.expired
@@ -3306,13 +3385,14 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
       });
     }
   }
+  const freshBatchSends = batchSends.filter(send => !send.retryOf);
   if (!ddbSendConfigGuardFitsTransaction(batchSends)) {
     logger.error('addRecipients refused oversized guarded write before DDB persistence', {
       sendId,
       send_count: batchSends.length,
       txn_actions: ddbSendConfigGuardActionCount(batchSends),
     });
-    await cleanupFreshMintedLinks(batchSends, apiKey, sendId, {
+    await cleanupFreshMintedLinks(freshBatchSends, apiKey, sendId, {
       rowsMayHavePersisted: false,
       reason: 'pre_persistence_oversized_batch',
     });
@@ -3330,7 +3410,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
     await db.recordQURLSendBatch(batchSends, { requireSendConfigUnrevoked: true, maxRecipients: config.QURL_SEND_MAX_RECIPIENTS });
   } catch (err) {
     if (err?.code === 'SEND_RECIPIENT_EXISTS') {
-      await cleanupFreshMintedLinks(batchSends, apiKey, sendId, {
+      await cleanupFreshMintedLinks(freshBatchSends, apiKey, sendId, {
         rowsMayHavePersisted: false, reason: 'recipient_exists',
       });
       return {
@@ -3339,7 +3419,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
       };
     }
     if (err?.code === 'SEND_RECIPIENT_LIMIT') {
-      await cleanupFreshMintedLinks(batchSends, apiKey, sendId, {
+      await cleanupFreshMintedLinks(freshBatchSends, apiKey, sendId, {
         rowsMayHavePersisted: false, reason: 'recipient_limit',
       });
       return {
@@ -3351,7 +3431,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
       logger.warn('recordQURLSendBatch refused Add Recipients for revoked send', {
         sendId, error: err.message, linkCount: batchSends.length,
       });
-      await cleanupFreshMintedLinks(batchSends, apiKey, sendId);
+      await cleanupFreshMintedLinks(freshBatchSends, apiKey, sendId);
       return {
         msg: 'Cannot add recipients — this send has already been revoked.',
         newLinks: [], newRecipients: [],
@@ -3367,7 +3447,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
     // retry actually committed but its response was lost, this cleanup can
     // leave rows pointing at deleted resources; that is still fail-closed
     // because no DMs were sent and the qURLs no longer grant access.
-    await cleanupFreshMintedLinks(batchSends, apiKey, sendId, {
+    await cleanupFreshMintedLinks(freshBatchSends, apiKey, sendId, {
       reason: 'guarded_transaction_failed',
     });
     return {
@@ -3382,7 +3462,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
   let delivered = 0;
   let failed = 0;
 
-  const dmResults = await batchSettled(newRecipients, async (recipient) => {
+  const dmResults = await batchSettled(selectedRecipients, async (recipient) => {
     const links = recipientLinks[recipient.id];
     // Defensive guard: recipientLinks is populated above for every newRecipient,
     // so reaching this branch means an upstream invariant broke (recipient
@@ -3443,13 +3523,16 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
     }
     // One persist write per recipient regardless of links.length —
     // both store methods key on (send_id, recipient_discord_id).
-    await persistDispatchResult(sendId, recipient.id, result);
-    return { sent: result.ok === true, username: recipient.username };
+    await persistDispatchResult(sendId, recipient.id, result, links[0]?.retryClaimId);
+    return { sent: result.ok === true, username: recipient.username, recipientId: recipient.id };
   }, 5);
 
+  const deliveredRecipientIds = [];
   for (const r of dmResults) {
-    if (r.status === 'fulfilled' && r.value.sent) delivered++;
-    else failed++;
+    if (r.status === 'fulfilled' && r.value.sent) {
+      delivered++;
+      deliveredRecipientIds.push(r.value.recipientId);
+    } else failed++;
   }
 
   // newLinks pairs each qurlId with the recipient's username so the
@@ -3468,7 +3551,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
   let msg = `Added ${delivered} recipient${delivered !== 1 ? 's' : ''}`;
   if (failed > 0) msg += ` (${failed} could not be reached)`;
   logger.info('/qurl add recipients', { sendId, delivered, failed });
-  return { msg, newLinks, delivered, failed, newRecipients: resolvedRecipients };
+  return { msg, newLinks, delivered, failed, deliveredRecipientIds, dispatchAttempted: true, newRecipients: resolvedRecipients };
 }
 
 const SEND_STAGE_AWAITING_CONFIRM = 'awaiting_send_confirm';
@@ -3780,12 +3863,23 @@ function partitionRecipients(users, senderId, { excludeSender = false } = {}) {
 // in prod and plain Maps in tests. Both implement `.values()`,
 // `.entries()`, and `Symbol.iterator` — the duck-type guards below
 // gate on the methods we actually call.
-function resolveMentionableSelection({ interaction, canMentionEveryone, flow_id = null }) {
+// Add Recipients excludes the sender and successful prior deliveries before
+// either picked users or role members consume expansion capacity.
+function resolveMentionableSelection({ interaction, canMentionEveryone, flow_id = null, excludedUserIds }) {
   const guild = interaction.guild;
   const userMap = new Map();
+  const pickedBots = new Map();
+  const alreadyDeliveredIds = new Set();
   if (interaction.users && typeof interaction.users.values === 'function') {
     for (const u of interaction.users.values()) {
-      if (u && u.id) userMap.set(u.id, u);
+      if (!u?.id) continue;
+      if (excludedUserIds?.has(u.id)) {
+        if (u.id !== interaction.user?.id) alreadyDeliveredIds.add(u.id);
+        continue;
+      }
+      // Bots remain in the result for warnings, but cannot consume human capacity.
+      if (u.bot) pickedBots.set(u.id, u);
+      else userMap.set(u.id, u);
     }
   }
   let massMentionDenied = false;
@@ -3940,7 +4034,11 @@ function resolveMentionableSelection({ interaction, canMentionEveryone, flow_id 
         // will report it via droppedBots. Skipping here means it
         // doesn't ALSO tick the role-side bot signal — avoids
         // surfacing two warnings for the same underlying bot.
-        if (userMap.has(memberId)) continue;
+        if (excludedUserIds?.has(memberId)) {
+          if (memberId !== interaction.user?.id) alreadyDeliveredIds.add(memberId);
+          continue;
+        }
+        if (userMap.has(memberId) || pickedBots.has(memberId)) continue;
         if (droppedFromRolesSet.has(memberId)) continue;
         if (isBotMember(member)) {
           droppedFromRolesSet.add(memberId);
@@ -3954,7 +4052,10 @@ function resolveMentionableSelection({ interaction, canMentionEveryone, flow_id 
     }
   }
   return {
-    users: [...userMap.values()],
+    users: [...userMap.values(), ...pickedBots.values()],
+    alreadyDeliveredCount: alreadyDeliveredIds.size,
+    droppedFromEveryoneRoleOnly: droppedFromRolesSet.size > 0
+      && interaction.roles?.size === 1 && interaction.roles.has(guild?.id),
     massMentionDenied,
     droppedFromRoles: droppedFromRolesSet.size,
     everyoneCacheCold,
@@ -4009,6 +4110,8 @@ function resolveMentionableSelection({ interaction, canMentionEveryone, flow_id 
 function renderRecipientWarnings({
   invalidTokens = [],
   cappedCount = 0,
+  alreadyDeliveredCount = 0,
+  droppedFromEveryoneRoleOnly = false,
   unresolvedIds = [],
   transientFailureIds = [],
   droppedBots = 0,
@@ -4029,7 +4132,10 @@ function renderRecipientWarnings({
   const sanitizeForBullet = (s) =>
     sliceWithEllipsis(s.replace(/`/g, ''), WARNING_NAME_CODEPOINT_CAP, '…');
   if (cappedCount > 0) {
-    lines.push(`• Capped at ${config.QURL_SEND_MAX_RECIPIENTS} — ${cappedCount} recipient(s) past the cap were dropped.`);
+    lines.push(`• Capped at ${config.QURL_SEND_MAX_RECIPIENTS} — at least ${cappedCount} recipient(s) past the cap were dropped.`);
+  }
+  if (alreadyDeliveredCount > 0) {
+    lines.push(`• ${alreadyDeliveredCount} recipient(s) already received this send — skipped.`);
   }
   if (invalidTokens.length > 0) {
     // recipient-parser.js's docstring is explicit: invalidTokens are
@@ -4072,7 +4178,9 @@ function renderRecipientWarnings({
     // recipient count). Distinct copy from droppedBots since the
     // user took a different picker action (selecting a role or @everyone rather
     // than an individual bot).
-    lines.push(`• ${iterationBoundHit ? 'At least ' : ''}${droppedFromRoles} bot(s) filtered from this selection — skipped.`);
+    lines.push(droppedFromEveryoneRoleOnly
+      ? `• ${iterationBoundHit ? 'At least ' : ''}${droppedFromRoles} bot(s) skipped from \`@everyone\` — bots cannot receive qURL links.`
+      : `• ${iterationBoundHit ? 'At least ' : ''}${droppedFromRoles} bot(s) filtered from this selection — skipped.`);
   }
   if (iterationBoundHit) {
     lines.push('• This selection could not be fully checked — pick individual users or smaller roles.');
@@ -5563,28 +5671,16 @@ async function handleConfirmUserSelect(interaction, { flow_id, row }) {
   // the text-path gate in #323.
   const canMentionEveryone = !!interaction.guild
     && interaction.memberPermissions?.has(PermissionFlagsBits.MentionEveryone) === true;
-  // Trigger on any role pick (not just @everyone): `role.members` for a
-  // non-@everyone role is a filtered view of `guild.members.cache`, so
-  // both hit the same empty-cache failure mode. Direct user picks skip
-  // the fetch — Discord ships the User object in `interaction.users`.
-  //
-  // DIVERGES from the text-path gate at handleQurlSlashSend, which
-  // additionally requires `canMentionEveryone || hasRoleMention` to
-  // skip the wasted fetch on bare `@everyone` typed without perm. The
-  // picker omits the @everyone role from its UI (Discord platform
-  // filter — out of scope here), so the only roles reaching this gate
-  // are user-deliberately-picked custom roles. A wasted fetch on a
-  // non-mentionable custom role pick (which the per-role
-  // `role.mentionable` gate inside `resolveMentionableSelection` will
-  // ultimately deny) is rare enough that the simpler trigger is worth
-  // the marginal optimization loss.
-  if (interaction.roles?.size > 0) {
+  // Denied roles do not need member data; direct picks include their User objects.
+  if ([...(interaction.roles?.values() || [])].some(role =>
+    canMentionEveryone || (role?.id !== interaction.guild?.id && role?.mentionable === true))) {
     await prewarmGuildMembersCache(interaction.guild, { caller: 'handleConfirmUserSelect', flow_id });
   }
   const {
     users: selected,
     massMentionDenied,
     droppedFromRoles,
+    droppedFromEveryoneRoleOnly,
     everyoneCacheCold,
     unavailableRoleCount,
     iterationBoundHit,
@@ -5713,7 +5809,8 @@ async function handleConfirmUserSelect(interaction, { flow_id, row }) {
     const reasons = [];
     if (droppedBots > 0) reasons.push(RECIPIENT_REASON_BOTS_DROPPED);
     if (iterationBoundHit) reasons.push('This selection could not be fully checked — pick individual users or smaller roles');
-    else if (droppedFromRoles > 0) reasons.push('Bot accounts from this selection were excluded');
+    else if (droppedFromRoles > 0) reasons.push(droppedFromEveryoneRoleOnly
+      ? '`@everyone` has no non-bot members' : 'Bot accounts from this selection were excluded');
     if (everyoneCacheCold) reasons.push('Member cache not yet ready — try again in a few seconds');
     if (unavailableRoleCount > 0) reasons.push(RECIPIENT_REASON_ROLE_MEMBERS_UNAVAILABLE);
     if (massMentionDenied) reasons.push('`@everyone` requires the **Mention Everyone** permission');
@@ -5761,6 +5858,7 @@ async function handleConfirmUserSelect(interaction, { flow_id, row }) {
   const newWarningsBlock = renderRecipientWarnings({
     droppedBots,
     droppedFromRoles,
+    droppedFromEveryoneRoleOnly,
     iterationBoundHit,
     massMentionDenied,
     everyoneCacheCold,

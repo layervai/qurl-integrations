@@ -358,7 +358,7 @@ describe('handleConfirmUserSelect', () => {
     await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
     expect(mockTransitionFlow).not.toHaveBeenCalled();
     const updated = int.editReply.mock.calls[int.editReply.mock.calls.length - 1][0];
-    expect(updated.content).toContain('Bot accounts from this selection were excluded');
+    expect(updated.content).toContain(everyone ? '`@everyone` has no non-bot members' : 'Bot accounts from this selection were excluded');
     expect(updated.content).toMatch(/Sending file/);
   });
 
@@ -485,6 +485,73 @@ describe('handleConfirmUserSelect', () => {
     expect(int.editReply.mock.calls.at(-1)[0].content).toContain('Could not confirm all members of the picked roles. Select individual users instead');
   });
 
+  test('bot-only everyone pick identifies everyone in its rejection', async () => {
+    const bot = makeUser('700000000000000001', { bot: true });
+    const int = makeSelectInteraction({ users: [], canMentionEveryone: true,
+      guildMemberCache: new Map([[bot.id, { user: bot }]]) });
+    int.roles = new Map([[int.guild.id, { id: int.guild.id }]]);
+    await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
+    expect(mockTransitionFlow).not.toHaveBeenCalled();
+    expect(int.editReply.mock.calls.at(-1)[0].content).toContain('`@everyone` has no non-bot members');
+  });
+
+  test.each(['everyone', 'named', 'mixed'])('filtered bot warning identifies %s picks', async (source) => {
+    const user = makeUser('100000000000000001');
+    const bot = makeUser('700000000000000001', { bot: true });
+    const members = new Map([[user.id, { user }], [bot.id, { user: bot }]]);
+    const int = makeSelectInteraction({ users: [], canMentionEveryone: true, guildMemberCache: members });
+    const named = ['named-role', { id: 'named-role', mentionable: true, members }];
+    const everyone = [int.guild.id, { id: int.guild.id }];
+    int.roles = new Map(source === 'everyone' ? [everyone] : source === 'named' ? [named] : [named, everyone]);
+    await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
+    const warning = mockTransitionFlow.mock.calls[0][2].payload.warningsBlock;
+    expect(warning).toContain(source === 'everyone'
+      ? '1 bot(s) skipped from `@everyone` — bots cannot receive qURL links.'
+      : '1 bot(s) filtered from this selection — skipped.');
+    expect(int.editReply.mock.calls.at(-1)[0].content).toContain(warning.trim());
+  });
+
+  test.each([false, true])('bounded role scan gives a visible limit warning (valid user=%s)', async (withUser) => {
+    const user = makeUser('100000000000000001');
+    const bots = Array.from({ length: 101 }, (_, i) => {
+      const bot = makeUser(`700000000000000${String(i).padStart(3, '0')}`, { bot: true });
+      return [bot.id, { user: bot }];
+    });
+    const int = makeSelectInteraction({
+      users: withUser ? [user] : [],
+      roles: [['large-role', { id: 'large-role', mentionable: true, members: new Map([...bots, [user.id, { user }]]) }]],
+    });
+    await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
+    const reply = int.editReply.mock.calls.at(-1)[0];
+    expect(reply.content).toContain('This selection could not be fully checked — pick individual users or smaller roles');
+    expect(reply.content).not.toContain('have no non-bot members');
+    if (withUser) {
+      expect(mockTransitionFlow.mock.calls[0][2].payload.warningsBlock).toContain('could not be fully checked');
+    } else {
+      expect(mockTransitionFlow).not.toHaveBeenCalled();
+    }
+  });
+
+  test.each([false, true])('unavailable named role gives a visible retry warning (valid user=%s)', async (withUser) => {
+    const user = makeUser('100000000000000001');
+    const int = makeSelectInteraction({
+      users: withUser ? [user] : [],
+      roles: [['role-unavailable', { id: 'role-unavailable', mentionable: true }]],
+      canMentionEveryone: false,
+    });
+    await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
+    const reply = int.editReply.mock.calls.at(-1)[0];
+    expect(reply.content).toContain("Could not confirm all members of the picked roles. Select individual users instead.");
+    if (withUser) {
+      const payload = mockTransitionFlow.mock.calls[0][2].payload;
+      expect(payload.recipients.map(recipient => recipient.id)).toEqual([user.id]);
+      expect(payload.warningsBlock).toContain('Could not confirm all members');
+    } else {
+      expect(mockTransitionFlow).not.toHaveBeenCalled();
+    }
+  });
+
+
   test('mentionable picker: partial-valid pick with cold-cache @everyone → flow advances AND everyoneCacheCold warning surfaces', async () => {
     const u1 = makeUser('100000000000000001');
     const int = makeSelectInteraction({
@@ -538,7 +605,9 @@ describe('handleConfirmUserSelect', () => {
     expect(mockTransitionFlow).toHaveBeenCalled();
     expect(mockTransitionFlow.mock.calls[0][2].payload.recipients.map(recipient => recipient.id)).toEqual([u1.id]);
     const updated = int.editReply.mock.calls[int.editReply.mock.calls.length - 1][0];
-    expect(updated.content).toContain('1 bot(s) filtered from this selection — skipped.');
+    expect(updated.content).toContain(selection === 'everyone'
+      ? '1 bot(s) skipped from `@everyone` — bots cannot receive qURL links.'
+      : '1 bot(s) filtered from this selection — skipped.');
     expect(updated.content).toMatch(/Sending file/);
   });
 
@@ -667,6 +736,17 @@ describe('handleConfirmUserSelect', () => {
     expect(updated.content).toMatch(/@admin-team/);
     expect(updated.content).toMatch(/Mention Everyone/);
     expect(updated.content).toMatch(/role\.mentionable: true/);
+  });
+
+  test.each([false, true])('denied cold role skips confirm prewarm (everyone=%s)', async (everyone) => {
+    const int = makeSelectInteraction({ users: [], roles: [], canMentionEveryone: false });
+    const role = { id: everyone ? int.guild.id : 'role-denied', mentionable: false, members: new Map() };
+    int.roles.set(role.id, role);
+    int.guild.members = { cache: new Map(), list: jest.fn() };
+    await handleConfirmUserSelect(int, { flow_id: 'fid', row: { payload: initialPayload, version: 1 } });
+    expect(int.guild.members.list).not.toHaveBeenCalled();
+    expect(mockTransitionFlow).not.toHaveBeenCalled();
+    expect(int.editReply.mock.calls.at(-1)[0].content).toMatch(/permission|Mention Everyone/i);
   });
 
   test('mentionable picker: denied role with deleted-from-cache name → fallback "unknown-role" renders', async () => {

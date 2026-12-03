@@ -205,12 +205,13 @@ describe('DDB reserved-words static check — full src scan', () => {
     // defeat the check. Today's expected dynamic sites:
     //   - flow-state.js (update builder and payload-fenced update/delete conditions)
     //   - ddb-store.js (updateSendConfig builder and owner-bound setup update/condition)
+    //   - ddb-store.js (delivery-status retry guards: send_id/retry_claim_id; native DDB exercised)
     // If this assertion fires, audit each newly-dynamic expression
     // against the reserved-words list manually + raise the ceiling.
     const dynamic = [];
     for (const f of files) {
       dynamic.push(...findViolations(f).filter(v => v.dynamic));
     }
-    expect(dynamic.length).toBeLessThan(7);
+    expect(dynamic.length).toBeLessThan(9);
   });
 });

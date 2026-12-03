@@ -85,7 +85,7 @@ jest.mock('discord.js', () => {
     ButtonBuilder: jest.fn().mockImplementation(() => makeChainable()),
     ButtonStyle: { Primary: 1, Secondary: 2, Success: 3, Danger: 4, Link: 5 },
     ChannelType: { GuildText: 0, DM: 1, GuildVoice: 2, GuildStageVoice: 13 },
-    ComponentType: { Button: 2, StringSelect: 3, UserSelect: 5 },
+    ComponentType: { Button: 2, StringSelect: 3, UserSelect: 5, MentionableSelect: 7 },
     StringSelectMenuBuilder: jest.fn().mockImplementation(() => makeChainable()),
     UserSelectMenuBuilder: jest.fn().mockImplementation(() => makeChainable()),
     MentionableSelectMenuBuilder: jest.fn().mockImplementation(() => makeChainable()),
@@ -94,7 +94,7 @@ jest.mock('discord.js', () => {
     TextInputStyle: { Short: 1, Paragraph: 2 },
     AttachmentBuilder: jest.fn().mockImplementation((buf, opts) => ({ buf, name: opts?.name })),
     MessageFlags: jest.requireActual('discord.js').MessageFlags,
-    PermissionFlagsBits: { ManageRoles: 1n, Administrator: 8n },
+    PermissionFlagsBits: { ManageRoles: 1n, Administrator: 8n, MentionEveryone: 131072n },
   };
 });
 
@@ -105,6 +105,7 @@ const mockDb = {
   getRecentSends: jest.fn(() => []),
   getSendResourceIds: jest.fn(() => []),
   getSendItems: jest.fn(() => []),
+  getSendRecipient: jest.fn().mockResolvedValue(undefined),
   markSendRevoking: jest.fn().mockResolvedValue(true),
   markSendRevoked: jest.fn(),
   getSendConfig: jest.fn(),
@@ -256,6 +257,7 @@ async function expectGateAccepts(params, ...gateRejectionRegexes) {
 const POLL_INTERVAL = 15000;
 
 beforeEach(() => {
+  mockDb.getSendRecipient.mockReset().mockResolvedValue(undefined);
   jest.clearAllMocks();
   mockMintLinks.mockReset();
   mockRevokeMintedLinks.mockReset();
@@ -1945,6 +1947,7 @@ describe('buildRevokeHeader (slash-command revoke path)', () => {
 
 function makeUsersCollection(users) {
   return {
+    values: () => users.values(),
     filter: jest.fn((fn) => {
       const filtered = users.filter(fn);
       return {
@@ -2781,7 +2784,225 @@ describe('management collector interaction-token deadline', () => {
 });
 
 describe('executeSendPipeline — Revoke/Add Recipients mutual exclusion (#199)', () => {
-  async function setupRevocableSend(recipients = [{ id: 'u1', username: 'Alice' }], selfDestructSeconds = null) {
+  async function collectRolePick({
+    everyone = false, permission = false, mentionable = true, cap = 50,
+    direct = false, directBot = false, cold = false, overlap = false,
+    initialPartialFailure = false, revoked = false, additionalResults = [], pickedMembers, pickedUsers,
+  } = {}) {
+    const config = require('../src/config');
+    const { PermissionFlagsBits } = require('discord.js');
+    const previousCap = config.QURL_SEND_MAX_RECIPIENTS;
+    const previousUpload = mockDownloadAndUpload.getMockImplementation();
+    const previousMint = mockMintLinks.getMockImplementation();
+    const previousConfig = mockDb.getSendConfig.getMockImplementation();
+    const previousRecipient = mockDb.getSendRecipient.getMockImplementation();
+    config.QURL_SEND_MAX_RECIPIENTS = cap;
+    try {
+      const { collect, makeClick, interaction, sendId } = await setupRevocableSend(undefined, null, { initialPartialFailure });
+      const humans = [{ id: 'u2', username: 'Bob' }, { id: 'u3', username: 'Carol' }];
+      const bot = { id: 'bot-1', username: 'Robot', bot: true };
+      const roleUsers = pickedMembers || (overlap ? [{ id: 'u1', username: 'Alice' }, interaction.user, ...humans, bot] : [...humans, bot, interaction.user]);
+      const members = new Map(roleUsers.map(user => [user.id, { id: user.id, user }]));
+      const cache = cold ? new Map() : members;
+      const role = { id: everyone ? 'guild-1' : 'role-team', name: 'Team', mentionable,
+        get members() { return cache; } };
+      const guild = { id: 'guild-1', name: 'Test Guild', iconURL: jest.fn(() => null), memberCount: members.size, roles: { cache: new Map([[role.id, role]]) },
+        members: { cache, list: jest.fn(async () => { for (const [id, member] of members) cache.set(id, member); return members; }) } };
+      interaction.guild = guild;
+      const selectInteraction = {
+        user: interaction.user,
+        guild, roles: new Map([[role.id, role]]),
+        users: new Map(pickedUsers ? pickedUsers.map(user => [user.id, user])
+          : [...(direct ? [['u3', humans[1]]] : []), ...(directBot ? [[bot.id, bot]] : [])]),
+        memberPermissions: { has: jest.fn(flag => flag === PermissionFlagsBits.MentionEveryone && permission) },
+        deferUpdate: jest.fn().mockResolvedValue(undefined),
+        editReply: jest.fn().mockResolvedValue(undefined),
+      };
+      const selectReply = { awaitMessageComponent: jest.fn().mockResolvedValue(selectInteraction) };
+      const click = makeClick('add');
+      click.fetchReply = jest.fn().mockResolvedValue(selectReply);
+      const storedConfig = { connector_resource_id: 'res-initial', expires_in: '30m',
+        revoked_at: revoked ? '2026-11-01T00:00:00Z' : null,
+        attachment_url: 'https://cdn.discordapp.com/x.png', attachment_name: 'x.png', attachment_content_type: 'image/png' };
+      mockDb.getSendConfig.mockResolvedValue(storedConfig);
+      mockDb.getSendRecipient.mockImplementation(async (_sendId, recipientId) => initialPartialFailure && recipientId === 'u1'
+        ? { send_id: sendId, sender_discord_id: interaction.user.id, recipient_discord_id: 'u1',
+          dm_status: 'failed', qurl_id: 'q_u1', qurl_link: 'https://q.test/u1', resource_id: 'res-initial',
+          resource_type: 'file', expires_at: Math.floor(Date.now() / 1000) + 86400 } : undefined);
+      mockDownloadAndUpload.mockResolvedValue({ resource_id: 'res-added', fileBuffer: new ArrayBuffer(8) });
+      mockMintLinks.mockImplementation(async (_id, { n }) => Array.from({ length: n }, (_, i) => ({
+        expires_at: new Date(Date.now() + 86400000).toISOString(), qurl_link: `https://q.test/role-${i}`, qurl_id: `q_role_${i}`, resource_id: 'res-added',
+      })));
+      for (const result of additionalResults) mockSendDM.mockResolvedValueOnce(result);
+      await collect(click);
+      return { selectInteraction, selectReply, click, guild, collect, makeClick, interaction, storedConfig };
+    } finally {
+      clearCooldown('sender-1');
+      config.QURL_SEND_MAX_RECIPIENTS = previousCap;
+      mockDownloadAndUpload.mockImplementation(previousUpload);
+      mockMintLinks.mockImplementation(previousMint);
+      mockDb.getSendConfig.mockImplementation(previousConfig);
+      mockDb.getSendRecipient.mockImplementation(previousRecipient);
+    }
+  }
+
+  test.each([false, true])('Add Recipients expands a permitted role after cache prewarm (cold=%s)', async (cold) => {
+    const { selectInteraction, selectReply, click, guild } = await collectRolePick({ cold });
+    expect(mockDb.getSendConfig).toHaveBeenCalledTimes(1);
+    expect(logger.error.mock.calls).toEqual([]);
+    expect(selectReply.awaitMessageComponent).toHaveBeenCalledWith({ componentType: 7, time: 60000 });
+    const menu = click.reply.mock.calls[0][0].components[0].components[0];
+    expect(menu.setCustomId).toHaveBeenCalledWith(expect.stringMatching(/^qurl_addusers_/));
+    expect(menu.setPlaceholder).toHaveBeenCalledWith('Select users or roles to send to');
+    expect(mockSendDM.mock.calls.map(([id]) => id)).toEqual(['u1', 'u2', 'u3']);
+    expect(selectInteraction.editReply.mock.calls[0][0].content).toMatch(/1 bot\(s\) filtered/);
+    expect(guild.members.list).toHaveBeenCalledTimes(cold ? 1 : 0);
+  });
+
+  test.each([false, true])('Add Recipients gates @everyone on current permission (%s)', async (permission) => {
+    const { selectInteraction } = await collectRolePick({ everyone: true, permission });
+    expect(mockSendDM.mock.calls.map(([id]) => id)).toEqual(permission ? ['u1', 'u2', 'u3'] : ['u1']);
+    if (!permission) expect(selectInteraction.editReply.mock.calls[0][0].content).toMatch(/permission/i);
+  });
+
+  test('Add Recipients rejects a non-mentionable role and names it in the warning', async () => {
+    const { selectInteraction } = await collectRolePick({ mentionable: false });
+    expect(mockMintLinks).toHaveBeenCalledTimes(1);
+    expect(selectInteraction.editReply.mock.calls[0][0].content).toContain('Team');
+  });
+
+  test('Add Recipients still delivers a direct pick beside a denied role', async () => {
+    const { selectInteraction } = await collectRolePick({ mentionable: false, direct: true });
+    expect(mockSendDM.mock.calls.map(([id]) => id)).toEqual(['u1', 'u3']);
+    expect(selectInteraction.editReply.mock.calls[0][0].content).toContain('Team');
+  });
+
+  test('MENTION_EVERYONE permits a non-mentionable custom role', async () => {
+    await collectRolePick({ mentionable: false, permission: true });
+    expect(mockSendDM.mock.calls.map(([id]) => id)).toEqual(['u1', 'u2', 'u3']);
+  });
+
+  test('direct bot picks share the existing warning without receiving a link', async () => {
+    const { selectInteraction } = await collectRolePick({ directBot: true });
+    expect(mockSendDM.mock.calls.map(([id]) => id)).toEqual(['u1', 'u2', 'u3']);
+    expect(selectInteraction.editReply.mock.calls[0][0].content).toMatch(/1 bot\(s\) cannot receive/);
+  });
+
+  test('role expansion respects remaining send capacity and gives a direct pick priority', async () => {
+    const { selectInteraction } = await collectRolePick({ cap: 2, direct: true });
+    expect(mockSendDM.mock.calls.map(([id]) => id)).toEqual(['u1', 'u3']);
+    expect(selectInteraction.editReply.mock.calls[0][0].content).toContain('Capped at 2');
+  });
+
+  test('existing recipients and the sender do not consume role expansion or remaining capacity', async () => {
+    await collectRolePick({ overlap: true, cap: 2 });
+    expect(mockSendDM.mock.calls.map(([id]) => id)).toEqual(['u1', 'u2']);
+  });
+
+  test('a failed initial delivery can be retried through the role picker', async () => {
+    await collectRolePick({ overlap: true, initialPartialFailure: true, cap: 3 });
+    expect(mockSendDM.mock.calls.map(([id]) => id)).toEqual(['u1', 'u4', 'u1', 'u2']);
+  });
+
+  test('a revoked send does not show capacity or bot warnings from its rejected role pick', async () => {
+    const { selectInteraction } = await collectRolePick({ revoked: true, directBot: true });
+    expect(mockMintLinks).toHaveBeenCalledTimes(1);
+    expect(selectInteraction.editReply).toHaveBeenCalledWith({
+      content: 'Cannot add recipients — this send has already been revoked.', components: [],
+    });
+  });
+
+  test('a role containing only bots and the sender has an actionable warning and no new mint', async () => {
+    const { selectInteraction } = await collectRolePick({ pickedMembers: [
+      { id: 'sender-1', username: 'Sender' }, { id: 'bot-only', username: 'Robot', bot: true },
+    ] });
+    expect(mockMintLinks).toHaveBeenCalledTimes(1);
+    expect(selectInteraction.editReply.mock.calls[0][0].content).toMatch(/No new recipients.*\n.*1 bot\(s\) filtered/s);
+  });
+
+  test.each([false, true])('later role picks skip successful additions and retry failed additions (partial=%s)', async (partial) => {
+    const { collect, makeClick, selectInteraction, storedConfig } = await collectRolePick({
+      additionalResults: partial ? [{ ok: false }] : [],
+    });
+    const nextSelect = { ...selectInteraction, editReply: jest.fn().mockResolvedValue(undefined) };
+    const nextClick = makeClick('add');
+    nextClick.fetchReply = jest.fn().mockResolvedValue({ awaitMessageComponent: jest.fn().mockResolvedValue(nextSelect) });
+    mockDb.getSendConfig.mockResolvedValueOnce(storedConfig);
+    if (partial) mockDb.getSendRecipient.mockResolvedValueOnce({
+      send_id: 'send', sender_discord_id: 'sender-1', recipient_discord_id: 'u2', dm_status: 'failed',
+      qurl_id: 'q_role_0', qurl_link: 'https://q.test/role-0', resource_id: 'res-added', resource_type: 'file',
+      expires_at: Math.floor(Date.now() / 1000) + 86400,
+    });
+    try {
+      await collect(nextClick);
+      expect(mockSendDM.mock.calls.map(([id]) => id)).toEqual(partial ? ['u1', 'u2', 'u3', 'u2'] : ['u1', 'u2', 'u3']);
+      expect(mockMintLinks).toHaveBeenCalledTimes(2);
+      if (!partial) expect(nextSelect.editReply.mock.calls[0][0].content).toContain('No new recipients');
+    } finally {
+      clearCooldown('sender-1');
+    }
+  });
+
+  test('mixed direct and role picks explain already-delivered recipients once', async () => {
+    const { selectInteraction } = await collectRolePick({ overlap: true, cap: 4, pickedUsers: [
+      { id: 'u1', username: 'Alice' }, { id: 'u3', username: 'Carol' },
+    ] });
+    expect(mockSendDM.mock.calls.map(([id]) => id)).toEqual(['u1', 'u3', 'u2']);
+    expect(selectInteraction.editReply.mock.calls[0][0].content).toContain('1 recipient(s) already received this send — skipped.');
+  });
+
+  test('directly picked bots do not take the capacity reserved for role members', async () => {
+    const { selectInteraction } = await collectRolePick({ cap: 4, pickedUsers: [
+      { id: 'bot-a', username: 'Robot A', bot: true }, { id: 'bot-b', username: 'Robot B', bot: true },
+    ], pickedMembers: [
+      { id: 'u2', username: 'Bob' }, { id: 'u3', username: 'Carol' }, { id: 'u4', username: 'Dave' },
+    ] });
+    expect(mockSendDM.mock.calls.map(([id]) => id)).toEqual(['u1', 'u2', 'u3', 'u4']);
+    expect(selectInteraction.editReply.mock.calls[0][0].content).toContain('2 bot(s) cannot receive');
+  });
+
+  test.each([
+    { cap: 2, results: [{ ok: false }], warning: /Capped at 2/ },
+    { cap: 50, results: [{ ok: false }, { ok: false }], warning: /1 bot\(s\) filtered/ },
+  ])('completed zero-delivery attempts keep selection warnings (cap=$cap)', async ({ cap, results, warning }) => {
+    const { selectInteraction } = await collectRolePick({ cap, additionalResults: results });
+    const content = selectInteraction.editReply.mock.calls[0][0].content;
+    expect(content).toContain('Added 0 recipients');
+    expect(content).toMatch(warning);
+  });
+
+  test('Add Recipients warns when role expansion reaches its scan bound', async () => {
+    const { selectInteraction } = await collectRolePick({ cap: 2, pickedMembers: Array.from({ length: 9 }, (_, i) => ({
+      id: `role-bot-${i}`, username: 'Robot', bot: true,
+    })) });
+    expect(mockMintLinks).toHaveBeenCalledTimes(1);
+    expect(selectInteraction.editReply.mock.calls[0][0].content).toContain('could not be fully checked');
+  });
+
+  test('a revoked send stops before cold denied-role prewarm or empty-selection copy', async () => {
+    const { guild, selectInteraction } = await collectRolePick({ revoked: true, cold: true, mentionable: false });
+    expect(guild.members.list).not.toHaveBeenCalled();
+    expect(mockMintLinks).toHaveBeenCalledTimes(1);
+    expect(selectInteraction.editReply).toHaveBeenCalledWith({
+      content: 'Cannot add recipients — this send has already been revoked.', components: [],
+    });
+  });
+
+  test.each([false, true])('a denied cold role does not fetch members (everyone=%s)', async (everyone) => {
+    const { guild, selectInteraction } = await collectRolePick({ everyone, cold: true, mentionable: false });
+    expect(guild.members.list).not.toHaveBeenCalled();
+    expect(mockMintLinks).toHaveBeenCalledTimes(1);
+    expect(selectInteraction.editReply.mock.calls[0][0].content).toMatch(/permission|Mention Everyone/i);
+  });
+
+  test('a permitted cold @everyone pick warms members before adding recipients', async () => {
+    const { guild, selectInteraction } = await collectRolePick({ everyone: true, permission: true, cold: true });
+    expect(guild.members.list).toHaveBeenCalledTimes(1);
+    expect(mockSendDM.mock.calls.map(([id]) => id)).toEqual(['u1', 'u2', 'u3']);
+    expect(selectInteraction.editReply.mock.calls[0][0].content).toContain('bots cannot receive');
+  });
+
+  async function setupRevocableSend(recipients = [{ id: 'u1', username: 'Alice' }], selfDestructSeconds = null, { initialPartialFailure = false } = {}) {
     const collectHandlers = {};
     const response = {
       createMessageComponentCollector: jest.fn(() => ({
@@ -2797,6 +3018,7 @@ describe('executeSendPipeline — Revoke/Add Recipients mutual exclusion (#199)'
     const finishRevoke = defer();
 
     mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-initial', fileBuffer: new ArrayBuffer(8) });
+    if (initialPartialFailure) recipients = [{ id: 'u1', username: 'Alice' }, { id: 'u4', username: 'Dave' }];
     for (let offset = 0; offset < recipients.length; offset += 10) {
       if (offset > 0) mockReUploadBuffer.mockResolvedValueOnce({ resource_id: 'res-initial' });
       mockMintLinks.mockResolvedValueOnce(recipients.slice(offset, offset + 10).map((r) => ({
@@ -2804,6 +3026,7 @@ describe('executeSendPipeline — Revoke/Add Recipients mutual exclusion (#199)'
       })));
     }
     mockSendDM.mockResolvedValue({ ok: true, channelId: 'dm-c', messageId: 'dm-m' });
+    if (initialPartialFailure) mockSendDM.mockResolvedValueOnce({ ok: false });
     mockDb.recordQURLSendBatch.mockResolvedValue(undefined);
     mockDb.saveSendConfig.mockResolvedValue(undefined);
     mockDb.getSendItems.mockReset();
@@ -3738,7 +3961,7 @@ describe('handleAddRecipients — DB failure mid-flow', () => {
     expect(mockSendDM).not.toHaveBeenCalled();
   });
 
-  it('refuses oversized guarded batches before DDB and cleans up freshly minted resources', async () => {
+  it('refuses oversized guarded batches before minting or storage reads', async () => {
     const users = Array.from({ length: 100 }, (_, i) => ({
       id: `u${i}`,
       username: `User ${i}`,
@@ -3769,10 +3992,9 @@ describe('handleAddRecipients — DB failure mid-flow', () => {
     expect(result.newRecipients).toEqual([]);
     expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
     expect(mockSendDM).not.toHaveBeenCalled();
-    expect(mockRevokeMintedLinks).toHaveBeenCalledTimes(10);
-    expect(mockRevokeMintedLinks.mock.calls.map(call => call[0])).toEqual(
-      Array(10).fill('res-0'),
-    );
+    expect(mockRevokeMintedLinks).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDb.getSendRecipient).not.toHaveBeenCalled();
     expect(mockRevokeMintedLinks.mock.calls.every(call => call[0] === 'res-0' && call[1].length === 10)).toBe(true);
   });
 });
@@ -5197,6 +5419,52 @@ describe('Connector upload-size rejection reaches Discord (#1373)', () => {
     expect(message).not.toContain('raw-upstream-secret');
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain('raw-upstream-secret');
     expect(mockMintLinks).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('Add Recipients retries saved failed links', () => {
+  const expiresAt = () => Math.floor(Date.now() / 1000) + 3600;
+  function setupRetry() {
+    const row = { send_id: 'send-1', recipient_discord_id: 'u1', sender_discord_id: 'sender-1',
+      dm_status: 'failed', resource_id: 'res-retained', resource_type: 'file',
+      qurl_id: 'q_retained', qurl_link: 'https://q.test/retained', expires_at: expiresAt() };
+    mockDb.getSendConfig.mockResolvedValue({ resource_type: 'file', connector_resource_id: 'res-retained',
+      expires_in: '30m', recipient_count: 50, attachment_name: 'retained.txt' });
+    mockDb.getSendRecipient.mockResolvedValueOnce(row);
+    mockDb.recordQURLSendBatch.mockResolvedValue(undefined);
+    mockSendDM.mockResolvedValue({ ok: true, channelId: 'dm', messageId: 'message' });
+    return row;
+  }
+  test('retry at capacity uses the retained link, expiry and row without uploading or minting', async () => {
+    const row = setupRetry();
+    const result = await handleAddRecipients('send-1', makeUsersCollection([{ id: 'u1', username: 'Alice' }]), makeInteraction(), 'apikey');
+    expect(result.msg).toBe('Added 1 recipient');
+    expect(result.delivered).toBe(1);
+    expect(mockDownloadAndUpload).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockRevokeMintedLinks).not.toHaveBeenCalled();
+    expect(mockDb.recordQURLSendBatch).toHaveBeenCalledWith([
+      expect.objectContaining({ retryOf: row, qurlLink: row.qurl_link, qurlId: row.qurl_id, expiresAt: row.expires_at }),
+    ], { requireSendConfigUnrevoked: true, maxRecipients: 50 });
+    expect(mockSendDM).toHaveBeenCalledTimes(1);
+    const claimId = mockDb.recordQURLSendBatch.mock.calls[0][0][0].retryClaimId;
+    expect(claimId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(mockDb.markSendDMDelivered).toHaveBeenCalledWith('send-1', 'u1', 'dm', 'message', claimId);
+  });
+  test.each(['SEND_RECIPIENT_EXISTS', 'SEND_CONFIG_REVOKED', 'unconfirmed'])('a rejected retry claim (%s) never revokes the retained link or sends a DM', async code => {
+    setupRetry();
+    mockDb.recordQURLSendBatch.mockRejectedValueOnce(Object.assign(new Error('claim failed'), { code }));
+    const result = await handleAddRecipients('send-1', makeUsersCollection([{ id: 'u1', username: 'Alice' }]), makeInteraction(), 'apikey');
+    expect(result.delivered).toBe(0);
+    expect(mockRevokeMintedLinks).not.toHaveBeenCalled();
+    expect(mockSendDM).not.toHaveBeenCalled();
+  });
+  test.each(['pending', 'sent'])('a %s delivery cannot be claimed for retry', async status => {
+    const row = setupRetry(); row.dm_status = status;
+    await handleAddRecipients('send-1', makeUsersCollection([{ id: 'u1', username: 'Alice' }]), makeInteraction(), 'apikey');
+    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
+    expect(mockSendDM).not.toHaveBeenCalled();
   });
 });
 
