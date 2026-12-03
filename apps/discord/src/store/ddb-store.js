@@ -807,9 +807,21 @@ async function getRecentSends(senderDiscordId, limit = 10, guildId) {
   if (!Number.isInteger(limit) || limit <= 0) {
     throw new TypeError('getRecentSends: limit must be a positive integer');
   }
-  if (guildId !== undefined && (typeof guildId !== 'string' || guildId.length === 0)) {
+  if (guildId !== undefined && guildId !== null && (typeof guildId !== 'string' || !guildId)) {
     throw new TypeError('getRecentSends: guildId must be a non-empty string');
   }
+  const scoped = guildId !== undefined;
+  // TODO(upstream-contract): both history indexes require ALL metadata projection.
+  const historyQuery = scoped ? {
+    TableName: TABLES.qurl_sends,
+    IndexName: 'guild_sender_id-created_at-index',
+    KeyConditionExpression: 'guild_sender_id = :s',
+  } : {
+    TableName: TABLES.qurl_sends,
+    IndexName: 'sender_discord_id-created_at-index',
+    KeyConditionExpression: 'sender_discord_id = :s',
+  };
+  const partitionKey = scoped ? guildSenderKey(guildId, senderDiscordId) : senderDiscordId;
   // This is the revoke-menu query (handleRevoke is its only production
   // caller). Its result deliberately prioritizes retryable revocations over
   // global newest-first ordering, including when a one-slot caller is used.
@@ -858,10 +870,8 @@ async function getRecentSends(senderDiscordId, limit = 10, guildId) {
   const GSI_PAGE_LIMIT = 100;
   for (let page = 0; page < MAX_GSI_PAGES && sendIdOrder.length < TARGET_UNIQUE_SENDS; page++) {
     const sendsRes = await ddb.send(new QueryCommand({
-      TableName: TABLES.qurl_sends,
-      IndexName: 'sender_discord_id-created_at-index',
-      KeyConditionExpression: 'sender_discord_id = :s',
-      ExpressionAttributeValues: { ':s': senderDiscordId },
+      ...historyQuery,
+      ExpressionAttributeValues: { ':s': partitionKey },
       ScanIndexForward: false,
       Limit: GSI_PAGE_LIMIT,
       ExclusiveStartKey,
@@ -875,9 +885,10 @@ async function getRecentSends(senderDiscordId, limit = 10, guildId) {
     // ScanIndexForward to true, revisit this — first-seen would
     // become oldest-wins which isn't what we want.
     for (const row of sendsRes.Items || []) {
-      // Missing guild scope also stays hidden; never infer ownership for legacy rows.
-      // Filter before counting unique sends so other guilds cannot fill the menu.
-      if (guildId !== undefined && row.guild_id !== guildId) continue;
+      // Reject mismatched stored scope even when a derived index key matches.
+      // Only an explicit null scope exposes the legacy bucket.
+      if (scoped && (row.sender_discord_id !== senderDiscordId ||
+          (guildId === null ? row.guild_id != null && row.guild_id !== '' : row.guild_id !== guildId))) continue;
       if (!metaBySendId.has(row.send_id)) {
         sendIdOrder.push(row.send_id);
         metaBySendId.set(row.send_id, row);

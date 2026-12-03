@@ -1403,6 +1403,24 @@ describe('qurl sends', () => {
     }
   });
 
+  test.each(['guild-A', 'guild-B', null])('getRecentSends scopes the index query to guild %p and rejects mismatched rows', async (guildId) => {
+    const sends = [
+      { send_id: 'A', sender_discord_id: 'sender', guild_id: 'guild-A' },
+      { send_id: 'B', sender_discord_id: 'sender', guild_id: 'guild-B' },
+      { send_id: 'legacy', sender_discord_id: 'sender' },
+      { send_id: 'foreign', sender_discord_id: 'other', guild_id: guildId },
+    ];
+    ddbMock.on(QueryCommand).callsFake(input => input.IndexName
+      ? { Items: sends }
+      : { Items: [{ send_id: input.ExpressionAttributeValues[':sid'], dm_status: 'sent' }] });
+    ddbMock.on(GetCommand).resolves({});
+    const result = await store.getRecentSends('sender', 5, guildId);
+    expect(result.map(send => send.send_id)).toEqual([guildId === null ? 'legacy' : guildId.at(-1)]);
+    const query = ddbMock.commandCalls(QueryCommand)[0].args[0].input;
+    expect(query).toMatchObject({ IndexName: 'guild_sender_id-created_at-index', KeyConditionExpression: 'guild_sender_id = :s', ExpressionAttributeValues: { ':s': JSON.stringify([guildId, 'sender']) }, Limit: 100 });
+    expect(query).not.toHaveProperty('FilterExpression');
+  });
+
   test('getRecentSends: uses base-table Query per send for accurate recipient_count', async () => {
     ddbMock.on(QueryCommand).callsFake((input) => {
       const cmd = input;
@@ -2547,8 +2565,8 @@ describe('qurl sends', () => {
   test.each(['guild-a', 'guild-b'])('getRecentSends scopes the sender history to %s before fanout', async (guildId) => {
     ddbMock.on(QueryCommand).callsFake((input) => {
       if (input.IndexName) return Promise.resolve({ Items: [
-        { send_id: 'a', guild_id: 'guild-a', created_at: '2026-10-31T01:00:00Z' },
-        { send_id: 'b', guild_id: 'guild-b', created_at: '2026-10-31T00:00:00Z' },
+        { send_id: 'a', sender_discord_id: 'sender', guild_id: 'guild-a', created_at: '2026-10-31T01:00:00Z' },
+        { send_id: 'b', sender_discord_id: 'sender', guild_id: 'guild-b', created_at: '2026-10-31T00:00:00Z' },
         { send_id: 'legacy', created_at: '2026-10-30T00:00:00Z' },
       ] });
       return Promise.resolve({ Items: [{ recipient_discord_id: 'r1', dm_status: 'sent' }] });
@@ -2564,10 +2582,10 @@ describe('qurl sends', () => {
     ddbMock.on(QueryCommand).callsFake((input) => {
       if (!input.IndexName) return Promise.resolve({ Items: [{ recipient_discord_id: 'r1', dm_status: 'sent' }] });
       if (!input.ExclusiveStartKey) return Promise.resolve({
-        Items: [{ send_id: 'other', guild_id: 'guild-a' }],
+        Items: [{ send_id: 'other', sender_discord_id: 'sender', guild_id: 'guild-a' }],
         LastEvaluatedKey: { send_id: 'other', recipient_discord_id: 'r1' },
       });
-      return Promise.resolve({ Items: [{ send_id: 'mine', guild_id: 'guild-b' }] });
+      return Promise.resolve({ Items: [{ send_id: 'mine', sender_discord_id: 'sender', guild_id: 'guild-b' }] });
     });
     ddbMock.on(GetCommand).resolves({});
     const result = await store.getRecentSends('sender', 1, 'guild-b');
@@ -2575,7 +2593,7 @@ describe('qurl sends', () => {
     expect(ddbMock.commandCalls(QueryCommand).filter(call => call.args[0].input.IndexName)).toHaveLength(2);
   });
 
-  test.each([null, '', 1])('getRecentSends rejects an invalid explicit guild scope: %s', async (guildId) => {
+  test.each(['', 1])('getRecentSends rejects an invalid explicit guild scope: %s', async (guildId) => {
     await expect(store.getRecentSends('sender', 5, guildId)).rejects.toThrow('guildId must be a non-empty string');
     expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(0);
   });
