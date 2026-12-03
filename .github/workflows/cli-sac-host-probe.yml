@@ -58,11 +58,9 @@ jobs:
             try {
               $process = Start-Process -FilePath $binary -NoNewWindow -PassThru -Wait
             } catch {
-              $errorDetail = $_.Exception
-              while ($errorDetail.InnerException) { $errorDetail = $errorDetail.InnerException }
-              $blocked = $errorDetail -is [ComponentModel.Win32Exception] -and $errorDetail.NativeErrorCode -in @(577, 4551)
+              $blocked = $_.Exception.ToString() -match 'An Application Control policy has blocked this file'
               if (-not $blocked) { throw }
-              Write-Host "Windows rejected $name with code $( $errorDetail.NativeErrorCode )"
+              Write-Host "Windows Application Control blocked $name"
             }
             if (-not $blocked) { throw "Windows ran the unsigned $arch control" }
           }
