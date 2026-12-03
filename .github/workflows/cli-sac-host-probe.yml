@@ -18,6 +18,18 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $env:RUNNER_TEMP 'qurl-sac-fixture'
+          New-Item -ItemType Directory -Path $fixture | Out-Null
+          $source = Join-Path $fixture 'main.go'
+          $nonce = [guid]::NewGuid().ToString()
+          Set-Content -LiteralPath $source -Value "package main`nimport `"fmt`"`nfunc main() { fmt.Println(`"$nonce`") }"
+          foreach ($arch in @('amd64', 'arm64')) {
+            $env:GOOS = 'windows'
+            $env:GOARCH = $arch
+            $env:CGO_ENABLED = '0'
+            & go build -o (Join-Path $fixture "unsigned-$arch.exe") $source
+            if ($LASTEXITCODE -ne 0) { throw "Could not build the unsigned $arch control" }
+          }
           $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy'
           $value = 'VerifiedAndReputablePolicyState'
           $policyId = '0283ac0f-fff1-49ae-ada1-8a933130cad6'
@@ -31,4 +43,28 @@ jobs:
           $sac | Select-Object PolicyID,FriendlyName,IsSystemPolicy,IsAuthorized,IsEnforced | Format-List
           if (-not $sac.IsSystemPolicy -or -not $sac.IsEnforced) {
             throw 'The inbox Smart App Control policy is not enforcing on this hosted runner'
+          }
+
+          $controlsStarted = Get-Date
+          $trusted = Get-AuthenticodeSignature -LiteralPath "$env:SystemRoot\System32\whoami.exe"
+          if ($trusted.Status -ne 'Valid') { throw 'Microsoft execution control has no valid signature' }
+          & "$env:SystemRoot\System32\whoami.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Microsoft-signed execution control did not start' }
+          foreach ($arch in @('amd64', 'arm64')) {
+            $name = "unsigned-$arch.exe"
+            $binary = Join-Path $fixture $name
+            if ((Get-AuthenticodeSignature -LiteralPath $binary).Status -ne 'NotSigned') { throw "Expected an unsigned $arch control" }
+            Set-Content -LiteralPath $binary -Stream 'Zone.Identifier' -Value "[ZoneTransfer]`r`nZoneId=3"
+            $blocked = $false
+            try {
+              $process = Start-Process -FilePath $binary -NoNewWindow -PassThru -Wait
+            } catch {
+              $blocked = $true
+              Write-Host "Windows rejected $name"
+            }
+            if (-not $blocked) { throw "Windows ran the unsigned $arch control" }
+            $event = Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-CodeIntegrity/Operational'; Id=3077; StartTime=$controlsStarted} -ErrorAction SilentlyContinue |
+              Where-Object { $_.ToXml().Contains($name) } | Select-Object -First 1
+            if (-not $event) { throw "No enforced code integrity block event found for $name" }
+            Write-Host "Verified enforced code integrity block for $name"
           }
