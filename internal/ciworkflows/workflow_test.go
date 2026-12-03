@@ -2771,7 +2771,8 @@ func TestCLIReleaseValidatesPackagesBeforePublication(t *testing.T) {
 	if releaseSteps[stageName].Uses != "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a" ||
 		releaseSteps[stageName].With["if-no-files-found"] != "error" ||
 		!strings.Contains(fmt.Sprint(releaseSteps[stageName].With["path"]), "dist/qurl_*_darwin_*.tar.gz") ||
-		!strings.Contains(fmt.Sprint(releaseSteps[stageName].With["path"]), "dist/qurl_*_windows_amd64.zip") {
+		!strings.Contains(fmt.Sprint(releaseSteps[stageName].With["path"]), "dist/qurl_*_windows_amd64.zip") ||
+		!strings.Contains(fmt.Sprint(releaseSteps[stageName].With["path"]), "dist/qurl_*_windows_arm64.zip") {
 		t.Errorf("staged Homebrew bundle is not exact: %#v", releaseSteps[stageName])
 	}
 
@@ -2828,7 +2829,11 @@ func TestCLIReleaseValidatesPackagesBeforePublication(t *testing.T) {
 		download.With["digest-mismatch"] != "error" || windows == nil {
 		t.Fatal("Windows release archive validation is not exact and fail closed")
 	}
-	if !strings.Contains(windows.Run, "qurl_${releaseVersion}_windows_amd64.zip") ||
+	if !strings.Contains(windows.Run, "qurl_${releaseVersion}_windows_${arch}.zip") ||
+		!strings.Contains(windows.Run, `$architectures = @('amd64')`) ||
+		!strings.Contains(windows.Run, `if ($requireSmartAppControl) { $architectures += 'arm64' }`) ||
+		!strings.Contains(windows.Run, `$_.IsEnforced -eq $true`) ||
+		!strings.Contains(windows.Run, `$signature.TimeStamperCertificate`) ||
 		!strings.Contains(windows.Run, "$versionOutput = & $binary version") ||
 		!strings.Contains(windows.Run, "$versionLine = $versionOutput | Select-Object -First 1") ||
 		strings.Contains(windows.Run, "(& $binary version | Select-Object -First 1)") ||

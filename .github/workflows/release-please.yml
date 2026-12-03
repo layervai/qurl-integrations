@@ -842,7 +842,8 @@ jobs:
           path: |
             dist/homebrew/Casks/qurl.rb
             dist/qurl_*_darwin_*.tar.gz
-            dist/qurl_*_windows_*.zip
+            dist/qurl_*_windows_amd64.zip
+            dist/qurl_*_windows_arm64.zip
           if-no-files-found: error
           include-hidden-files: false
           compression-level: 0
