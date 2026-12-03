@@ -348,6 +348,7 @@ jobs:
           jq -r '"Exact packaged customer journey passed: " + .journey_url' <<<"$selection"
 
   release-cli:
+    environment: cli-windows-signing
     needs: cli-release-gate
     if: >-
       !cancelled() && !inputs.production_proof_only && needs.cli-release-gate.result == 'success' &&
@@ -509,6 +510,21 @@ jobs:
             exit 1
           }
 
+      - name: Install pinned Jsign
+        run: |
+          jar="$RUNNER_TEMP/jsign-7.6.jar"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/ebourg/jsign/releases/download/7.6/jsign-7.6.jar -o "$jar"
+          echo "6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5  $jar" | sha256sum --check
+          echo "QURL_JSIGN_JAR=$jar" >> "$GITHUB_ENV"
+
+      - name: Authenticate to Microsoft Artifact Signing
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        with:
+          client-id: ${{ vars.AZURE_SIGNING_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_SIGNING_TENANT_ID }}
+          allow-no-subscriptions: true
+
       # release.mode keep-existing (pinned in .goreleaser.yml): GoReleaser
       # uploads artifacts to the release release-please just created and
       # keeps its notes.
@@ -524,6 +540,9 @@ jobs:
           # this commit for several components at once, and GoReleaser's
           # auto-detection would otherwise pick one by version-sort luck.
           GORELEASER_CURRENT_TAG: ${{ env.CLI_TAG }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
 
       - name: Verify the draft CLI trust posture
         env:
@@ -823,7 +842,7 @@ jobs:
           path: |
             dist/homebrew/Casks/qurl.rb
             dist/qurl_*_darwin_*.tar.gz
-            dist/qurl_*_windows_amd64.zip
+            dist/qurl_*_windows_*.zip
           if-no-files-found: error
           include-hidden-files: false
           compression-level: 0
@@ -983,12 +1002,21 @@ jobs:
     if: >-
       !cancelled() && needs.release-cli.result == 'success' &&
       needs.cli-release-gate.outputs.required == 'true'
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            require_sac: false
+          - runner: {group: qurl-windows-sac}
+            require_sac: true
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     permissions:
       actions: read
       contents: read
     env:
+      WINDOWS_PUBLISHER_NAME: ${{ vars.QURL_WINDOWS_PUBLISHER_NAME }}
       CLI_TAG: ${{ needs.cli-release-gate.outputs.cli_tag }}
       QURL_RELEASE_HUB_PIN_MODE: ${{ needs.release-cli.outputs.hub_pin_mode }}
       QURL_RELEASE_HUB_PUBLIC_KEY_SHA256: ${{ secrets.QURL_PROD_NHP_HUB_PUBLIC_KEY_SHA256 }}
@@ -1004,43 +1032,65 @@ jobs:
         shell: pwsh
         run: |
           $releaseVersion = $env:CLI_TAG.TrimStart('v')
-          $archive = Join-Path $env:RUNNER_TEMP "qurl-release-archive-validation/qurl_${releaseVersion}_windows_amd64.zip"
-          $extracted = Join-Path $env:RUNNER_TEMP 'qurl-release-windows'
-          if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw 'exact Windows release archive is missing' }
-          Expand-Archive -LiteralPath $archive -DestinationPath $extracted -ErrorAction Stop
-          $binary = Join-Path $extracted 'qurl.exe'
-          if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'Windows release archive has no qurl.exe' }
-          $versionOutput = & $binary version
-          if ($LASTEXITCODE -ne 0) {
-            throw "Windows release archive qurl version exited $LASTEXITCODE"
-          }
-          $versionLine = $versionOutput | Select-Object -First 1
-          if (-not $versionLine) {
-            throw 'Windows release archive printed no version line'
-          }
-          $versionFields = $versionLine.Trim() -split '\s+'
-          if ($versionFields.Count -lt 3 -or $versionFields[2] -cne $releaseVersion) {
-            throw "Windows release archive reports $($versionFields[2]), want $releaseVersion"
-          }
-          $trustOutput = @(& $binary version --verify-release-native-trust 2>&1)
-          $trustStatus = $LASTEXITCODE
-          switch ($env:QURL_RELEASE_HUB_PIN_MODE) {
-            'pinned' {
-              if ($trustStatus -ne 0 -or $trustOutput.Count -ne 1 -or $trustOutput[0] -cne $env:QURL_RELEASE_HUB_PUBLIC_KEY_SHA256) {
-                throw 'Windows release archive has the wrong production Hub trust pin'
-              }
+          $requireSmartAppControl = '${{ matrix.require_sac }}' -eq 'true'
+          if ($requireSmartAppControl) {
+            $policies = & CiTool.exe -lp -json
+            if ($LASTEXITCODE -ne 0) { throw 'Could not read Windows code integrity policy' }
+            $enforced = ($policies | ConvertFrom-Json).Policies | Where-Object {
+              $_.PolicyID.Trim('{}') -eq '0283ac0f-fff1-49ae-ada1-8a933130cad6' -and $_.IsEnforced -eq $true
             }
-            'dark' {
-              $trustText = $trustOutput -join "`n"
-              if ($trustStatus -eq 0 -or $trustText -cnotmatch 'missing required built-in connection settings') {
-                throw 'dark Windows release archive did not fail with the fixed redacted diagnostic'
-              }
-            }
-            default { throw 'Windows release archive Hub-pin mode is invalid' }
+            if (-not $enforced) { throw 'Smart App Control must be in enforcement mode' }
           }
-          foreach ($command in ($env:QURL_RELEASE_LIFECYCLE_COMMANDS -split ' ')) {
-            & $binary $command --help *> $null
-            if ($LASTEXITCODE -ne 0) { throw "Windows release archive does not expose $command" }
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_PUBLISHER_NAME)) { throw 'Expected Windows publisher is missing' }
+          $architectures = @('amd64')
+          if ($requireSmartAppControl) { $architectures += 'arm64' }
+          foreach ($arch in $architectures) {
+            $archive = Join-Path $env:RUNNER_TEMP "qurl-release-archive-validation/qurl_${releaseVersion}_windows_${arch}.zip"
+            $extracted = Join-Path $env:RUNNER_TEMP "qurl-release-windows-$arch"
+            Expand-Archive -LiteralPath $archive -DestinationPath $extracted -ErrorAction Stop
+            $binary = Join-Path $extracted 'qurl.exe'
+            $signature = Get-AuthenticodeSignature -LiteralPath $binary
+            if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
+                -not $signature.TimeStamperCertificate -or
+                $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -cne $env:WINDOWS_PUBLISHER_NAME) {
+              throw "Windows $arch release executable needs a valid timestamped signature from the expected publisher"
+            }
+            if ($requireSmartAppControl) {
+              Set-Content -LiteralPath $binary -Stream 'Zone.Identifier' -Value "[ZoneTransfer]`r`nZoneId=3"
+            }
+            $versionOutput = & $binary version
+            if ($LASTEXITCODE -ne 0) {
+              throw "Windows release archive qurl version exited $LASTEXITCODE"
+            }
+            $versionLine = $versionOutput | Select-Object -First 1
+            if (-not $versionLine) {
+              throw 'Windows release archive printed no version line'
+            }
+            $versionFields = $versionLine.Trim() -split '\s+'
+            if ($versionFields.Count -lt 3 -or $versionFields[2] -cne $releaseVersion) {
+              throw "Windows release archive reports $($versionFields[2]), want $releaseVersion"
+            }
+            $trustOutput = @(& $binary version --verify-release-native-trust 2>&1)
+            $trustStatus = $LASTEXITCODE
+            switch ($env:QURL_RELEASE_HUB_PIN_MODE) {
+              'pinned' {
+                if ($trustStatus -ne 0 -or $trustOutput.Count -ne 1 -or $trustOutput[0] -cne $env:QURL_RELEASE_HUB_PUBLIC_KEY_SHA256) {
+                  throw 'Windows release archive has the wrong production Hub trust pin'
+                }
+              }
+              'dark' {
+                $trustText = $trustOutput -join "`n"
+                if ($trustStatus -eq 0 -or $trustText -cnotmatch 'missing required built-in connection settings') {
+                  throw 'dark Windows release archive did not fail with the fixed redacted diagnostic'
+                }
+              }
+              default { throw 'Windows release archive Hub-pin mode is invalid' }
+            }
+            foreach ($command in ($env:QURL_RELEASE_LIFECYCLE_COMMANDS -split ' ')) {
+              & $binary $command --help *> $null
+              if ($LASTEXITCODE -ne 0) { throw "Windows release archive does not expose $command" }
+            }
+            Write-Host "Verified Windows $arch archive. Smart App Control required: $requireSmartAppControl"
           }
 
   public-production-candidate:
