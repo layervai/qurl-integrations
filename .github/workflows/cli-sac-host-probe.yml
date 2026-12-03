@@ -45,7 +45,6 @@ jobs:
             throw 'The inbox Smart App Control policy is not enforcing on this hosted runner'
           }
 
-          $controlsStarted = Get-Date
           $trusted = Get-AuthenticodeSignature -LiteralPath "$env:SystemRoot\System32\whoami.exe"
           if ($trusted.Status -ne 'Valid') { throw 'Microsoft execution control has no valid signature' }
           & "$env:SystemRoot\System32\whoami.exe"
@@ -59,12 +58,11 @@ jobs:
             try {
               $process = Start-Process -FilePath $binary -NoNewWindow -PassThru -Wait
             } catch {
-              $blocked = $true
-              Write-Host "Windows rejected $name"
+              $errorDetail = $_.Exception
+              while ($errorDetail.InnerException) { $errorDetail = $errorDetail.InnerException }
+              $blocked = $errorDetail -is [ComponentModel.Win32Exception] -and $errorDetail.NativeErrorCode -in @(577, 4551)
+              if (-not $blocked) { throw }
+              Write-Host "Windows rejected $name with code $( $errorDetail.NativeErrorCode )"
             }
             if (-not $blocked) { throw "Windows ran the unsigned $arch control" }
-            $event = Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-CodeIntegrity/Operational'; Id=3077; StartTime=$controlsStarted} -ErrorAction SilentlyContinue |
-              Where-Object { $_.ToXml().Contains($name) } | Select-Object -First 1
-            if (-not $event) { throw "No enforced code integrity block event found for $name" }
-            Write-Host "Verified enforced code integrity block for $name"
           }
