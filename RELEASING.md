@@ -190,12 +190,12 @@ federated credential must accept only
 Set the repository variable `QURL_WINDOWS_PUBLISHER_NAME` to the certificate's
 publisher common name.
 
-The release requires a Windows 11 Arm runner in the `qurl-windows-sac` runner
-group, restricted to this release workflow on `main`. Enable Smart App
-Control in enforcement mode on the runner. The job checks the active policy,
-validates each ZIP's executable signature and timestamp, marks the file as
-downloaded from the internet, and runs both versions. The x64 build runs under
-emulation in this check and also runs on the separate x64 validation runner.
+The release enables Smart App Control on a disposable GitHub-hosted Windows 11
+Arm runner and requires Windows to report that its built-in policy is authorized
+and enforcing. The job validates each ZIP's executable signature and timestamp,
+marks the file as downloaded from the internet, and runs both builds. The x64
+build runs under emulation in this check and also runs on the separate native
+x64 validation runner.
 
 ## Verify a release
 

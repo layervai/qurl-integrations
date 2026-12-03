@@ -2832,6 +2832,8 @@ func TestCLIReleaseValidatesPackagesBeforePublication(t *testing.T) {
 	if !strings.Contains(windows.Run, "qurl_${releaseVersion}_windows_${arch}.zip") ||
 		!strings.Contains(windows.Run, `$architectures = @('amd64')`) ||
 		!strings.Contains(windows.Run, `if ($requireSmartAppControl) { $architectures += 'arm64' }`) ||
+		!strings.Contains(windows.Run, `-Name VerifiedAndReputablePolicyState -PropertyType DWord -Value 1`) ||
+		!strings.Contains(windows.Run, `& CiTool.exe -r`) ||
 		!strings.Contains(windows.Run, `$_.IsEnforced -eq $true`) ||
 		!strings.Contains(windows.Run, `$signature.TimeStamperCertificate`) ||
 		!strings.Contains(windows.Run, "$versionOutput = & $binary version") ||

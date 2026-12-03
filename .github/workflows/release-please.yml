@@ -1009,7 +1009,7 @@ jobs:
         include:
           - runner: windows-latest
             require_sac: false
-          - runner: {group: qurl-windows-sac}
+          - runner: windows-11-arm
             require_sac: true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
@@ -1035,10 +1035,15 @@ jobs:
           $releaseVersion = $env:CLI_TAG.TrimStart('v')
           $requireSmartAppControl = '${{ matrix.require_sac }}' -eq 'true'
           if ($requireSmartAppControl) {
+            $policyKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy'
+            New-ItemProperty -LiteralPath $policyKey -Name VerifiedAndReputablePolicyState -PropertyType DWord -Value 1 -Force | Out-Null
+            & CiTool.exe -r
+            if ($LASTEXITCODE -ne 0) { throw 'Could not refresh Windows code integrity policy' }
             $policies = & CiTool.exe -lp -json
             if ($LASTEXITCODE -ne 0) { throw 'Could not read Windows code integrity policy' }
             $enforced = ($policies | ConvertFrom-Json).Policies | Where-Object {
-              $_.PolicyID.Trim('{}') -eq '0283ac0f-fff1-49ae-ada1-8a933130cad6' -and $_.IsEnforced -eq $true
+              $_.PolicyID.Trim('{}') -eq '0283ac0f-fff1-49ae-ada1-8a933130cad6' -and
+              $_.IsSystemPolicy -eq $true -and $_.IsAuthorized -eq $true -and $_.IsEnforced -eq $true
             }
             if (-not $enforced) { throw 'Smart App Control must be in enforcement mode' }
           }
