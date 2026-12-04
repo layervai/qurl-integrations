@@ -76,6 +76,7 @@ protected resources. Start with the guide for the task you want to complete:
 | Share files in Gmail through expiring links | [Browser extension for Gmail](apps/chrome-extension/README.md) |
 | Build or submit the Microsoft Edge extension | [Edge installation and release guide](apps/edge-extension/README.md) |
 | Develop or deploy the Microsoft Teams integration | [Teams integration source and deployment guide](apps/teams/README.md) |
+| Review an interactive Streamlit dashboard | [Streamlit widget example](docs/streamlit-demo/README.md) |
 | Serve a private S3 static site through a connector | [Private S3 origin image](origins/s3-static-connector/README.md) |
 | Mint links from Cloudflare, Netlify, or Vercel | [Edge function templates](templates/README.md) |
 
