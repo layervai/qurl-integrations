@@ -1,9 +1,10 @@
 
 const fs = require('fs');
 const path = require('path');
-const parser = require('@babel/parser');
+let parser;
 let traverse;
 beforeAll(async () => {
+  parser = await import('@babel/parser');
   ({ default: traverse } = await import('@babel/traverse'));
 });
 
@@ -201,7 +202,10 @@ describe('loadtest duration bound — static checks that name the dropped site',
     path.join(__dirname, '..', 'scripts', 'loadtest-standalone.js'),
     'utf8',
   );
-  const ast = parser.parse(source, { sourceType: 'unambiguous' });
+  let ast;
+  beforeAll(() => {
+    ast = parser.parse(source, { sourceType: 'unambiguous' });
+  });
 
   const countIn = (fnName, nodeType, matches) => {
     let count = 0;

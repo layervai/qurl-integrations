@@ -1,8 +1,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const parser = require('@babel/parser');
+let parser;
 let traverse;
 beforeAll(async () => {
+  parser = await import('@babel/parser');
   const module = await import('@babel/traverse');
   traverse = module.default.default || module.default;
 });
@@ -84,11 +85,17 @@ function envReads(files, strict = true) {
           throw new Error('Untracked process module import');
         }
       },
+      ImportExpression({ node }) {
+        if (strict && (node.source.type !== 'StringLiteral'
+            || INDIRECT_ENV_MODULES.includes(node.source.value))) {
+          throw new Error('Untracked module import');
+        }
+      },
       MemberExpression: member,
       OptionalMemberExpression: member,
       CallExpression({ node }) {
         const callee = node.callee;
-        const loader = callee?.name === 'require' || callee?.type === 'Import'
+        const loader = callee?.name === 'require'
           || (['MemberExpression', 'OptionalMemberExpression'].includes(callee?.type)
             && ['require', 'getBuiltinModule'].includes(propertyName(callee)));
         if (strict && loader && (node.arguments[0]?.type !== 'StringLiteral'
