@@ -30,14 +30,11 @@ func (h *Handler) handleAgentToggle(requestCtx context.Context, w http.ResponseW
 	if !h.requireAdminStoreSync(w) {
 		return
 	}
-	if !h.requireAdminSync(requestCtx, w, teamID, userID, AdminActionAgentToggle) {
-		return
-	}
 
 	_, rest := slashVerb(strings.TrimSpace(values.Get(fieldText)), adminVerbAgent)
 	arg := strings.ToLower(strings.TrimSpace(rest))
 
-	var enable, show bool
+	var enable, show, usage bool
 	switch arg {
 	case "", "status", "show":
 		show = true
@@ -46,6 +43,21 @@ func (h *Handler) handleAgentToggle(requestCtx context.Context, w http.ResponseW
 	case "off", "disable", "disabled", "false":
 		enable = false
 	default:
+		usage = true
+	}
+	var authorization slackdata.PolicyAuthorization
+	if show || usage {
+		if !h.requireAdminSync(requestCtx, w, teamID, userID, AdminActionAgentToggle) {
+			return
+		}
+	} else {
+		var allowed bool
+		authorization, allowed = h.requirePolicyAdminSync(requestCtx, w, teamID, userID, AdminActionAgentToggle)
+		if !allowed {
+			return
+		}
+	}
+	if usage {
 		respondSlack(w, "Usage: `agent on` or `agent off` (or bare `agent` to show the current state).")
 		return
 	}
@@ -59,7 +71,7 @@ func (h *Handler) handleAgentToggle(requestCtx context.Context, w http.ResponseW
 		respondSlack(w, h.agentToggleStatus(ctx, teamID))
 		return
 	}
-	if err := h.cfg.AdminStore.SetAgentEnabled(ctx, teamID, enable); err != nil {
+	if err := h.cfg.AdminStore.SetAgentEnabled(authorization.Context(ctx), teamID, enable); err != nil {
 		respondSlack(w, agentToggleSetError(err))
 		return
 	}
@@ -108,6 +120,9 @@ func (h *Handler) agentToggleOrgDarkSuffix() string {
 // agentToggleSetError maps a SetAgentEnabled failure to user-facing copy without
 // leaking internals — the only expected error is the unbound-workspace 404.
 func agentToggleSetError(err error) string {
+	if reply := policyMutationReply(err); reply != "" {
+		return reply
+	}
 	var se *slackdata.Error
 	if errors.As(err, &se) && se.StatusCode == http.StatusNotFound {
 		return "This workspace isn't set up yet — run `/qurl setup` first, then try again."

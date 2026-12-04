@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
 	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
 	"github.com/layervai/qurl-integrations/shared/client"
 )
@@ -193,7 +195,7 @@ func (h *Handler) revokeResourceResult(ctx context.Context, log *slog.Logger, te
 	log = log.With("resource_id", sanitizeLogValue(resourceID))
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
-		log.Error("revoke: failed to get API key", "error", sanitizeLogValue(err.Error()))
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "revoke: failed to get API key", "error", sanitizeLogValue(err.Error()))
 		return newActionCoreResult(false, authErrorMessage(err, commandUser), "Workspace API key was not available.")
 	}
 	readCtx, cancelRead := context.WithTimeout(ctx, revokeAdvisoryTimeout)
@@ -269,8 +271,8 @@ func (h *Handler) revokeResourceResult(ctx context.Context, log *slog.Logger, te
 				// resource without sweeping the bot's channel policies). Sweep here
 				// too, not only on the live-delete path. Idempotent and safe: for a
 				// genuinely typo'd id that references no channel, it's a no-op.
-				h.purgeResourceBindings(ctx, log, teamID, resourceID)
-				return newActionCoreResult(false, fmt.Sprintf("`$%s` not found — already revoked, or check the id.", escapeMrkdwnCode(displayToken)), "Resource was not found or was already revoked.")
+				cleanupNote := h.purgeResourceBindings(ctx, log, teamID, resourceID)
+				return newActionCoreResult(false, fmt.Sprintf("`$%s` not found — already revoked, or check the id.", escapeMrkdwnCode(displayToken))+cleanupNote, "Resource was not found or was already revoked.")
 			case http.StatusUnauthorized, http.StatusForbidden:
 				// API key rejected — point at /qurl setup so the admin has
 				// a concrete reconnect path rather than a generic error.
@@ -286,8 +288,8 @@ func (h *Handler) revokeResourceResult(ctx context.Context, log *slog.Logger, te
 	// must not leave an orphaned `$alias` behind (one that still reports "already
 	// bound" yet lists no resource). Best-effort and post-success — the resource
 	// is already gone, so a sweep failure only leaves a recoverable orphan and
-	// must not change the revoke reply.
-	h.purgeResourceBindings(ctx, log, teamID, resourceID)
+	// must not hide the completed revocation. Report any remaining bindings.
+	cleanupNote := h.purgeResourceBindings(ctx, log, teamID, resourceID)
 	// The teardown note rides on the SUCCESS branch only. A REPEAT revoke lands
 	// here, not on the 404 branch — qurl-service answers 204 for an
 	// already-revoked resource (RevokeQurl returns nil once the status is
@@ -302,7 +304,7 @@ func (h *Handler) revokeResourceResult(ctx context.Context, log *slog.Logger, te
 		cardText += "\n\n" + revokeLifecycleUncertainNote
 		auditDisplay += " Lifecycle checks were incomplete."
 	}
-	return newActionCoreResult(true, cardText, auditDisplay)
+	return newActionCoreResult(true, cardText+cleanupNote, auditDisplay)
 }
 
 // purgeResourceBindings removes the just-revoked resourceID from every channel
@@ -318,21 +320,27 @@ func (h *Handler) revokeResourceResult(ctx context.Context, log *slog.Logger, te
 // any read/write failure is logged and skipped rather than surfaced — the revoke
 // already succeeded upstream, and a missed binding is recoverable.
 // The caller supplies the escaped workspace/resource log context.
-func (h *Handler) purgeResourceBindings(ctx context.Context, log *slog.Logger, teamID, resourceID string) {
+func (h *Handler) purgeResourceBindings(ctx context.Context, log *slog.Logger, teamID, resourceID string) string {
 	if h.cfg.AdminStore == nil {
-		return
+		return ""
 	}
 	channels, err := h.cfg.AdminStore.ChannelsForResource(ctx, teamID, resourceID)
 	if err != nil {
 		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "revoke: channel-binding sweep failed; an orphaned alias may remain",
 			"error", sanitizeLogValue(err.Error()))
-		return
+		return revokeBindingsRemainNote
 	}
+	cleanupNote := ""
 	for _, channelID := range channels {
 		unbound, err := h.cfg.AdminStore.PurgeResourceFromChannel(ctx, teamID, channelID, resourceID)
+		var conflict *ddbtypes.ConditionalCheckFailedException
+		if errors.As(err, &conflict) {
+			unbound, err = h.cfg.AdminStore.PurgeResourceFromChannel(ctx, teamID, channelID, resourceID)
+		}
 		if err != nil {
 			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "revoke: failed to purge resource from a channel; an orphaned alias may remain",
 				"error", sanitizeLogValue(err.Error()), "channel_id", sanitizeLogValue(channelID))
+			cleanupNote = revokeBindingsRemainNote
 			continue
 		}
 		if len(unbound) > 0 {
@@ -340,6 +348,7 @@ func (h *Handler) purgeResourceBindings(ctx context.Context, log *slog.Logger, t
 				"channel_id", sanitizeLogValue(channelID), "aliases", unbound)
 		}
 	}
+	return cleanupNote
 }
 
 // handleListRevokeClick handles the admin-only red "Revoke" button on a
@@ -380,13 +389,16 @@ func (h *Handler) handleListRevokeClick(w http.ResponseWriter, payload *interact
 		// Mutation gate, fail-closed and bounded off h.baseCtx. (AdminStore is
 		// unreachable-nil in practice — the Revoke button only renders when
 		// listCallerCanEdit passes — but requireAdminForClick fails safe anyway.)
-		if !h.requireAdminForClick(log, responseURL, teamID, userID, "this command is admin-only") {
+		authorization, allowed := h.requireAdminForClick(log, responseURL, teamID, userID, "this command is admin-only")
+		if !allowed {
 			return
 		}
-		_ = h.postResponse(log, responseURL, h.revokeResource(ctx, log, teamID, userID, snapshot.ResourceID, snapshot.Token))
+		_ = h.postResponse(log, responseURL, h.revokeResource(authorization.Context(ctx), log, teamID, userID, snapshot.ResourceID, snapshot.Token))
 	}) {
 		log.Warn("async pool saturated — dropping list Revoke click")
 		h.Go(func() { _ = h.postResponse(log, responseURL, ackBusy) })
 	}
 	respondJSON(w, http.StatusOK, map[string]any{})
 }
+
+const revokeBindingsRemainNote = "\n\n:warning: Channel bindings may remain because local cleanup did not complete. Contact your qURL operator to finish cleanup."

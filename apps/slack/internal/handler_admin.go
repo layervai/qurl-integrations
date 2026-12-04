@@ -80,10 +80,10 @@ func (h *Handler) handleAdmin(requestCtx context.Context, w http.ResponseWriter,
 
 // requireTransferOwnerSync is a preflight for precise Slack replies; TransferOwnership's
 // conditional UpdateItem remains the authoritative race guard.
-func (h *Handler) requireTransferOwnerSync(ctx context.Context, w http.ResponseWriter, teamID, userID string) bool {
+func (h *Handler) requireTransferOwnerSync(ctx context.Context, w http.ResponseWriter, teamID, userID string) (slackdata.PolicyAuthorization, bool) {
 	if teamID == "" || userID == "" {
 		respondSlack(w, ":warning: missing team_id or user_id in slash command payload")
-		return false
+		return slackdata.PolicyAuthorization{}, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, adminGateBudget)
 	defer cancel()
@@ -91,23 +91,37 @@ func (h *Handler) requireTransferOwnerSync(ctx context.Context, w http.ResponseW
 	if err != nil {
 		slog.Error("owner check failed", "error", err, "team_id", slacklog.ID(teamID), "user_id", slacklog.ID(userID), "action", string(AdminTransferOwnership))
 		respondSlack(w, ":warning: failed to verify owner status (upstream error; see logs).")
-		return false
+		return slackdata.PolicyAuthorization{}, false
 	}
 	if ownerID == "" {
 		respondSlack(w, workspaceUnboundReply)
-		return false
+		return slackdata.PolicyAuthorization{}, false
 	}
 	if !slackdata.LooksLikeSlackUserID(ownerID) {
 		slog.Warn("owner command denied: legacy shape-bad owner_id requires setup refresh", "team_id", slacklog.ID(teamID), "user_id", slacklog.ID(userID), "action", string(AdminTransferOwnership), "legacy_owner_prefix", slackdata.LegacyOwnerPrefix(ownerID), "owner_id_len", len(ownerID))
 		respondSlack(w, ":warning: qURL is connected with a legacy workspace ownership record. Run `/qurl setup <email>` to refresh it, then retry `/qurl-admin transfer-ownership @user`.")
-		return false
+		return slackdata.PolicyAuthorization{}, false
 	}
 	if ownerID != userID {
 		slog.Warn("owner command denied", "team_id", slacklog.ID(teamID), "user_id", slacklog.ID(userID), "action", string(AdminTransferOwnership))
 		respondSlack(w, ":warning: this command is owner-only")
-		return false
+		return slackdata.PolicyAuthorization{}, false
 	}
-	return true
+	authorization, err := h.cfg.AdminStore.AuthorizePolicyWrite(ctx, teamID, userID)
+	if err != nil {
+		slog.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "owner authorization failed", "error", err, "team_id", slacklog.ID(teamID), "user_id", slacklog.ID(userID))
+		reply := policyMutationReply(err)
+		if reply == "" {
+			reply = "failed to verify owner status (upstream error; see logs)."
+		}
+		respondSlack(w, ":warning: "+reply)
+		return slackdata.PolicyAuthorization{}, false
+	}
+	if !authorization.IsOwner() {
+		respondSlack(w, ":warning: this command is owner-only")
+		return slackdata.PolicyAuthorization{}, false
+	}
+	return authorization, true
 }
 
 // requireAdminStoreSync renders the "admin features not configured"
@@ -218,25 +232,29 @@ func (h *Handler) requireAdminSync(requestCtx context.Context, w http.ResponseWr
 // (not a request ctx) so a client abort can't cancel the deliberate gate.
 // adminOnlyMsg is the surface-specific denial copy (warning prefix added here).
 // Shared by the /qurl list Revoke button and the conversation-mode confirm card.
-func (h *Handler) requireAdminForClick(log *slog.Logger, responseURL, teamID, userID, adminOnlyMsg string) bool {
+func (h *Handler) requireAdminForClick(log *slog.Logger, responseURL, teamID, userID, adminOnlyMsg string) (slackdata.PolicyAuthorization, bool) {
 	if h.cfg.AdminStore == nil {
 		_ = h.postResponse(log, responseURL, ":warning: Admin features are not configured for this deployment.")
-		return false
+		return slackdata.PolicyAuthorization{}, false
 	}
 	ctx, cancel := context.WithTimeout(h.baseCtx, adminGateBudget)
-	isAdmin, _, err := h.cfg.AdminStore.CheckAdmin(ctx, teamID, userID)
+	authorization, isAdmin, err := h.authorizePolicyWrite(ctx, teamID, userID)
 	cancel()
 	if err != nil {
-		log.Error("admin click gate: check failed", "error", err, "team_id", slacklog.ID(teamID), "user_id", slacklog.ID(userID))
-		_ = h.postResponse(log, responseURL, ":warning: failed to verify admin status (upstream error; see logs).")
-		return false
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "admin click gate: check failed", "error", err, "team_id", slacklog.ID(teamID), "user_id", slacklog.ID(userID))
+		reply := policyMutationReply(err)
+		if reply == "" {
+			reply = "failed to verify admin status (upstream error; see logs)."
+		}
+		_ = h.postResponse(log, responseURL, ":warning: "+reply)
+		return slackdata.PolicyAuthorization{}, false
 	}
 	if !isAdmin {
 		log.Warn("admin click gate: non-admin denied", "team_id", slacklog.ID(teamID), "user_id", slacklog.ID(userID))
 		_ = h.postResponse(log, responseURL, ":warning: "+adminOnlyMsg)
-		return false
+		return slackdata.PolicyAuthorization{}, false
 	}
-	return true
+	return authorization, true
 }
 
 // handleAdminAdd promotes the target Slack user to admin on the
@@ -250,7 +268,8 @@ func (h *Handler) requireAdminForClick(log *slog.Logger, responseURL, teamID, us
 //
 // Other store errors surface as the generic upstream-error reply.
 func (h *Handler) handleAdminAdd(requestCtx context.Context, w http.ResponseWriter, teamID, callerUserID string, cmd *Command) {
-	if !h.requireAdminSync(requestCtx, w, teamID, callerUserID, AdminAdd) {
+	authorization, allowed := h.requirePolicyAdminSync(requestCtx, w, teamID, callerUserID, AdminAdd)
+	if !allowed {
 		return
 	}
 	target := cmd.UserID
@@ -265,7 +284,11 @@ func (h *Handler) handleAdminAdd(requestCtx context.Context, w http.ResponseWrit
 	}
 	ctx, cancel := context.WithTimeout(requestCtx, adminSyncVerbBudget)
 	defer cancel()
-	if err := h.cfg.AdminStore.AddAdmin(ctx, teamID, target); err != nil {
+	if err := h.cfg.AdminStore.AddAdmin(authorization.Context(ctx), teamID, target); err != nil {
+		if reply := policyMutationReply(err); reply != "" {
+			respondSlack(w, reply)
+			return
+		}
 		var se *slackdata.Error
 		if errors.As(err, &se) {
 			// Discriminate on (StatusCode, Code) — mirrors RemoveAdmin
@@ -315,7 +338,8 @@ func (h *Handler) handleAdminAdd(requestCtx context.Context, w http.ResponseWrit
 //
 // Other store errors surface as the generic upstream-error reply.
 func (h *Handler) handleAdminRemove(requestCtx context.Context, w http.ResponseWriter, teamID, callerUserID string, cmd *Command) {
-	if !h.requireAdminSync(requestCtx, w, teamID, callerUserID, AdminRemove) {
+	authorization, allowed := h.requirePolicyAdminSync(requestCtx, w, teamID, callerUserID, AdminRemove)
+	if !allowed {
 		return
 	}
 	target := cmd.UserID
@@ -329,7 +353,11 @@ func (h *Handler) handleAdminRemove(requestCtx context.Context, w http.ResponseW
 	}
 	ctx, cancel := context.WithTimeout(requestCtx, adminSyncVerbBudget)
 	defer cancel()
-	if err := h.cfg.AdminStore.RemoveAdmin(ctx, teamID, target); err != nil {
+	if err := h.cfg.AdminStore.RemoveAdmin(authorization.Context(ctx), teamID, target); err != nil {
+		if reply := policyMutationReply(err); reply != "" {
+			respondSlack(w, reply)
+			return
+		}
 		var se *slackdata.Error
 		if errors.As(err, &se) {
 			switch {
@@ -443,7 +471,8 @@ func (h *Handler) handleAdminList(requestCtx context.Context, w http.ResponseWri
 func (h *Handler) handleAdminTransferOwnership(requestCtx context.Context, w http.ResponseWriter, teamID, enterpriseID, callerUserID string, cmd *Command) {
 	transferCtx, transferCancel := context.WithTimeout(requestCtx, adminTransferSyncBudget)
 	defer transferCancel()
-	if !h.requireTransferOwnerSync(transferCtx, w, teamID, callerUserID) {
+	authorization, allowed := h.requireTransferOwnerSync(transferCtx, w, teamID, callerUserID)
+	if !allowed {
 		return
 	}
 	target := cmd.UserID
@@ -486,7 +515,12 @@ func (h *Handler) handleAdminTransferOwnership(requestCtx context.Context, w htt
 	}
 	ctx, cancel := context.WithTimeout(transferCtx, adminSyncVerbBudget)
 	defer cancel()
-	if err := h.cfg.AdminStore.TransferOwnership(ctx, teamID, callerUserID, target); err != nil {
+	if err := h.cfg.AdminStore.TransferOwnership(authorization.Context(ctx), teamID, callerUserID, target); err != nil {
+		if reply := policyMutationReply(err); reply != "" {
+			slog.Warn("workspace policy scope changed", "error", err, "team_id", teamID)
+			respondSlack(w, reply)
+			return
+		}
 		var se *slackdata.Error
 		if errors.As(err, &se) {
 			switch {
@@ -509,4 +543,37 @@ func (h *Handler) handleAdminTransferOwnership(requestCtx context.Context, w htt
 	}
 	slog.Info("admin transfer ownership succeeded", "team_id", slacklog.ID(teamID), "user_id", slacklog.ID(callerUserID), "target_user_id", slacklog.ID(target))
 	respondSlack(w, fmt.Sprintf("Transferred qURL workspace ownership to <@%s>. They can now run `/qurl setup`; the qURL account/key will not change until they do.", target))
+}
+
+func (h *Handler) authorizePolicyWrite(ctx context.Context, teamID, userID string) (slackdata.PolicyAuthorization, bool, error) {
+	authorization, err := h.cfg.AdminStore.AuthorizePolicyWrite(ctx, teamID, userID)
+	var denied *slackdata.Error
+	if errors.As(err, &denied) && denied.StatusCode == http.StatusForbidden {
+		return authorization, false, nil
+	}
+	return authorization, err == nil, err
+}
+
+func (h *Handler) requirePolicyAdminSync(requestCtx context.Context, w http.ResponseWriter, teamID, userID string, action AdminAction) (slackdata.PolicyAuthorization, bool) {
+	if teamID == "" || userID == "" {
+		respondSlack(w, ":warning: missing team_id or user_id in slash command payload")
+		return slackdata.PolicyAuthorization{}, false
+	}
+	ctx, cancel := context.WithTimeout(requestCtx, adminGateBudget)
+	defer cancel()
+	authorization, allowed, err := h.authorizePolicyWrite(ctx, teamID, userID)
+	if err != nil {
+		slog.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "admin check failed", "error", err, "team_id", slacklog.ID(teamID), "user_id", slacklog.ID(userID), "action", string(action))
+		reply := policyMutationReply(err)
+		if reply == "" {
+			reply = "failed to verify admin status (upstream error; see logs)."
+		}
+		respondSlack(w, ":warning: "+reply)
+		return authorization, false
+	}
+	if !allowed {
+		slog.Warn("admin command denied: non-admin", "team_id", slacklog.ID(teamID), "user_id", slacklog.ID(userID), "action", string(action))
+		respondSlack(w, ":warning: That command is admin-only. Ask a workspace qURL admin to run it.")
+	}
+	return authorization, allowed
 }

@@ -601,7 +601,7 @@ func TestRevokeResource_PurgesChannelBindings(t *testing.T) {
 	})
 	h := newAdminTestHandler(t, ts)
 
-	msg := h.revokeResource(context.Background(), slog.Default(), testAdminTeamID, testAdminUserID, testRevokeResourceID, testRevokeAlias)
+	msg := h.revokeResource(testPolicyContext(context.Background(), t, h.cfg.AdminStore, testAdminTeamID, testAdminUserID), slog.Default(), testAdminTeamID, testAdminUserID, testRevokeResourceID, testRevokeAlias)
 	if !strings.Contains(msg, "Revoked") {
 		t.Fatalf("revoke message = %q, want a success confirmation", msg)
 	}
@@ -651,7 +651,7 @@ func TestRevokeResource_PurgesOnReadGone(t *testing.T) {
 	refuseRevokeDelete(t, ts, testRevokeResourceID, "after the read reported the resource gone")
 	h := newAdminTestHandler(t, ts)
 
-	msg := h.revokeResource(context.Background(), slog.Default(), testAdminTeamID, testAdminUserID, testRevokeResourceID, testRevokeAlias)
+	msg := h.revokeResource(testPolicyContext(context.Background(), t, h.cfg.AdminStore, testAdminTeamID, testAdminUserID), slog.Default(), testAdminTeamID, testAdminUserID, testRevokeResourceID, testRevokeAlias)
 	if !strings.Contains(msg, "not found") {
 		t.Fatalf("revoke message = %q, want the already-revoked surface", msg)
 	}
@@ -777,7 +777,7 @@ func TestRevokeResource_InspectionFallback(t *testing.T) {
 				}
 			})
 			h := newAdminTestHandler(t, ts)
-			result := h.revokeResourceResult(context.Background(), slog.Default(), testAdminTeamID, testAdminUserID, testTunnelResourceID, testRevokeAlias)
+			result := h.revokeResourceResult(testPolicyContext(context.Background(), t, h.cfg.AdminStore, testAdminTeamID, testAdminUserID), slog.Default(), testAdminTeamID, testAdminUserID, testTunnelResourceID, testRevokeAlias)
 			if sharing.Load() == 0 || deletes.Load() == 0 {
 				t.Errorf("sharing calls=%d, deletes=%d; want both", sharing.Load(), deletes.Load())
 			}
@@ -858,7 +858,7 @@ func TestRevokeResource_PurgesOnAlreadyGone(t *testing.T) {
 	})
 	h := newAdminTestHandler(t, ts)
 
-	msg := h.revokeResource(context.Background(), slog.Default(), testAdminTeamID, testAdminUserID, testRevokeResourceID, testRevokeAlias)
+	msg := h.revokeResource(testPolicyContext(context.Background(), t, h.cfg.AdminStore, testAdminTeamID, testAdminUserID), slog.Default(), testAdminTeamID, testAdminUserID, testRevokeResourceID, testRevokeAlias)
 	if !strings.Contains(msg, "not found") {
 		t.Fatalf("revoke message = %q, want the already-revoked surface", msg)
 	}
@@ -896,7 +896,7 @@ func TestRevokeResource_AdvisoryTimeoutsReserveDeleteBudget(t *testing.T) {
 			}),
 		}))
 	}
-	result := h.revokeResourceResult(ctx, slog.Default(), testAdminTeamID, testAdminUserID, testRevokeResourceID, testRevokeAlias)
+	result := h.revokeResourceResult(testPolicyContext(ctx, t, h.cfg.AdminStore, testAdminTeamID, testAdminUserID), slog.Default(), testAdminTeamID, testAdminUserID, testRevokeResourceID, testRevokeAlias)
 	if probes != 2 || deletes != 1 || !result.audit.success || revokeAliasBound(t, h) {
 		t.Errorf("probes=%d, deletes=%d, success=%v; want two bounded failures followed by confirmed revoke and cleanup", probes, deletes, result.audit.success)
 	}
