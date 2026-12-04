@@ -61,7 +61,6 @@ const {
 const {
   downloadAndUpload,
   mintLinks,
-  uploadJsonToConnector,
   isAllowedSourceUrl,
   revokeMintedLinks,
 } = require('./connector');
@@ -82,12 +81,6 @@ const {
   flowIdForInteraction,
   siblingMessageForStage,
 } = require('./flow-dispatch');
-const {
-  findPlaceFromText,
-  getPlaceDetails,
-  buildPlaceUrl,
-  decodePlaceIdSentinel,
-} = require('./places');
 const {
   sendDM,
 } = require('./discord');
@@ -118,7 +111,6 @@ const {
   REVOKE_CONTENT_SAFE_MAX,
   renderRevokeContent,
 } = require('./revoke-render');
-
 
 // Absolute floor above which a single send earns a `WARN`-level
 // audit log at executeSendPipeline entry. 1000 chosen as the cliff
@@ -158,7 +150,6 @@ function largeSendThreshold() {
 // dimensional purpose (e.g. a future "rate_limit" if we add upstream
 // 429 handling).
 
-
 // Only an apiDetail that connector.js bounded and redacted itself
 // (assertUploadResult → redactUploadApiDetail, which sets apiDetailRedacted)
 // is log-safe. Gate on that local marker, never on apiCode: other paths parse
@@ -177,7 +168,6 @@ function logSafeApiDetail(error) {
 // goes through here too — owns both the contract and the cardinality
 // discipline in one place. See #276.
 
-
 // Shared helper: many Discord API calls (edits, updates, follow-ups) are
 // best-effort — if the interaction token expired or Discord is briefly
 // degraded, we log a warning and continue rather than fail the whole flow.
@@ -185,27 +175,9 @@ function logSafeApiDetail(error) {
 // one-liners across this file.
 const logIgnoredDiscordErr = (err) => logger.warn('Discord API op failed (ignored)', { error: err.message });
 
-// --- qURL send helpers ---
+const QURL_MAP_RETIRED_REPLY = '❌ Maps sharing has been retired. Use `/qurl send` to share files. Existing links can still be revoked.';
 
-function isGoogleMapsURL(url) {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    // Match google.com, google.co.uk, google.com.au but not google.evil.com
-    const isGoogleHost = /^(www\.)?google\.[a-z]{2,3}(\.[a-z]{2})?$/.test(host) ||
-                         /^maps\.google\.[a-z]{2,3}(\.[a-z]{2})?$/.test(host) ||
-                         host === 'goo.gl' ||
-                         host === 'maps.app.goo.gl';
-    if (!isGoogleHost) return false;
-    if (host === 'goo.gl') return parsed.pathname.startsWith('/maps/');
-    if (host === 'maps.app.goo.gl') return true;
-    if (host.startsWith('maps.google.')) return true;
-    return parsed.pathname.startsWith('/maps');
-  } catch {
-    return false;
-  }
-}
+// --- qURL send helpers ---
 
 // Best-effort host extraction for log lines. URL parsing throws on
 // pathological input (no scheme, embedded null, etc.) — swallow and
@@ -748,108 +720,6 @@ const WARNING_NAME_CODEPOINT_CAP = 80;
 // construct a menu Discord rejects at validation regardless of how
 // USER_SELECT_PER_PICK_CAP or QURL_SEND_MAX_RECIPIENTS are configured.
 const DISCORD_SELECT_MAX_VALUES_HARD_CAP = 25;
-
-// Shared Google Maps URL patterns. `/qurl map`'s slash-option
-// `location:` consumes these — extracted to a single source so a
-// future "new URL shape" tweak only happens here.
-//
-// Each pattern bounds character-class repetition (`{1,500}`, `{1,32}`,
-// etc.) to keep ReDoS-resistant against pathological inputs.
-const MAPS_URL_PATTERNS = [
-  /https?:\/\/(?:www\.)?google\.com\/maps\/(?:place|search|dir|@)[\w/.,@?=&+%-]{1,500}/,
-  /https?:\/\/(?:goo\.gl\/maps|maps\.app\.goo\.gl)\/[\w-]{1,100}/,
-  // Defense-in-depth: exclude `<>"'|\` from the embed-tail character
-  // class. `isGoogleMapsURL` re-validates host and downstream sanitizers
-  // escape rendering, so these chars aren't exploitable today — but
-  // narrowing the regex here makes the bound tighter against URL
-  // shapes that would never come from a legitimate maps embed link.
-  /https?:\/\/(?:www\.)?google\.com\/maps\/embed\/v1\/\w{1,32}\?[^\s<>"'|\\`]{1,500}/,
-];
-
-// decodeURIComponent throws URIError on malformed %-encoding (e.g. %ZZ).
-// Swallow + return the raw string — a garbled label is preferable to a
-// crashed command handler.
-function safeDecodeURIComponent(s) {
-  try { return decodeURIComponent(s); } catch { return s; }
-}
-
-// Parse a free-form `location:` input into one of three shapes:
-//   - URL input → { locationUrl, locationName }
-//   - place_id sentinel from autocomplete → { placeId }
-//   - free text → { text }
-//
-// Callers pass the result to resolveLocation, which hits Places for the
-// sentinel + text branches. The URL branch synchronously short-circuits.
-function parseLocationInput(rawInput) {
-  const decodedPlaceId = decodePlaceIdSentinel(rawInput);
-  if (decodedPlaceId !== null) {
-    return { locationUrl: null, locationName: null, placeId: decodedPlaceId };
-  }
-  let detectedUrl = null;
-  for (const pattern of MAPS_URL_PATTERNS) {
-    const match = rawInput.match(pattern);
-    if (match) { detectedUrl = match[0]; break; }
-  }
-  if (detectedUrl && isGoogleMapsURL(detectedUrl)) {
-    const queryMatch = detectedUrl.match(/[?&]q=([^&]+)/);
-    // `?api=1&query=…` is the canonical "Maps URL" form (the one
-    // resolveLocation constructs). Match it too so a sender who
-    // re-shares a previously-constructed qURL map URL still gets a
-    // name extracted instead of falling back to "location" in the
-    // recipient embed.
-    const apiQueryMatch = detectedUrl.match(/[?&]query=([^&]+)/);
-    const placeMatch = detectedUrl.match(/\/place\/([^/@]+)/);
-    let name = null;
-    if (queryMatch) name = safeDecodeURIComponent(queryMatch[1].replace(/\+/g, ' '));
-    else if (apiQueryMatch) name = safeDecodeURIComponent(apiQueryMatch[1].replace(/\+/g, ' '));
-    else if (placeMatch) name = safeDecodeURIComponent(placeMatch[1].replace(/\+/g, ' '));
-    return { locationUrl: detectedUrl, locationName: name };
-  }
-  return {
-    locationUrl: null,
-    locationName: null,
-    text: rawInput,
-  };
-}
-
-// Failure modes of resolveLocation. handleQurlMap maps each to a
-// distinct user-facing reply.
-const RESOLVE_REASON = Object.freeze({
-  NO_API_KEY: 'no_api_key',
-  NOT_FOUND: 'not_found',
-  ERROR: 'error',
-});
-
-// Discriminated result of resolveLocation. Callers check `.ok`:
-//   { ok: true,  locationUrl, locationName }            (success)
-//   { ok: false, reason: RESOLVE_REASON.<...> }         (failure)
-async function resolveLocation(parsed) {
-  if (parsed.locationUrl) {
-    return { ok: true, locationUrl: parsed.locationUrl, locationName: parsed.locationName };
-  }
-  if (!config.GOOGLE_MAPS_API_KEY) {
-    return { ok: false, reason: RESOLVE_REASON.NO_API_KEY };
-  }
-  try {
-    const place = parsed.placeId
-      ? await getPlaceDetails(parsed.placeId)
-      : await findPlaceFromText(parsed.text);
-    if (!place || !place.placeId) {
-      return { ok: false, reason: RESOLVE_REASON.NOT_FOUND };
-    }
-    return {
-      ok: true,
-      locationUrl: buildPlaceUrl(place.name, place.placeId),
-      locationName: place.name || place.address || null,
-    };
-  } catch (err) {
-    logger.warn('resolveLocation: Places API call failed', {
-      kind: parsed.placeId ? 'placeId' : 'text',
-      error: err && err.message,
-    });
-    return { ok: false, reason: RESOLVE_REASON.ERROR };
-  }
-}
 
 // Trust-signal Link button surfaced beside Step Through on every
 // delivery DM. Mirrors a browser address bar's "click the lock to
@@ -1792,8 +1662,6 @@ async function executeSendPipeline(interaction, {
   apiKey,
   resourceType,
   attachment,
-  locationUrl,
-  locationName,
   // Initial recipients are deduped and bot-filtered upstream; self-send is allowed.
   recipients,
   expiresIn,
@@ -1819,9 +1687,18 @@ async function executeSendPipeline(interaction, {
     components: [],
   }).catch(logIgnoredDiscordErr);
 
+  if (resourceType === RESOURCE_TYPES.MAPS) {
+    clearCooldown(interaction.user.id);
+    return interaction.editReply({ content: QURL_MAP_RETIRED_REPLY, components: [] });
+  }
+
   const failures = [];
   function addGateFailure(ErrorCtor, msg, reason) {
     failures.push({ ErrorCtor, msg, reason });
+  }
+
+  if (resourceType !== RESOURCE_TYPES.FILE) {
+    addGateFailure(TypeError, `executeSendPipeline: unsupported resourceType ${String(resourceType)}`, 'unsupported_resource_type');
   }
 
   // Validate the future index identity before minting any live links.
@@ -1958,111 +1835,69 @@ async function executeSendPipeline(interaction, {
     if (slotWatchdog) { clearTimeout(slotWatchdog); slotWatchdog = null; }
   };
   try {
-    if (resourceType === RESOURCE_TYPES.FILE) {
-      // Atomic claim. The earlier cap-check at file acceptance is UX-only
-      // (told the user upfront the system was busy); five users could each
-      // pass that check while activeFileSends == 0, then all sit in the
-      // 3-min Step-3 form loop, then all increment here past the cap. Re-
-      // check at the increment point to keep the cap honest.
-      if (activeFileSends >= MAX_CONCURRENT_FILE_SENDS) {
-        logger.audit(AUDIT_EVENTS.UPLOAD_REJECTED_CAPACITY, {
-          user_id: interaction.user.id, stage: 'slot_claim',
-          active_file_sends: activeFileSends, max_concurrent: MAX_CONCURRENT_FILE_SENDS,
-        });
-        clearCooldown(interaction.user.id);
-        logger.warn('File send rejected at slot-claim: concurrency cap reached', {
-          activeFileSends, sendId, sendNonce, userId: interaction.user.id,
-        });
-        return interaction.editReply({
-          content: 'The bot is processing too many file sends right now. Please try again in a moment.',
-          components: [],
-        });
-      }
-      activeFileSends++;
-      fileSendSlotClaimed = true;
-      slotWatchdog = setTimeout(() => {
-        if (fileSendSlotClaimed) {
-          logger.error('activeFileSends slot watchdog fired — slot force-released', { sendId, sendNonce, userId: interaction.user.id });
-          activeFileSends--;
-          fileSendSlotClaimed = false;
-        }
-      }, 5 * 60 * 1000);
-      slotWatchdog.unref();
-      const filename = sanitizeFilename(attachment.name);
-      const expiresAt = expiryToISO(expiresIn);
 
-      const { resource_id: resourceId } = await downloadAndUpload(attachment.url, filename, attachment.contentType, apiKey, selfDestructSeconds);
-      connectorResourceId = resourceId;
-      const allLinks = await mintLinksInBatches({
-        sendId,
-        initialResourceId: resourceId,
-        expiresAt,
-        recipientCount: recipients.length,
-        apiKey,
-        selfDestructSeconds,
-        // Guild-scope the mint so watermark attribution (/qurl detect,
-        // #1101) can resolve back to this guild. interaction.guildId is
-        // guaranteed non-null here — the /qurl send + /qurl map entry
-        // points both DM-reject before reaching the pipeline.
-        guildId: interaction.guildId,
+    // Atomic claim. The earlier cap-check at file acceptance is UX-only
+    // (told the user upfront the system was busy); five users could each
+    // pass that check while activeFileSends == 0, then all sit in the
+    // 3-min Step-3 form loop, then all increment here past the cap. Re-
+    // check at the increment point to keep the cap honest.
+    if (activeFileSends >= MAX_CONCURRENT_FILE_SENDS) {
+      logger.audit(AUDIT_EVENTS.UPLOAD_REJECTED_CAPACITY, {
+        user_id: interaction.user.id, stage: 'slot_claim',
+        active_file_sends: activeFileSends, max_concurrent: MAX_CONCURRENT_FILE_SENDS,
       });
-
-      if (allLinks.length < recipients.length) {
-        logger.error('mintLinks returned fewer links than expected', { expected: recipients.length, got: allLinks.length });
-        clearCooldown(interaction.user.id);
-        return interaction.editReply({ content: `Only ${allLinks.length} of ${recipients.length} links could be created. Please try again.` });
-      }
-
-      qurlLinks = recipients.map((r, i) => ({
-        recipientId: r.id,
-        qurlLink: allLinks[i].qurl_link,
-        expiresAt: Math.floor(Date.parse(allLinks[i].expires_at) / 1000),
-        qurlId: allLinks[i].qurl_id,
-        resourceId: allLinks[i].resourceId,
-      }));
-      logger.audit(AUDIT_EVENTS.UPLOAD_SUCCESS, { send_id: sendId, kind: 'file' });
-    } else {
-      // Location send — upload JSON payload to connector, then mint in batches
-      // of MINT_BATCH_SIZE against the same resource.
-      const locPayload = { type: 'google-map', url: locationUrl, name: locationName || locationUrl };
-      // Note: google-map JSON resources hit the connector's render
-      // carve-out (mapEmbedTmpl/mapFallbackTmpl don't honor
-      // expire_after at view time — infra repo #480).
-      // We still forward selfDestructSeconds so behavior matches the
-      // contract once the carve-out is removed; today it's a no-op.
-      const firstUpload = await uploadJsonToConnector(locPayload, 'location.json', apiKey, selfDestructSeconds);
-      connectorResourceId = firstUpload.resource_id;
-
-      const expiresAt = expiryToISO(expiresIn);
-      const allLinks = await mintLinksInBatches({
-        sendId,
-        initialResourceId: firstUpload.resource_id,
-        expiresAt,
-        recipientCount: recipients.length,
-        apiKey,
-        selfDestructSeconds,
-        // Guild-scope the mint for watermark attribution (#1101) — see the
-        // file-send branch above. Maps payloads carry no image to watermark
-        // today, but threading guild_id keeps the two pipelines symmetric
-        // and future-proofs a watermarked map render.
-        guildId: interaction.guildId,
+      clearCooldown(interaction.user.id);
+      logger.warn('File send rejected at slot-claim: concurrency cap reached', {
+        activeFileSends, sendId, sendNonce, userId: interaction.user.id,
       });
-
-      if (allLinks.length < recipients.length) {
-        logger.error('mintLinks returned fewer links than expected for location', { expected: recipients.length, got: allLinks.length });
-        clearCooldown(interaction.user.id);
-        return interaction.editReply({ content: `Only ${allLinks.length} of ${recipients.length} links could be created. Please try again.` });
-      }
-
-      qurlLinks = recipients.map((r, i) => ({
-        recipientId: r.id,
-        qurlLink: allLinks[i].qurl_link,
-        expiresAt: Math.floor(Date.parse(allLinks[i].expires_at) / 1000),
-        qurlId: allLinks[i].qurl_id,
-        resourceId: allLinks[i].resourceId,
-      }));
-      logger.audit(AUDIT_EVENTS.UPLOAD_SUCCESS, { send_id: sendId, kind: 'location' });
+      return interaction.editReply({
+        content: 'The bot is processing too many file sends right now. Please try again in a moment.',
+        components: [],
+      });
     }
+    activeFileSends++;
+    fileSendSlotClaimed = true;
+    slotWatchdog = setTimeout(() => {
+      if (fileSendSlotClaimed) {
+        logger.error('activeFileSends slot watchdog fired — slot force-released', { sendId, sendNonce, userId: interaction.user.id });
+        activeFileSends--;
+        fileSendSlotClaimed = false;
+      }
+    }, 5 * 60 * 1000);
+    slotWatchdog.unref();
+    const filename = sanitizeFilename(attachment.name);
+    const expiresAt = expiryToISO(expiresIn);
+
+    const { resource_id: resourceId } = await downloadAndUpload(attachment.url, filename, attachment.contentType, apiKey, selfDestructSeconds);
+    connectorResourceId = resourceId;
+    const allLinks = await mintLinksInBatches({
+      sendId,
+      initialResourceId: resourceId,
+      expiresAt,
+      recipientCount: recipients.length,
+      apiKey,
+      selfDestructSeconds,
+      // Guild-scope the mint so watermark attribution (/qurl detect,
+      // #1101) can resolve back to this guild. interaction.guildId is
+      // guaranteed non-null here — the /qurl send entry rejects DMs.
+      guildId: interaction.guildId,
+    });
+
+    if (allLinks.length < recipients.length) {
+      logger.error('mintLinks returned fewer links than expected', { expected: recipients.length, got: allLinks.length });
+      clearCooldown(interaction.user.id);
+      return interaction.editReply({ content: `Only ${allLinks.length} of ${recipients.length} links could be created. Please try again.` });
+    }
+
+    qurlLinks = recipients.map((r, i) => ({
+      recipientId: r.id,
+      qurlLink: allLinks[i].qurl_link,
+      expiresAt: Math.floor(Date.parse(allLinks[i].expires_at) / 1000),
+      qurlId: allLinks[i].qurl_id,
+      resourceId: allLinks[i].resourceId,
+    }));
+    logger.audit(AUDIT_EVENTS.UPLOAD_SUCCESS, { send_id: sendId, kind: 'file' });
+
   } catch (error) {
     // Audit for the CloudWatch metric filter + alarm at the infrastructure repository
     // qurl-bot-discord/terraform/monitoring.tf (qurl-integrations#276); the why
@@ -2230,7 +2065,7 @@ async function executeSendPipeline(interaction, {
   try {
     await db.saveSendConfig({
       sendId, senderDiscordId: interaction.user.id, resourceType, connectorResourceId,
-      actualUrl: locationUrl || null, expiresIn, personalMessage, locationName,
+      expiresIn, personalMessage,
       attachmentName: attachment?.name || null,
       attachmentContentType: attachment?.contentType || null,
       attachmentUrl: attachment?.url || null,
@@ -2997,6 +2832,10 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
     return { msg: 'Send configuration not found.', newLinks: [], delivered: 0, failed: 0, newRecipients: [] };
   }
 
+  if (sendConfig.actual_url || sendConfig.resource_type === RESOURCE_TYPES.MAPS) {
+    return { msg: 'Cannot add recipients — location/URL sharing through this bot has been retired. Existing links can still be revoked.', newLinks: [], delivered: 0, failed: 0, newRecipients: [] };
+  }
+
   // getSendConfig runs after the user-select await, so revoking_at/revoked_at
   // catch button, slash-command, and out-of-band revokes that landed while
   // the Add Recipients picker was open. recordQURLSendBatch repeats this
@@ -3055,22 +2894,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
   // Create new qURL links for each resource type in the send config
   // recipientLinks[recipientId] = [{ qurlLink, resourceId, resType, label }]
   const recipientLinks = {};
-  // connector_resource_id exists for file AND location sends because maps are
-  // uploaded as JSON resources before minting. Classify by the persisted
-  // payload shape instead, or a location send would look like a mixed send and
-  // produce duplicate (send_id, recipient_id) rows.
   const hasFilePayload = Boolean(sendConfig.attachment_url);
-  const hasLocation = Boolean(sendConfig.actual_url);
-  if (hasFilePayload && hasLocation) {
-    // Normal saveSendConfig callers persist one payload shape. Seeing both
-    // means a stale/corrupt mixed row; reject it instead of minting duplicate
-    // (send_id, recipient_id) rows that qurl_sends cannot represent cleanly.
-    logger.warn('addRecipients refused mixed file/location send config', { sendId });
-    return {
-      msg: 'Cannot add recipients — mixed file and location sends are not supported. Create a new send instead.',
-      newLinks: [], delivered: 0, failed: 0, newRecipients: [],
-    };
-  }
   if (hasFilePayload && sendConfig.resource_type && sendConfig.resource_type !== RESOURCE_TYPES.FILE) {
     logger.warn('addRecipients refused non-file send config with file payload', {
       sendId,
@@ -3082,12 +2906,11 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
     };
   }
   const hasLegacyFileMarker = !sendConfig.resource_type
-    && Boolean(sendConfig.connector_resource_id)
-    && !hasLocation;
+    && Boolean(sendConfig.connector_resource_id);
   const hasFile = hasFilePayload
-    || ((sendConfig.resource_type === RESOURCE_TYPES.FILE || hasLegacyFileMarker) && !hasLocation);
+    || sendConfig.resource_type === RESOURCE_TYPES.FILE || hasLegacyFileMarker;
 
-  if (!hasFile && !hasLocation) {
+  if (!hasFile) {
     return { msg: 'Cannot add recipients — send configuration is incomplete.', newLinks: [], delivered: 0, failed: 0, newRecipients: resolvedRecipients };
   }
 
@@ -3215,38 +3038,7 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
       }
       preparedKinds.push('file');
     }
-    if (hasLocation) {
-      activeKind = 'location';
-      const locPayload = { type: 'google-map', url: sendConfig.actual_url, name: sendConfig.location_name || 'Google Maps Location' };
-      const firstUpload = await uploadJsonToConnector(locPayload, 'location.json', apiKey, inheritedDestruct);
-      const expiresAt = expiryToISO(sendConfig.expires_in);
-      const allLinks = await mintLinksInBatches({
-        sendId,
-        initialResourceId: firstUpload.resource_id,
-        expiresAt,
-        recipientCount: newRecipients.length,
-        apiKey,
-        selfDestructSeconds: inheritedDestruct,
-        // Guild-scope for attribution (#1101) — see the file branch above.
-        guildId: originalInteraction.guildId,
-      });
 
-      if (allLinks.length < newRecipients.length) {
-        logger.error('mintLinks returned fewer links than expected in addRecipients (location)', { expected: newRecipients.length, got: allLinks.length });
-        return { msg: `Only ${allLinks.length} of ${newRecipients.length} location links created. Try again.`, newLinks: [], delivered: 0, failed: 0, newRecipients: resolvedRecipients };
-      }
-      newRecipients.forEach((r, i) => {
-        if (!recipientLinks[r.id]) recipientLinks[r.id] = [];
-        recipientLinks[r.id].push({
-          qurlLink: allLinks[i].qurl_link,
-          expiresAt: Math.floor(Date.parse(allLinks[i].expires_at) / 1000),
-          qurlId: allLinks[i].qurl_id,
-          resourceId: allLinks[i].resourceId,
-          resType: RESOURCE_TYPES.MAPS, label: sendConfig.location_name || 'Google Maps',
-        });
-      });
-      preparedKinds.push('location');
-    }
   } catch (error) {
     logger.error('Failed to create links for additional recipients', {
       sendId,
@@ -5089,8 +4881,6 @@ async function handleQurlSlashSend(interaction, params) {
     const payload = {
       resourceType: params.resourceType,
       attachment: params.attachment,
-      locationUrl: params.locationUrl,
-      locationName: params.locationName,
       resourceLabel: params.resourceLabel,
       ...withFlowRecipients({}, storedRecipients),
       voiceChannelId,
@@ -5353,8 +5143,6 @@ async function handleQurlSend(interaction) {
       contentType: attachment.contentType,
       size: attachment.size,
     },
-    locationUrl: null,
-    locationName: null,
     // sanitizeContentLabel: NFKC + strip bidi/zero-width/control +
     // codepoint-aware 256-cap + markdown-escape. The codepoint slice
     // prevents UTF-16 surrogate splits at the 256 boundary; the bidi
@@ -5365,159 +5153,7 @@ async function handleQurlSend(interaction) {
   });
 }
 
-async function handleQurlMap(interaction) {
-  // DM rejection first — no cooldown burned on a DM invocation.
-  // Guild check uses `interaction.guildId` only — that's the
-  // authoritative "in a guild?" signal from the interaction payload.
-  // `interaction.guild` is a derived property (`client.guilds.cache.get
-  // (guildId)`) that returns null in http-only mode where there's no
-  // gateway connection to populate the cache. Downstream `interaction
-  // .guild.X` paths get the guild pre-fetched by the event-consumer
-  // (see src/event-consumer.js pre-handle hook).
-  if (!interaction.guildId) {
-    return interaction.reply({
-      content: 'This command can only be used in a server, not in DMs.',
-      flags: MessageFlags.Ephemeral,
-    });
-  }
-  // NOTE: No `activeFileSends` capacity gate here (unlike handleQurlSend).
-  // The capacity gate guards the connector upload path that file sends
-  // hit during back-half dispatch; map sends never touch that resource.
-  // Sharing the gate would punish maps for file-pipeline saturation.
-  //
-  // Cooldown gate — cross-command bucket shared with /qurl send
-  // (sendCooldowns Map). Tests pin the contract.
-  if (isOnCooldown(interaction.user.id)) {
-    return interaction.reply({
-      content: 'Please wait before sending again.',
-      flags: MessageFlags.Ephemeral,
-    });
-  }
-  setCooldown(interaction.user.id);
-
-  // `getString('location', true)` throws on a missing option. Discord
-  // enforces required server-side; the more likely cause in production
-  // is a client/schema desync (redeploy timing) than abuse. Clear
-  // cooldown on the throw catch so the user can retry once the deploy
-  // stabilizes — same rationale as handleQurlSend's required-option
-  // throw branch.
-  let locationValue;
-  try {
-    // Defensive .slice mirrors the modal path's pattern at commands.js:~2096.
-    // The slash option's setMaxLength(500) enforces this server-side, so
-    // legitimate clients can't exceed it — the slice is forged-interaction
-    // defense.
-    //
-    // Order: trim() FIRST so the 500-char slice measures CONTENT, not
-    // whitespace. Slicing first would let a payload like
-    // `<100 leading spaces> + <450 chars of content>` lose 50 content
-    // chars to the cap; trimming first preserves the full content.
-    locationValue = interaction.options.getString('location', true).trim().slice(0, 500);
-  } catch (err) {
-    logger.warn('handleQurlMap: required location option missing', {
-      user_id: interaction.user.id, error: err && err.message,
-    });
-    clearCooldown(interaction.user.id);
-    return interaction.reply({
-      content: '❌ The `location:` option is required. Re-run with a Google Maps URL or address.',
-      flags: MessageFlags.Ephemeral,
-    });
-  }
-  const locationNameRaw = interaction.options.getString('location-name');
-  if (locationValue.length === 0) {
-    // Honest user error (pasted only whitespace, or empty string) —
-    // unlock retry. Same shape as the file-type / size cap branches
-    // in handleQurlSend.
-    clearCooldown(interaction.user.id);
-    return interaction.reply({
-      content: '❌ Location is empty.',
-      flags: MessageFlags.Ephemeral,
-    });
-  }
-
-  // Shared parser: see `parseLocationInput` near the top of this file.
-  // Wrap in try/catch as a defensive symmetry with
-  // handleQurlSend's catches: a future regex change in parseLocationInput
-  // or a pathological input could throw synchronously before reaching
-  // handleQurlSlashSend's safety net, leaving cooldown set with no
-  // visible response.
-  let parsedLocation;
-  try {
-    parsedLocation = parseLocationInput(locationValue);
-  } catch (err) {
-    logger.error('handleQurlMap: parseLocationInput threw', {
-      user_id: interaction.user.id, error: err && err.message,
-    });
-    clearCooldown(interaction.user.id);
-    return interaction.reply({
-      content: '❌ Could not parse location — please re-run with a Google Maps URL or address.',
-      flags: MessageFlags.Ephemeral,
-    });
-  }
-
-  // Defer before Places resolve to stay inside Discord's 3 s ACK window.
-  // handleQurlSlashSend below checks `interaction.deferred` and skips
-  // its own defer.
-  try {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  } catch (err) {
-    // Token already expired or Discord transiently degraded — clear
-    // cooldown so the user can retry without waiting it out.
-    logger.warn('handleQurlMap: deferReply failed', {
-      user_id: interaction.user.id, error: err && err.message,
-    });
-    clearCooldown(interaction.user.id);
-    return undefined;
-  }
-  const resolved = await resolveLocation(parsedLocation);
-  if (!resolved.ok) {
-    clearCooldown(interaction.user.id);
-    let content;
-    switch (resolved.reason) {
-      case RESOLVE_REASON.NO_API_KEY:
-        content = '❌ Location search is unavailable on this server. Re-run with a full Google Maps URL.';
-        break;
-      case RESOLVE_REASON.NOT_FOUND:
-        // A stale-sentinel miss (sender picked a suggestion that's since
-        // been deleted upstream) gets a place-specific message. For
-        // free-text misses, echo the (sanitized) input so the sender
-        // can see what they typed.
-        content = parsedLocation.placeId
-          ? '❌ That place is no longer available. Pick another suggestion or paste a Google Maps URL.'
-          : `❌ Couldn't find a place matching "${sanitizeContentLabel(locationValue.slice(0, 80))}". Try a more specific name or paste a Google Maps URL.`;
-        break;
-      default:
-        content = '❌ Location lookup failed. Please try again, or paste a Google Maps URL.';
-    }
-    return interaction.editReply({ content });
-  }
-  let { locationUrl, locationName } = resolved;
-
-  // Explicit location-name override wins over the resolved name
-  // (whether that came from a URL, a place_id lookup, or a free-text
-  // resolve).
-  if (locationNameRaw && locationNameRaw.trim().length > 0) {
-    locationName = locationNameRaw.trim();
-  }
-  // sanitizeContentLabel: NFKC + strip bidi/zero-width/control +
-  // codepoint-aware 256-cap + markdown-escape. The bidi strip is
-  // load-bearing here — /qurl map's slash option is a new
-  // attack surface (no modal friction) and a crafted U+202E in
-  // `location-name` would otherwise let the sender visually spoof
-  // a Maps URL inside the rendered confirm card. Also handles the
-  // UTF-16 surrogate-split risk at the 256 boundary.
-  if (locationName) locationName = sanitizeContentLabel(locationName);
-
-  return handleQurlSlashSend(interaction, {
-    resourceType: RESOURCE_TYPES.MAPS,
-    attachment: null,
-    locationUrl,
-    locationName,
-    resourceLabel: locationName || 'location',
-  });
-}
-
-// --- Confirm-card handlers for `/qurl send` + `/qurl map` ---
+// --- Confirm-card handlers for `/qurl send` ---
 // Any future rename of the `qurl_confirm_*` wire literals (or these
 // handler names, since they're paired with them via registerFlow)
 // needs a SEND_FLOW_TTL_SECONDS (180s) drain on the prior deploy so
@@ -7163,8 +6799,6 @@ async function handleConfirmSendClick(interaction, { flow_id, row }) {
     apiKey,
     resourceType: payload.resourceType,
     attachment: payload.attachment,
-    locationUrl: payload.locationUrl,
-    locationName: payload.locationName,
     recipients: valid,
     expiresIn: payload.expiresIn,
     selfDestructSeconds: payload.selfDestructSeconds,
@@ -7661,6 +7295,7 @@ async function revokeAllLinks(sendId, senderDiscordId, apiKey, senderAlias = DIS
 }
 
 module.exports = {
+  QURL_MAP_RETIRED_REPLY,
   SELF_DESTRUCT_NO_TIMER_CHOICE,
   CONFIRM_USER_SELECT_CUSTOM_ID,
   SEND_STAGE_AWAITING_CONFIRM,
@@ -7690,7 +7325,6 @@ module.exports = {
   safeUrlHost,
   revokeAllLinks,
   handleQurlSend,
-  handleQurlMap,
   evictOldest,
   COOLDOWNS_MAX,
   logIgnoredDiscordErr,
@@ -7703,7 +7337,6 @@ module.exports = {
   capUtf16Units,
   ...(process.env.NODE_ENV !== 'production' && {
     logSafeApiDetail,
-    isGoogleMapsURL,
     sanitizeMessage,
     isAllowedFileType,
     isOnCooldown,
@@ -7737,10 +7370,6 @@ module.exports = {
     selfDestructOptionToSeconds,
     renderRecipientWarnings,
     renderConfirmCardContent,
-    parseLocationInput,
-    resolveLocation,
-    RESOLVE_REASON,
-    safeDecodeURIComponent,
     RECIPIENT_MODE_PICKER,
     RECIPIENT_MODE_VOICE,
     RECIPIENT_MODE_EVERYONE,

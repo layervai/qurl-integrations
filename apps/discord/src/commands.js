@@ -1,6 +1,7 @@
 const { resolveGuildApiKey } = require('./utils/guild-api-key');
 const sendSlash = require('./qurl-send-slash');
 const {
+  QURL_MAP_RETIRED_REPLY,
   SELF_DESTRUCT_NO_TIMER_CHOICE,
   CONFIRM_USER_SELECT_CUSTOM_ID,
   SEND_STAGE_AWAITING_CONFIRM,
@@ -24,7 +25,6 @@ const {
   CONFIRM_EVERYONE_BUTTON_CUSTOM_ID,
   handleConfirmEveryone,
   logSafeApiDetail,
-  isGoogleMapsURL,
   sanitizeMessage,
   isAllowedFileType,
   isOnCooldown,
@@ -58,7 +58,6 @@ const {
   largeSendThreshold,
   LARGE_SEND_RECIPIENT_FLOOR,
   handleQurlSend,
-  handleQurlMap,
   resolveRecipientUsers,
   partitionRecipients,
   resolveMentionableSelection,
@@ -66,10 +65,6 @@ const {
   selfDestructOptionToSeconds,
   renderRecipientWarnings,
   renderConfirmCardContent,
-  parseLocationInput,
-  resolveLocation,
-  RESOLVE_REASON,
-  safeDecodeURIComponent,
   RECIPIENT_MODE_PICKER,
   RECIPIENT_MODE_VOICE,
   RECIPIENT_MODE_EVERYONE,
@@ -105,9 +100,6 @@ const {
   ApplicationIntegrationType,
   InteractionContextType,
 } = require('discord-api-types/v10');
-const {
-  takeAutocompleteToken,
-} = require('./utils/autocomplete-rate-limit');
 const config = require('./config');
 const db = require('./store');
 const { prepareGuildOwnerBinding } = require('./guild-owner');
@@ -156,11 +148,6 @@ const {
   isUnsupportedQurlContext,
   UNSUPPORTED_CONTEXT_MSG,
 } = require('./interaction-context');
-const {
-  searchPlaces,
-  encodePlaceIdSentinel,
-  PLACE_ID_SHAPE_RE,
-} = require('./places');
 
 // renderViewCounter lives in its own leaf module so the cross-replica
 // webhook fast-path (routes/qurl-webhook.js) can import the SAME pure
@@ -172,7 +159,6 @@ const {
 const {
   renderViewCounter,
 } = require('./view-counter-render');
-
 
 const {
   sanitizeFilename,
@@ -599,9 +585,7 @@ const SETUP_API_KEY_MAX_LENGTH = 64;
 // hardcoding a copy that drifts.
 const SETUP_SUCCESS_MSG =
   '✅ **qURL is now configured for this server!**\n\n'
-  + (config.MAP_COMMAND_ENABLED
-    ? 'Your team can use `/qurl send` and `/qurl map` to share files and locations securely.\n'
-    : 'Your team can use `/qurl send` to share files securely.\n')
+  + ('Your team can use `/qurl send` to share files securely.\n')
   + 'All qURL usage will be billed to your API key.';
 
 // Button-stage handler. Routed by flow-dispatch when the admin
@@ -921,30 +905,13 @@ const {
   MAX_SLASH_OPTION_LENGTH: RECIPIENTS_SLASH_MAX_LENGTH,
 } = require('./recipient-parser');
 
-// Subcommands that require the guild API key resolution + cooldown gate.
-// Single-source allowlist: adding a new send-style subcommand only
-// requires touching this set, not the dispatcher fall-through.
-//
-// `'map'` joins the set only when MAP_COMMAND_ENABLED is on. The
-// conditional removal is load-bearing — the gate runs BEFORE the
-// dispatch in execute() below, so if `'map'` stayed in the set with
-// the flag off, a stale-client /qurl map in an unconfigured guild
-// would hit "qURL is not configured for this server" instead of
-// QURL_MAP_DISABLED_REPLY.
-const API_KEY_GATED_SUBCOMMANDS = new Set(
-  config.MAP_COMMAND_ENABLED ? ['send', 'map', 'revoke'] : ['send', 'revoke'],
-);
+// Cached Maps commands bypass key lookup and receive the retirement reply.
+const API_KEY_GATED_SUBCOMMANDS = new Set(['send', 'revoke']);
 
-// User-facing reply for stale /qurl map submissions when the toggle
-// is off. Reached when a Discord client routes a cached `map`
-// submission after the registration has dropped it. Copy mirrors
-// the flag-off branch of SETUP_SUCCESS_MSG so both surfaces describe
-// the same remaining capability.
-const QURL_MAP_DISABLED_REPLY = '❌ `/qurl map` is currently disabled. Use `/qurl send` to share files securely.';
 
 // User-facing reply for stale /qurl detect submissions when DETECT_COMMAND_ENABLED
 // is off — a Discord client routing a cached `detect` submission after the
-// registration dropped it. Mirrors QURL_MAP_DISABLED_REPLY.
+// registration dropped it.
 const QURL_DETECT_DISABLED_REPLY = '❌ `/qurl detect` is currently disabled.';
 const SELF_DESTRUCT_CHOICES = [
   { name: 'No timer (default)', value: SELF_DESTRUCT_NO_TIMER_CHOICE },
@@ -1517,33 +1484,7 @@ function buildQurlCommandData(cfg) {
         )
     );
   }
-  if (cfg.MAP_COMMAND_ENABLED) {
-    builder.addSubcommand(sub => {
-      sub.setName('map')
-        .setDescription('Share a Google Maps location via one-time qURL links')
-        .addStringOption(opt =>
-          opt.setName('location')
-            .setDescription('Google Maps URL, or a place / address to search')
-            .setRequired(true)
-            // Picking a suggestion sends a `qurl_place:<id>` sentinel;
-            // free text is resolved server-side via resolveLocation.
-            .setAutocomplete(true)
-            // 500 chars covers full Google Maps URLs (which can be
-            // 200-400 chars after place params + coordinates) plus
-            // headroom; not tied to the recipients-parser cap because
-            // location is a single URL/address, not a token list.
-            .setMaxLength(500)
-        );
-      addSendRecipients(sub)
-        .addStringOption(opt =>
-          opt.setName('location-name')
-            .setDescription('Override the label shown to recipients (defaults to URL/address)')
-            .setRequired(false)
-            .setMaxLength(256)
-        );
-      return addSendDeliveryOptions(sub);
-    });
-  }
+
   builder.addSubcommand(sub =>
     sub.setName('revoke')
       .setDescription('Revoke links from a previous send')
@@ -1975,19 +1916,8 @@ const commands = [
         return handleQurlDetect(interaction);
       }
       if (sub === 'map') {
-        if (!config.MAP_COMMAND_ENABLED) {
-          // Debug (not warn) — expected post-deploy traffic from
-          // clients with cached command defs, not an error. Cache
-          // TTL depends on registration mode: up to 1h on global
-          // (multi-tenant) registration, near-instant on guild-
-          // scoped (single-GUILD_ID). Grep this line to see decay.
-          logger.debug('qurl_map_disabled_reply: stale-client /qurl map submission caught by toggle gate', {
-            user_id: interaction.user?.id,
-            guild_id: interaction.guildId,
-          });
-          return interaction.reply({ content: QURL_MAP_DISABLED_REPLY, flags: MessageFlags.Ephemeral });
-        }
-        return handleQurlMap(interaction);
+        logger.debug('qurl_map_retired_reply', { user_id: interaction.user?.id, guild_id: interaction.guildId });
+        return interaction.reply({ content: QURL_MAP_RETIRED_REPLY, flags: MessageFlags.Ephemeral });
       }
       if (sub === 'revoke') return handleRevoke(interaction, resolvedApiKey);
       if (sub === 'help') {
@@ -2018,26 +1948,16 @@ const commands = [
           : '';
         // `cmd` is used in two spots (Terms + Large servers); a
         // single token keeps them in lockstep across copy edits.
-        const mapCopy = config.MAP_COMMAND_ENABLED
-          ? {
-            sectionVerb: 'Share resources',
-            bullet: '  `/qurl map` — share a Google Maps location via one-time qURL links\n',
-            runLine: '\t1. Run `/qurl send` (attach a file) or `/qurl map` (paste a Google Maps URL or address)\n',
-            resource: 'the file or location',
-            cmd: '`/qurl send` or `/qurl map`',
-          }
-          : {
-            sectionVerb: 'Share files',
-            bullet: '',
-            runLine: '\t1. Run `/qurl send` (attach a file)\n',
-            resource: 'the file',
-            cmd: '`/qurl send`',
-          };
+        const fileCopy = {
+          sectionVerb: 'Share files',
+          runLine: '\t1. Run `/qurl send` (attach a file)\n',
+          resource: 'the file',
+          cmd: '`/qurl send`',
+        };
         return interaction.reply({
           content: '**qURL — Help**\n\n' +
-            `**Getting started — ${mapCopy.sectionVerb} securely via one-time links:**\n` +
+            `**Getting started — ${fileCopy.sectionVerb} securely via one-time links:**\n` +
             '  `/qurl send` — share a file with users via one-time qURL links\n' +
-            mapCopy.bullet +
             '  `/qurl revoke` — revoke links from a previous send\n' +
             '  `/qurl help` — show this message\n\n' +
             '**How it works:**\n' +
@@ -2047,17 +1967,17 @@ const commands = [
             // misalign "1." with "2.", "3.", "4."). The tab indent now
             // matches the two-space indent below, but bypasses the list
             // auto-formatter.
-            mapCopy.runLine +
+            fileCopy.runLine +
             '  2. Optionally `recipients:@a @b @role` (up to 25 users via @mentions or role expansion) — '
               + 'leave blank to pick from a menu (up to 10 at a time)\n' +
             '  3. Confirm the card, then click **Send**\n' +
             '  4. Recipients get a one-time link by DM that self-destructs on first access (or when the expiry elapses)\n\n' +
             oauthSetupSection +
             discordInstallSection +
-            `**Terms:** a *protected resource* is ${mapCopy.resource} you're sharing. ` +
+            `**Terms:** a *protected resource* is ${fileCopy.resource} you're sharing. ` +
             'A *qurl* (or *access link*) is the single-use URL that delivers it. ' +
-            `You create a qurl for a protected resource each time you run ${mapCopy.cmd}.\n\n` +
-            `**Large servers (~1000+ members):** ${mapCopy.cmd} with role @mentions ` +
+            `You create a qurl for a protected resource each time you run ${fileCopy.cmd}.\n\n` +
+            `**Large servers (~1000+ members):** ${fileCopy.cmd} with role @mentions ` +
             'may skip members the bot has not yet cached locally (the bot fetches members lazily, ' +
             'and very large servers may not be fully populated). ' +
             'If you need to reach a specific person for sure, use an explicit user @mention instead of a role.\n\n' +
@@ -2177,157 +2097,11 @@ function isAckTimeoutError(err) {
   return typeof err.message === 'string' && ACK_TIMEOUT_MSG_RE.test(err.message);
 }
 
-// Below this length, autocomplete suggestions are noise (single-letter
-// prefixes match thousands of places) and the per-keystroke Places
-// cost isn't justified.
-const AUTOCOMPLETE_MIN_QUERY_LENGTH = 2;
-
-// Sampled-warn cadence for autocomplete failures. The catch logs at
-// `debug` per-call to avoid keystroke-rate log spam during a Places
-// outage; this counter emits one `warn` per AUTOCOMPLETE_FAILURE_LOG_BURST
-// failures so SRE has a coarse signal that autocomplete is degraded
-// (vs. no traffic) without flooding logs. resolveLocation's send-time
-// `warn` carries the load-bearing signal — this is secondary visibility.
-const AUTOCOMPLETE_FAILURE_LOG_BURST = 50;
-let autocompleteFailureBurst = 0;
-
-// Discord caps each choice's `name` (label) and `value` (handler input)
-// at 100 chars. Labels (name + address) often need truncation; values
-// (`qurl_place:<placeId>`) almost never do, but we drop pathological
-// ones so one bad result doesn't fail the whole response.
-const AUTOCOMPLETE_CHOICE_NAME_MAX = 100;
-const AUTOCOMPLETE_CHOICE_VALUE_MAX = 100;
-const AUTOCOMPLETE_MAX_CHOICES = 25;
-
-// Per Discord's contract, MUST respond within 3 s. Two-layer error
-// handling: the inner try catches Places I/O failures (ticks the
-// sampled SRE counter; that's its intent — "Places is degraded"); the
-// outer try catches anything else (early-return respond([]) throws on
-// expired token, etc.) without ticking the counter, since those aren't
-// Places-degradation signals.
+// Cached Maps definitions may still send autocomplete requests.
 async function handleAutocomplete(interaction) {
-  try {
-    // `return await` (not bare `return`) so a rejected `respond([])`
-    // promise is caught by the outer try/catch instead of leaking out
-    // of the async function unhandled. Each early-return is the
-    // contract handler — surface the rejection through the outer
-    // recovery path instead of propagating up to the dispatch caller.
-    if (interaction.commandName !== 'qurl') {
-      return await interaction.respond([]);
-    }
-    // Reject DM and user-install-only autocomplete — handleQurlMap
-    // rejects those contexts at submit time, but Discord could still
-    // deliver autocomplete while global registration changes propagate.
-    // Without this guard the invalid interaction would burn the operator's
-    // global GOOGLE_MAPS_API_KEY quota for a send that's about to fail.
-    if (isUnsupportedQurlContext(interaction)) {
-      return await interaction.respond([]);
-    }
-    const subcommand = interaction.options.getSubcommand(false);
-    const focused = interaction.options.getFocused(true);
-    if (subcommand !== 'map' || focused?.name !== 'location') {
-      return await interaction.respond([]);
-    }
-    // Feature-flag gate. When MAP_COMMAND_ENABLED is off the map
-    // subcommand isn't registered, so Discord shouldn't deliver an
-    // autocomplete for it — but a stale client racing the registration
-    // roll could. Short-circuit before searchPlaces so we don't burn
-    // operator GOOGLE_MAPS_API_KEY quota on a submit that will be
-    // rejected by the dispatcher anyway.
-    if (!config.MAP_COMMAND_ENABLED) {
-      return await interaction.respond([]);
-    }
-    const rawQuery = (focused.value || '').trim();
-    if (rawQuery.length < AUTOCOMPLETE_MIN_QUERY_LENGTH) {
-      return await interaction.respond([]);
-    }
-    // A pasted URL is already a stable identifier — parseLocationInput
-    // passes it through verbatim and suggestions would just clutter.
-    if (/^https?:\/\//i.test(rawQuery)) {
-      return await interaction.respond([]);
-    }
-
-    const userId = interaction.user?.id;
-    if (typeof userId !== 'string' || userId.length === 0 || userId.length > 64) return await interaction.respond([]);
-
-    let results;
-    try {
-      results = await searchPlaces(rawQuery, () => takeAutocompleteToken(userId));
-    } catch (err) {
-      // Per-call log at debug so keystroke-rate failures don't spam.
-      logger.debug('autocomplete handler failed', {
-        command: interaction.commandName,
-        error: err && err.message,
-      });
-      // Sampled SRE signal: emit one warn per BURST failures so a
-      // Places outage is visible (vs. silent autocomplete-only degrade).
-      if (++autocompleteFailureBurst >= AUTOCOMPLETE_FAILURE_LOG_BURST) {
-        logger.warn('autocomplete handler failure burst', {
-          count: autocompleteFailureBurst,
-          error: err && err.message,
-        });
-        autocompleteFailureBurst = 0;
-      }
-      return await interaction.respond([]);
-    }
-
-    const choices = [];
-    for (const p of results) {
-      if (choices.length >= AUTOCOMPLETE_MAX_CHOICES) break;
-      // Skip dud entries early instead of relying on submit-time decode
-      // to reject them — saves the user a "place no longer available"
-      // error on a malformed Google response.
-      if (!PLACE_ID_SHAPE_RE.test(p.placeId)) {
-        // Debug, not warn: would fire per-keystroke during a Google
-        // place_id format drift, drowning logs. Operator can grep for
-        // this when investigating "why is my dropdown empty?" — that's
-        // the upstream-shape-drift signal.
-        logger.debug('autocomplete: dropped prediction (place_id failed shape check)', {
-          place_id: p.placeId,
-        });
-        continue;
-      }
-      // Places marks `main_text` and `description` as optional; if both
-      // are missing, searchPlaces returns `name: undefined` and the
-      // label would render as the literal string "undefined". Discord
-      // also rejects empty/whitespace names, so just skip.
-      if (!p.name) continue;
-      const value = encodePlaceIdSentinel(p.placeId);
-      if (value.length > AUTOCOMPLETE_CHOICE_VALUE_MAX) continue;
-      const label = p.address ? `${p.name} — ${p.address}` : p.name;
-      // Discord validates name length in UTF-16 code units, not code
-      // points, so we cap by `.length`. Back off by 1 if the boundary
-      // would leave a lone high surrogate so we don't ship a
-      // half-emoji (which Discord renders as tofu). Deliberately NOT
-      // `safeCodepointSlice` — that helper counts codepoints, which
-      // can ship a string whose `.length` > 100 for emoji-heavy
-      // labels (each surrogate pair is 2 UTF-16 units but 1 codepoint).
-      // Always-check (not just on truncation): a label that's exactly
-      // 100 UTF-16 units AND ends with a lone high surrogate would
-      // otherwise slip through the fast path.
-      let end = Math.min(label.length, AUTOCOMPLETE_CHOICE_NAME_MAX);
-      if (end > 0) {
-        const lastUnit = label.charCodeAt(end - 1);
-        if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) end -= 1;
-      }
-      const name = end === label.length ? label : label.slice(0, end);
-      choices.push({ name, value });
-    }
-    return await interaction.respond(choices);
-  } catch (err) {
-    // Non-Places-I/O failure (respond() on expired token, getSubcommand
-    // throw on malformed interaction, etc.). Doesn't advance the burst
-    // counter — those aren't Places-degradation signals.
-    logger.debug('autocomplete handler unhandled', {
-      command: interaction.commandName,
-      error: err && err.message,
-    });
-    try { await interaction.respond([]); } catch { /* ignore */ }
-    return undefined;
-  }
+  if (interaction.isAutocomplete()) return interaction.respond([]).catch(error => logger.debug('Autocomplete acknowledgement failed', { error: error?.message }));
 }
 
-// Handle command interactions
 async function handleCommand(interaction) {
   // Autocomplete fires per-keystroke and must respond within 3s. Route
   // it off the chat-input path so the autocomplete handler doesn't drag
@@ -2586,7 +2360,6 @@ module.exports = {
     _test: {
       buildQurlCommandData,
       logSafeApiDetail,
-      isGoogleMapsURL,
       sanitizeFilename,
       sanitizeMessage,
       isAllowedFileType,
@@ -2677,7 +2450,6 @@ module.exports = {
       // against production values via these exports rather than
       // re-stating the strings.
       handleQurlSend,
-      handleQurlMap,
       // /qurl detect handler + its per-(guild,user) cooldown surface
       // (#1101). The cooldown Map + predicates are exposed so tests pin
       // the abuse-guard contract (composite key, separate bucket from
@@ -2700,20 +2472,10 @@ module.exports = {
       selfDestructOptionToSeconds,
       renderRecipientWarnings,
       renderConfirmCardContent,
-      parseLocationInput,
-      resolveLocation,
-      RESOLVE_REASON,
-      // Disabled-state reply for stale /qurl map submissions. Exported
-      // so flag-off tests pin against the production string.
-      QURL_MAP_DISABLED_REPLY,
+      // Shared retirement reply for cached Maps submissions.
+      QURL_MAP_RETIRED_REPLY,
       QURL_DETECT_DISABLED_REPLY,
       handleAutocomplete,
-      // Test-only reset: the autocomplete-failure burst counter is
-      // module-level state that accumulates across tests within a
-      // file unless explicitly cleared.
-      _resetAutocompleteFailureBurst: () => { autocompleteFailureBurst = 0; },
-      AUTOCOMPLETE_FAILURE_LOG_BURST,
-      safeDecodeURIComponent,
       SEND_STAGE_AWAITING_CONFIRM,
       // Every confirm-card customId is exported so the contract test
       // in qurl-send-helpers.test.js can pin every wire value — a typo

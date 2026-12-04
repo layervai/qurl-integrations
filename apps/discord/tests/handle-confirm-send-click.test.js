@@ -110,6 +110,25 @@ describe('handleConfirmSendClick', () => {
     }));
   });
 
+  test('a cached Maps confirm removes its flow and clears cooldown without sending', async () => {
+    const int = makeInteraction({ guildMembers: { [u1]: {} } });
+    mockDb.getGuildApiKey.mockResolvedValueOnce('apikey-1');
+    sendCooldowns.set(SENDER_ID, Date.now());
+    await handleConfirmSendClick(int, {
+      flow_id: 'fid', row: { payload: { ...validPayload, resourceType: 'maps' }, version: 7 },
+    });
+    expect(mockDeleteFlow).toHaveBeenCalledWith('fid', expect.objectContaining({
+      stage: SEND_STAGE_AWAITING_CONFIRM, reason: 'terminal', expectedVersion: 7,
+    }));
+    expect(int.editReply).toHaveBeenLastCalledWith(expect.objectContaining({
+      content: expect.stringContaining('retired'), components: [],
+    }));
+    expect(isOnCooldown(SENDER_ID)).toBe(false);
+    expect(mockTransitionFlow).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockSendDM).not.toHaveBeenCalled();
+  });
+
   test('deleteFlow is version-gated to fence the picker-then-Send race', async () => {
     const int = makeInteraction({ guildMembers: { [u1]: {} } });
     mockDb.getGuildApiKey.mockResolvedValueOnce('apikey-1');

@@ -11,7 +11,6 @@ const {
   RECIPIENT_MODE_EVERYONE,
   RECIPIENT_MODE_PICKER,
   RECIPIENT_MODE_VOICE,
-  RESOLVE_REASON,
   SELF_DESTRUCT_NO_TIMER_CHOICE,
   SENDER_ID,
   SEND_STAGE_AWAITING_CONFIRM,
@@ -29,20 +28,14 @@ const {
   makeInteraction,
   makeUser,
   mockDb,
-  mockFindPlaceFromText,
-  mockGetPlaceDetails,
-  mockSearchPlaces,
   mockSupersedeOrCreate,
   normalizeRecipientMode,
-  parseLocationInput,
   partitionRecipients,
   renderConfirmCardContent,
   renderRecipientWarnings,
-  resolveLocation,
   resolveMentionableSelection,
   resolveRecipientUsers,
   resolveRoleNames,
-  safeDecodeURIComponent,
   selfDestructOptionToSeconds,
   sendCooldowns,
   setCooldown,
@@ -738,160 +731,6 @@ describe('setCooldown LRU iteration order', () => {
     expect(Array.from(sendCooldowns.keys())).toEqual(['uA', 'uB', 'uC']);
     setCooldown('uA');
     expect(Array.from(sendCooldowns.keys())).toEqual(['uB', 'uC', 'uA']);
-  });
-});
-
-describe('parseLocationInput', () => {
-  test('Google Maps short URL passes through verbatim', () => {
-    const r = parseLocationInput('https://goo.gl/maps/abc123');
-    expect(r.locationUrl).toBe('https://goo.gl/maps/abc123');
-    expect(r.placeId).toBeUndefined();
-    expect(r.text).toBeUndefined();
-  });
-
-  test('Google Maps place URL passes through with derived name', () => {
-    const r = parseLocationInput('https://www.google.com/maps/place/Eiffel+Tower/@48.85,2.29,17z');
-    expect(r.locationUrl).toContain('google.com/maps/place');
-    expect(r.locationName).toBeTruthy();
-  });
-
-  test('api=1&query= form extracts the name (round-trip for re-shared qURL map URLs)', () => {
-    const url = 'https://www.google.com/maps/search/?api=1&query=Eiffel+Tower&query_place_id=ChIJxxx';
-    const r = parseLocationInput(url);
-    expect(r.locationUrl).toBe(url);
-    expect(r.locationName).toBe('Eiffel Tower');
-  });
-
-  test('place_id sentinel parses into a placeId branch (no URL synthesized)', () => {
-    const r = parseLocationInput('qurl_place:ChIJ37FjGE63t4kRD2_jXSF1F9o');
-    expect(r.placeId).toBe('ChIJ37FjGE63t4kRD2_jXSF1F9o');
-    expect(r.locationUrl).toBeNull();
-    expect(r.locationName).toBeNull();
-  });
-
-  test('plain place name returns text branch for server-side resolution', () => {
-    const r = parseLocationInput('Eiffel Tower, Paris');
-    expect(r.locationUrl).toBeNull();
-    expect(r.locationName).toBeNull();
-    expect(r.text).toBe('Eiffel Tower, Paris');
-  });
-
-  test('plain non-URL text returns text branch', () => {
-    const r = parseLocationInput('not a url just plain text input');
-    expect(r.text).toBe('not a url just plain text input');
-    expect(r.locationUrl).toBeNull();
-  });
-
-  test('https URL that does NOT match MAPS_URL_PATTERNS falls through to text branch', () => {
-    const r = parseLocationInput('https://evil.example.com/maps/place/x');
-    expect(r.locationUrl).toBeNull();
-    expect(r.text).toBe('https://evil.example.com/maps/place/x');
-  });
-
-  test('malformed %-encoding in the input does not throw', () => {
-    expect(() => parseLocationInput('https://www.google.com/maps/place/%ZZ-broken')).not.toThrow();
-  });
-
-  test('spoofed host (google.com.evil.com) fails the regex AND falls through to text branch', () => {
-    const spoofed = 'https://google.com.evil.com/maps/place/Eiffel-Tower';
-    const r = parseLocationInput(spoofed);
-    expect(r.locationUrl).toBeNull();
-    expect(r.text).toBe(spoofed);
-  });
-});
-
-describe('resolveLocation', () => {
-  beforeEach(() => {
-    mockSearchPlaces.mockReset().mockResolvedValue([]);
-    mockFindPlaceFromText.mockReset().mockResolvedValue(null);
-    mockGetPlaceDetails.mockReset().mockResolvedValue(null);
-  });
-
-  test('URL branch passes through without an API call', async () => {
-    const r = await resolveLocation({
-      locationUrl: 'https://goo.gl/maps/abc123',
-      locationName: 'My Place',
-    });
-    expect(r.ok).toBe(true);
-    expect(r.locationUrl).toBe('https://goo.gl/maps/abc123');
-    expect(r.locationName).toBe('My Place');
-    expect(mockFindPlaceFromText).not.toHaveBeenCalled();
-    expect(mockGetPlaceDetails).not.toHaveBeenCalled();
-  });
-
-  test('placeId branch calls getPlaceDetails and builds a place_id-pinned URL', async () => {
-    mockGetPlaceDetails.mockResolvedValueOnce({
-      placeId: 'ChIJ37FjGE63t4kRD2_jXSF1F9o',
-      name: 'The White House',
-      address: '1600 Pennsylvania Ave NW, Washington, DC',
-    });
-    const r = await resolveLocation({ placeId: 'ChIJ37FjGE63t4kRD2_jXSF1F9o' });
-    expect(r.ok).toBe(true);
-    expect(r.locationName).toBe('The White House');
-    expect(r.locationUrl).toContain('query_place_id=ChIJ37FjGE63t4kRD2_jXSF1F9o');
-    expect(mockGetPlaceDetails).toHaveBeenCalledWith('ChIJ37FjGE63t4kRD2_jXSF1F9o');
-  });
-
-  test('text branch calls findPlaceFromText and pins to the top result', async () => {
-    mockFindPlaceFromText.mockResolvedValueOnce({
-      placeId: 'ChIJxxx',
-      name: 'The White House',
-      address: '1600 Pennsylvania Ave NW',
-    });
-    const r = await resolveLocation({ text: 'the whitehouse' });
-    expect(r.ok).toBe(true);
-    expect(r.locationUrl).toContain('query_place_id=ChIJxxx');
-    expect(r.locationName).toBe('The White House');
-  });
-
-  test('text branch returns not_found when Places has no candidates', async () => {
-    mockFindPlaceFromText.mockResolvedValueOnce(null);
-    const r = await resolveLocation({ text: 'asdfasdfasdf' });
-    expect(r.ok).toBe(false);
-    expect(r.reason).toBe(RESOLVE_REASON.NOT_FOUND);
-  });
-
-  test('placeId branch returns not_found when Place Details returns null', async () => {
-    mockGetPlaceDetails.mockResolvedValueOnce(null);
-    const r = await resolveLocation({ placeId: 'ChIJ-deleted-place' });
-    expect(r.ok).toBe(false);
-    expect(r.reason).toBe(RESOLVE_REASON.NOT_FOUND);
-  });
-
-  test('text branch returns error when the Places call throws', async () => {
-    mockFindPlaceFromText.mockRejectedValueOnce(new Error('upstream timeout'));
-    const r = await resolveLocation({ text: 'somewhere' });
-    expect(r.ok).toBe(false);
-    expect(r.reason).toBe(RESOLVE_REASON.ERROR);
-  });
-
-  test('hard-fails with no_api_key when GOOGLE_MAPS_API_KEY is unset', async () => {
-    const configMock = require('../src/config');
-    const orig = configMock.GOOGLE_MAPS_API_KEY;
-    delete configMock.GOOGLE_MAPS_API_KEY;
-    try {
-      const r = await resolveLocation({ text: 'eiffel tower' });
-      expect(r.ok).toBe(false);
-      expect(r.reason).toBe(RESOLVE_REASON.NO_API_KEY);
-    } finally {
-      configMock.GOOGLE_MAPS_API_KEY = orig;
-    }
-  });
-});
-
-describe('safeDecodeURIComponent', () => {
-  test('decodes normal percent-encoding', () => {
-    expect(safeDecodeURIComponent('Hello%20World')).toBe('Hello World');
-  });
-
-  test('returns raw input on malformed encoding (does not throw)', () => {
-    expect(safeDecodeURIComponent('%ZZ')).toBe('%ZZ');
-    expect(safeDecodeURIComponent('%')).toBe('%');
-    expect(safeDecodeURIComponent('valid%20but%incomplete')).toBe('valid%20but%incomplete');
-  });
-
-  test('handles control chars passing through', () => {
-    expect(safeDecodeURIComponent('plain')).toBe('plain');
   });
 });
 
