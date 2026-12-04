@@ -311,8 +311,9 @@ func startSandboxPublishProcess(
 		label: namespace.ConnectorID, binary: binary, baseEnv: cloneSandboxEnv(baseEnv),
 		stateDir: stateDir, done: make(chan struct{}),
 	}
-	args := []string{"--endpoint", baseEnv["QURL_ENDPOINT"], "--quiet", "publish", targetURL,
-		"--id", namespace.ConnectorID, "--foreground"}
+	args := make([]string, 0, 8+len(extraArgs))
+	args = append(args, "--endpoint", baseEnv["QURL_ENDPOINT"], "--quiet", "publish", targetURL,
+		"--id", namespace.ConnectorID, "--foreground")
 	args = append(args, extraArgs...)
 	//nolint:gosec // The protected test validates the fixed binary path and supplies closed arguments.
 	p.cmd = exec.CommandContext(context.Background(), binary, args...)
