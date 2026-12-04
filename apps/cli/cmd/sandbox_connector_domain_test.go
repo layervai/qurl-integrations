@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -110,6 +111,14 @@ func TestSandboxConnectorCustomDomain(t *testing.T) {
 		fixture.backendHits.Load() <= beforeReload {
 		t.Fatalf("Sandbox reload with the installed cookie did not reach the private origin (HTTP %d)", response.StatusCode)
 	}
+	if response.TLS == nil || len(response.TLS.VerifiedChains) == 0 {
+		t.Fatal("the owned custom-domain request did not verify a TLS certificate")
+	}
+	if response.TLS.Version != tls.VersionTLS13 || response.TLS.CurveID != tls.X25519MLKEM768 {
+		t.Fatalf("owned custom-domain ingress negotiated %s with %s; want TLS 1.3 and X25519MLKEM768",
+			tls.VersionName(response.TLS.Version), response.TLS.CurveID)
+	}
+	t.Log("The admitted custom-domain request used verified TLS 1.3 with X25519MLKEM768")
 	t.Log("Browser cookie handoff allowed the admitted browser and denied a browser on the same IP")
 	// The server reports the network lease, which includes 10 seconds for first arrival.
 	untilExpired := time.Until(shortGrant.expiresAt.Add(5 * time.Second))
