@@ -1,0 +1,102 @@
+name: Private PR preview
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, closed]
+
+concurrency:
+  group: qurl-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  preview:
+    if: github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Serve the pull request's public directory
+        shell: bash
+        run: |
+          site=$(mktemp -d)
+          git archive HEAD:public | tar -x -C "$site"
+          test -f "$site/index.html"
+          if [[ -n $(find "$site" -type l -print -quit) ]]; then
+            echo 'Use regular files in the preview directory.'
+            exit 1
+          fi
+          python3 -m http.server 3000 --bind 127.0.0.1 --directory "$site" > "$RUNNER_TEMP/site.log" 2>&1 &
+          curl --fail --silent --show-error --retry 10 --retry-connrefused \
+            --retry-delay 1 http://127.0.0.1:3000/ -o /dev/null
+
+      - name: Install the qURL CLI
+        run: |
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/layervai/qurl-integrations/835c9ac435dfe9249679f01f33c28dec68174356/scripts/install.sh -o "$RUNNER_TEMP/install-qurl"
+          mkdir -p "$HOME/.local/bin" "$HOME/.local/state" "$HOME/.config"
+          chmod go-w "$HOME/.local" "$HOME/.local/bin" "$HOME/.local/state" "$HOME/.config"
+          INSTALL_DIR="$HOME/.local/bin" VERSION=4.8.0 sh "$RUNNER_TEMP/install-qurl"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Publish for the reviewers' devices
+        id: publish
+        shell: bash
+        env:
+          REVIEWER_KEYS: ${{ vars.QURL_REVIEWER_KEYS }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          read -ra keys <<< "$REVIEWER_KEYS"
+          if (( ${#keys[@]} == 0 )); then
+            echo 'Set QURL_REVIEWER_KEYS to a space-separated list of public device keys.'
+            exit 1
+          fi
+          grants=()
+          for key in "${keys[@]}"; do grants+=(--allow-device-key "$key"); done
+          result="$RUNNER_TEMP/publish.json"
+          qurl publish http://127.0.0.1:3000 --name "PR $PR_NUMBER preview" \
+            --id "pr-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "${grants[@]}" --foreground -o json > "$result" &
+          pid=$!
+          for _ in {1..90}; do
+            [[ -s $result ]] && jq -e '.crid' "$result" > /dev/null 2>&1 && break
+            kill -0 "$pid" || exit 1
+            sleep 1
+          done
+          crid=$(jq -er 'select(.found_existing == false) | .crid | strings | select(length > 0)' "$result")
+          if [[ -z $crid ]]; then
+            echo 'No new preview resource was confirmed within 90 seconds.'
+            exit 1
+          fi
+          echo "crid=$crid" >> "$GITHUB_OUTPUT"
+          jq -e '.private == true' "$result" > /dev/null
+          jq -r '.terms_notice // empty' "$result"
+          echo "pid=$pid" >> "$GITHUB_OUTPUT"
+
+      - name: Post the device-only opening command
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CRID: ${{ steps.publish.outputs.crid }}
+        run: |
+          gh pr comment "$PR_NUMBER" --body "Preview of \`${HEAD_SHA:0:7}\` for 15 minutes while this job runs. On an approved device, run \`qurl get $CRID\`."
+
+      - name: Keep the preview available for 15 minutes
+        env:
+          PUBLISH_PID: ${{ steps.publish.outputs.pid }}
+        run: |
+          for _ in {1..90}; do
+            kill -0 "$PUBLISH_PID"
+            sleep 10
+          done
+
+      - name: Delete this run's preview
+        if: always() && steps.publish.outputs.crid != ''
+        env:
+          CRID: ${{ steps.publish.outputs.crid }}
+        run: qurl delete "$CRID" --yes
