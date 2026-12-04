@@ -10,7 +10,7 @@ import (
 func redirectFRPLogsToStderr(opts *globalOpts) {
 	level := goliblog.WarnLevel
 	if opts.verbose {
-		level = goliblog.InfoLevel
+		level = goliblog.DebugLevel
 	}
 	frplog.Logger = goliblog.New(
 		goliblog.WithCaller(false),
