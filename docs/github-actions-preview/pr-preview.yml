@@ -81,22 +81,33 @@ jobs:
           jq -r '.terms_notice // empty' "$result"
           echo "pid=$pid" >> "$GITHUB_OUTPUT"
 
-      - name: Post the device-only opening command
+      - name: Share the current PR head for up to 15 minutes
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CRID: ${{ steps.publish.outputs.crid }}
-        run: |
-          gh pr comment "$PR_NUMBER" --body "Preview of \`${HEAD_SHA:0:7}\` for 15 minutes while this job runs. On an approved device, run \`qurl get $CRID\`."
-
-      - name: Keep the preview available for 15 minutes
-        env:
           PUBLISH_PID: ${{ steps.publish.outputs.pid }}
         run: |
-          for _ in {1..90}; do
+          deadline=$((SECONDS + 900))
+          announced=false
+          while (( SECONDS < deadline )); do
             kill -0 "$PUBLISH_PID"
-            sleep 10
+            # Event delivery can lag behind the actual close or push.
+            current=$(timeout 10s gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
+              --jq 'if .state == "open" then .head.sha else "closed" end')
+            if [[ "$current" != "$HEAD_SHA" ]]; then
+              echo 'The PR closed or its head changed. Ending this preview.'
+              break
+            fi
+            if [[ "$announced" == false ]]; then
+              gh pr comment "$PR_NUMBER" --body "Preview of \`${HEAD_SHA:0:7}\` for up to 15 minutes while this job runs. On an approved device, run \`qurl get $CRID\`."
+              announced=true
+            fi
+            remaining=$((deadline - SECONDS))
+            if (( remaining <= 0 )); then break; fi
+            sleep "$((remaining < 20 ? remaining : 20))"
           done
 
       - name: Delete this run's preview
