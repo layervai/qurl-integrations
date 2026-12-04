@@ -119,6 +119,20 @@ func TestSandboxConnectorCustomDomain(t *testing.T) {
 			tls.VersionName(response.TLS.Version), response.TLS.CurveID)
 	}
 	t.Log("The admitted custom-domain request used verified TLS 1.3 with X25519MLKEM768")
+	tunnelReported := false
+	for _, line := range strings.Split(fixture.process.stderr.String(), "\n") {
+		if !strings.Contains(line, "tunnel TLS negotiated: protocol=") {
+			continue
+		}
+		tunnelReported = true
+		if !strings.HasSuffix(line, "version=TLS 1.3 group=X25519MLKEM768 server_verified=true") {
+			t.Fatal("the Connector reported a tunnel without verified hybrid TLS")
+		}
+	}
+	if !tunnelReported {
+		t.Fatal("the Connector that served the owned origin did not report its tunnel TLS parameters")
+	}
+	t.Log("The Connector that served the private origin negotiated verified TLS 1.3 with X25519MLKEM768")
 	t.Log("Browser cookie handoff allowed the admitted browser and denied a browser on the same IP")
 	// The server reports the network lease, which includes 10 seconds for first arrival.
 	untilExpired := time.Until(shortGrant.expiresAt.Add(5 * time.Second))
