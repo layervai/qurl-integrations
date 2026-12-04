@@ -1,0 +1,8 @@
+{
+  "name": "qurl-cloud-browser-demo",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": { "review": "node review.js" },
+  "dependencies": { "playwright-core": "1.65.2" }
+}

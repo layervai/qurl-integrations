@@ -71,13 +71,16 @@ protected resources. Start with the guide for the task you want to complete:
 | Share a local web app or API with a temporary link | [qURL CLI quickstart](apps/cli/README.md#publish-localhost-in-60-seconds) |
 | Let Claude Code help with a first local-app share | [Agent skill setup](apps/cli/README.md#let-a-coding-agent-share-your-app) |
 | Check app requests before and after reviewer approval | [Approval-first browser demo](docs/approval-first-demo/README.md) |
+| Preview a pull request on its GitHub Actions runner | [Private PR preview workflow](docs/github-actions-preview/README.md) |
+| Share a Vite frontend and its local API at one origin | [Vite proxy example](docs/vite-api-demo/README.md) |
+| Review an interactive Streamlit dashboard | [Streamlit widget example](docs/streamlit-demo/README.md) |
+| Test localhost from a remote Chromium session | [Cloud browser example](docs/cloud-browser-demo/README.md) |
 | Share internal resources from a Slack channel | [qURL for Slack](apps/slack/README.md) |
 | Send one-time file or location links in Discord | [qURL Discord bot](apps/discord/README.md) |
 | Share files in Gmail through expiring links | [Browser extension for Gmail](apps/chrome-extension/README.md) |
 | Build or submit the Microsoft Edge extension | [Edge installation and release guide](apps/edge-extension/README.md) |
 | Develop or deploy the Microsoft Teams integration | [Teams integration source and deployment guide](apps/teams/README.md) |
 | Serve a private S3 static site through a connector | [Private S3 origin image](origins/s3-static-connector/README.md) |
-| Preview a pull request on its GitHub Actions runner | [Private PR preview workflow](docs/github-actions-preview/README.md) |
 | Mint links from Cloudflare, Netlify, or Vercel | [Edge function templates](templates/README.md) |
 
 [Localhost quickstart](#share-a-localhost-web-app) ·

@@ -59,16 +59,20 @@ jobs:
           grants=()
           for key in "${keys[@]}"; do grants+=(--allow-device-key "$key"); done
           result="$RUNNER_TEMP/publish.json"
+          log="$RUNNER_TEMP/publish.log"
           qurl publish http://127.0.0.1:3000 --name "PR $PR_NUMBER preview" \
-            --id "pr-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "${grants[@]}" --foreground -o json > "$result" &
+            --id "pr-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "${grants[@]}" --foreground -o json < /dev/null > "$result" 2> "$log" &
           pid=$!
           for _ in {1..90}; do
             [[ -s $result ]] && jq -e '.crid' "$result" > /dev/null 2>&1 && break
-            kill -0 "$pid" || exit 1
+            if ! kill -0 "$pid" 2>/dev/null; then
+              cat "$log" >&2
+              exit 1
+            fi
             sleep 1
           done
-          crid=$(jq -er 'select(.found_existing == false) | .crid | strings | select(length > 0)' "$result")
-          if [[ -z $crid ]]; then
+          if ! crid=$(jq -er 'select(.found_existing == false) | .crid | strings | select(length > 0)' "$result") || [[ -z $crid ]]; then
+            cat "$log" >&2
             echo 'No new preview resource was confirmed within 90 seconds.'
             exit 1
           fi
