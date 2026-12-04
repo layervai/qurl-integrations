@@ -23,8 +23,11 @@ command to open that specific commit on the PR.
    bearer link minted separately in private.
 
 Each run holds one runner for up to 15 review minutes plus setup. A new push
-replaces the previous run, and closing the PR cancels the workflow. The
-cleanup step deletes the resource when the runner can execute it. Losing the
-runner also stops the local server and foreground connector.
+requests a replacement, and closing the PR requests cancellation. The old
+preview can still serve approved devices while GitHub queues either event.
+The cleanup step deletes the resource when the run ends or processes a
+cancellation. To check that access has ended, look for the CLI's deletion
+confirmation in the run log and retry `qurl get <CRID>` on a previously
+approved device. Losing the runner also stops its server and connector.
 
 [LayerV guide to private pull request previews](https://layerv.ai/guides/private-pull-request-previews-on-github-actions/)
