@@ -69,6 +69,7 @@ protected resources. Start with the guide for the task you want to complete:
 | Task | Guide |
 | --- | --- |
 | Share a local web app or API with a temporary link | [qURL CLI quickstart](apps/cli/README.md#publish-localhost-in-60-seconds) |
+| Share a Vite frontend and its local API at one origin | [Vite proxy example](docs/vite-api-demo/README.md) |
 | Let Claude Code help with a first local-app share | [Agent skill setup](apps/cli/README.md#let-a-coding-agent-share-your-app) |
 | Check app requests before and after reviewer approval | [Approval-first browser demo](docs/approval-first-demo/README.md) |
 | Share internal resources from a Slack channel | [qURL for Slack](apps/slack/README.md) |
