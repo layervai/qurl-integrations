@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -276,6 +277,7 @@ type sandboxPublishProcess struct {
 	cmd          *exec.Cmd
 	stdout       lockedSandboxBuffer
 	stderr       lockedSandboxBuffer
+	hideStderr   bool
 	done         chan struct{}
 
 	waitMu  sync.Mutex
@@ -309,7 +311,7 @@ func startSandboxPublishProcess(
 
 	p := &sandboxPublishProcess{
 		label: namespace.ConnectorID, binary: binary, baseEnv: cloneSandboxEnv(baseEnv),
-		stateDir: stateDir, done: make(chan struct{}),
+		stateDir: stateDir, done: make(chan struct{}), hideStderr: slices.Contains(extraArgs, "--verbose"),
 	}
 	args := make([]string, 0, 8+len(extraArgs))
 	args = append(args, "--endpoint", baseEnv["QURL_ENDPOINT"], "--quiet", "publish", targetURL,
@@ -334,11 +336,18 @@ func startSandboxPublishProcess(
 	return p
 }
 
+func (p *sandboxPublishProcess) stderrForFailure() string {
+	if p.hideStderr {
+		return "[protected Connector diagnostics withheld]"
+	}
+	return p.stderr.String()
+}
+
 func (p *sandboxPublishProcess) waitReady(t *testing.T) string {
 	t.Helper()
 	crid, err := p.waitReadyResult(sandboxProcessTimeout)
 	if err != nil {
-		t.Fatalf("sandbox publish %s readiness: %v\nstderr: %s", p.label, err, p.stderr.String())
+		t.Fatalf("sandbox publish %s readiness: %v\nstderr: %s", p.label, err, p.stderrForFailure())
 	}
 	p.crid = crid
 	p.servingState = p.waitForSharingState(t, "on", "serving")
@@ -383,7 +392,7 @@ func (p *sandboxPublishProcess) requireRunning(t *testing.T, phase string) {
 		p.waitMu.Lock()
 		waitErr := p.waitErr
 		p.waitMu.Unlock()
-		t.Fatalf("sandbox publish %s exited %s: %v\nstderr: %s", p.label, phase, waitErr, p.stderr.String())
+		t.Fatalf("sandbox publish %s exited %s: %v\nstderr: %s", p.label, phase, waitErr, p.stderrForFailure())
 	default:
 	}
 }
@@ -454,23 +463,23 @@ func (p *sandboxPublishProcess) crashAndValidate(t *testing.T, secrets ...string
 	p.requireRunning(t, "before requested crash")
 	if err := p.cmd.Process.Kill(); err != nil {
 		if errors.Is(err, os.ErrProcessDone) {
-			t.Fatalf("sandbox publish %s exited before the crash signal\nstderr: %s", p.label, p.stderr.String())
+			t.Fatalf("sandbox publish %s exited before the crash signal\nstderr: %s", p.label, p.stderrForFailure())
 		}
-		t.Fatalf("kill sandbox publish %s: %v\nstderr: %s", p.label, err, p.stderr.String())
+		t.Fatalf("kill sandbox publish %s: %v\nstderr: %s", p.label, err, p.stderrForFailure())
 	}
 	select {
 	case <-p.done:
 	case <-time.After(sandboxProcessTimeout):
-		t.Fatalf("sandbox publish %s was not reaped after crash\nstderr: %s", p.label, p.stderr.String())
+		t.Fatalf("sandbox publish %s was not reaped after crash\nstderr: %s", p.label, p.stderrForFailure())
 	}
 	p.waitMu.Lock()
 	waitErr := p.waitErr
 	p.waitMu.Unlock()
 	if err := validateSandboxCrashedExit(waitErr); err != nil {
-		t.Fatalf("sandbox publish %s crash: %v\nstderr: %s", p.label, err, p.stderr.String())
+		t.Fatalf("sandbox publish %s crash: %v\nstderr: %s", p.label, err, p.stderrForFailure())
 	}
 	if err := validateSandboxForegroundOutput(p.stdout.String(), p.stderr.String(), p.crid, secrets...); err != nil {
-		t.Fatalf("sandbox publish %s crash: %v\nstderr: %s", p.label, err, p.stderr.String())
+		t.Fatalf("sandbox publish %s crash: %v\nstderr: %s", p.label, err, p.stderrForFailure())
 	}
 }
 
@@ -495,7 +504,7 @@ func (p *sandboxPublishProcess) interruptAndValidate(t *testing.T, secrets ...st
 	stderr := p.stderr.String()
 	stdout := p.stdout.String()
 	if err := validateSandboxForegroundExit(waitErr, stdout, stderr, p.crid, secrets...); err != nil {
-		t.Fatalf("sandbox publish %s stop: %v\nstderr: %s", p.label, err, stderr)
+		t.Fatalf("sandbox publish %s stop: %v\nstderr: %s", p.label, err, p.stderrForFailure())
 	}
 }
 
