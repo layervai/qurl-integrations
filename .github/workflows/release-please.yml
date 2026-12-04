@@ -836,7 +836,7 @@ jobs:
       # Linux is validated above on this native runner. Stage the Darwin and
       # Windows outputs so their native runners test the same GoReleaser bytes.
       - name: Stage the Homebrew validation bundle
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qurl-homebrew-validation-${{ needs.cli-release-gate.outputs.source_sha }}
           path: |
@@ -852,7 +852,7 @@ jobs:
       # These are the same packaged bytes uploaded to the draft. The proof
       # job needs no draft-release token; publication compares both copies.
       - name: Stage the production candidate bundle
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-production-candidate-${{ needs.cli-release-gate.outputs.source_sha }}-${{ github.run_attempt }}
           path: |
@@ -980,7 +980,7 @@ jobs:
           done
 
       - name: Upload the audited and installed cask
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qurl-homebrew-validated-${{ needs.cli-release-gate.outputs.source_sha }}
           path: ${{ runner.temp }}/qurl-homebrew-validation/homebrew/Casks/qurl.rb
@@ -1124,7 +1124,7 @@ jobs:
           CLI_TAG: ${{ needs.cli-release-gate.outputs.cli_tag }}
           SOURCE_SHA: ${{ needs.cli-release-gate.outputs.source_sha }}
         run: python3 scripts/stage-public-cli-proof.py "$CLI_TAG" "$SOURCE_SHA" "$RUNNER_TEMP/production-candidate"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-production-candidate-${{ needs.cli-release-gate.outputs.source_sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/production-candidate/*
@@ -1278,7 +1278,7 @@ jobs:
           "$PRODUCTION_PYTHON" scripts/cli-production-proof.py record --directory "$RUNNER_TEMP/production-candidate" \
             --output "$RUNNER_TEMP/production-receipt"
       - name: Upload the exact production evidence
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-production-proof-${{ needs.cli-release-gate.outputs.source_sha }}-${{ github.run_attempt }}-${{ matrix.lane }}
           path: ${{ runner.temp }}/production-receipt/
