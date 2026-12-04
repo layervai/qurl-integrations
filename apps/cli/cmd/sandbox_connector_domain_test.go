@@ -151,6 +151,10 @@ func TestSandboxConnectorCustomDomain(t *testing.T) {
 	}
 	assertSandboxGrantedRouteFenced(t, retainedGrant)
 	assertSandboxFailureRemoteDeleted(t, fixture.binary, fixture.env, fixture.stateDir, fixture.local.CRID)
+	fixture.interruptAndValidate(t)
+	if err := validateSandboxTunnelTLSLog(fixture.process.stderr.String()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TODO(upstream-contract): Keep the form and cookie checks aligned with qurl-service's visitor-session smoke.
@@ -229,5 +233,13 @@ func TestValidateSandboxTunnelTLSLog(t *testing.T) {
 	}
 	if err := validateSandboxTunnelTLSLog(hybrid + "\r\n"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSandboxVerbosePublishStderrIsWithheld(t *testing.T) {
+	p := &sandboxPublishProcess{hideStderr: true}
+	_, _ = p.stderr.Write([]byte("private Connector diagnostic"))
+	if p.stderrForFailure() != "[protected Connector diagnostics withheld]" {
+		t.Fatal("failure output did not withhold verbose Connector diagnostics")
 	}
 }
