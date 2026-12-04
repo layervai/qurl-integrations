@@ -14,7 +14,7 @@ require (
 	github.com/fatedier/frp v0.71.0
 	github.com/fatedier/golib v0.8.2
 	github.com/layervai/qurl-conformance v0.17.2
-	github.com/layervai/qurl-connector v0.14.7
+	github.com/layervai/qurl-connector v0.14.8
 	github.com/layervai/qurl-go v0.31.0
 	github.com/lestrrat-go/jwx/v2 v2.1.7
 	github.com/spf13/cobra v1.10.2
@@ -141,6 +141,8 @@ tool golang.org/x/vuln/cmd/govulncheck
 // TODO(upstream-contract): keep this FRP replacement aligned with qurl-connector;
 // Go does not inherit dependency replacements. The signed fork keeps system CA
 // verification, InitialRunID binding, and stream-aware drain.
-replace github.com/fatedier/frp => github.com/layervai/frp v1.0.6-0.20261105061151-e091a7ca0123
+// v1.0.10 is the signed successor to Connector v0.14.8's FRP commit.
+// The owned-domain proof uses its tunnel TLS diagnostic.
+replace github.com/fatedier/frp => github.com/layervai/frp v1.0.10
 
 ignore node_modules
