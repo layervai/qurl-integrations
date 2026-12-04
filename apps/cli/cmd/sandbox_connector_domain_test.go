@@ -28,7 +28,7 @@ func TestSandboxConnectorCustomDomain(t *testing.T) {
 	if len(sandboxConnectorProofDomain) > 253 || !regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`).MatchString(sandboxConnectorProofDomain) {
 		t.Fatal("the protected profile must supply QURL_SANDBOX_CONNECTOR_DOMAIN")
 	}
-	fixture := startSandboxLocalPublish(t, "smoke")
+	fixture := startSandboxLocalPublish(t, "smoke", "--verbose")
 	defer fixture.interruptAndValidate(t)
 	endpoint := fixture.env["QURL_ENDPOINT"] + "/v1/resources/" + url.PathEscape(fixture.local.ResourceID)
 	body, err := json.Marshal(map[string]string{"custom_domain": sandboxConnectorProofDomain})
@@ -119,18 +119,8 @@ func TestSandboxConnectorCustomDomain(t *testing.T) {
 			tls.VersionName(response.TLS.Version), response.TLS.CurveID)
 	}
 	t.Log("The admitted custom-domain request used verified TLS 1.3 with X25519MLKEM768")
-	tunnelReported := false
-	for _, line := range strings.Split(fixture.process.stderr.String(), "\n") {
-		if !strings.Contains(line, "tunnel TLS negotiated: protocol=") {
-			continue
-		}
-		tunnelReported = true
-		if !strings.HasSuffix(line, "version=TLS 1.3 group=X25519MLKEM768 server_verified=true") {
-			t.Fatal("the Connector reported a tunnel without verified hybrid TLS")
-		}
-	}
-	if !tunnelReported {
-		t.Fatal("the Connector that served the owned origin did not report its tunnel TLS parameters")
+	if err := validateSandboxTunnelTLSLog(fixture.process.stderr.String()); err != nil {
+		t.Fatal(err)
 	}
 	t.Log("The Connector that served the private origin negotiated verified TLS 1.3 with X25519MLKEM768")
 	t.Log("Browser cookie handoff allowed the admitted browser and denied a browser on the same IP")
@@ -206,4 +196,38 @@ func installSandboxConnectorBrowserCookie(t *testing.T, browser *http.Client, ro
 	}
 	t.Fatal("Sandbox browser cookie handoff omitted the secure host-only cookie")
 	return nil
+}
+
+func validateSandboxTunnelTLSLog(stderr string) error {
+	reported := false
+	for _, line := range strings.Split(stderr, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "tunnel TLS negotiated: protocol=") {
+			continue
+		}
+		reported = true
+		if !strings.HasSuffix(line, " version=TLS 1.3 group=X25519MLKEM768 server_verified=true") {
+			return errors.New("the Connector reported a tunnel without verified hybrid TLS")
+		}
+	}
+	if !reported {
+		return errors.New("the Connector that served the owned origin did not report its tunnel TLS parameters")
+	}
+	return nil
+}
+
+func TestValidateSandboxTunnelTLSLog(t *testing.T) {
+	const hybrid = "tunnel TLS negotiated: protocol=tcp version=TLS 1.3 group=X25519MLKEM768 server_verified=true"
+	for name, log := range map[string]string{
+		"missing":              "irrelevant diagnostic",
+		"classical":            strings.ReplaceAll(hybrid, "X25519MLKEM768", "X25519"),
+		"unverified reconnect": hybrid + "\n" + strings.ReplaceAll(hybrid, "true", "false"),
+	} {
+		if validateSandboxTunnelTLSLog(log) == nil {
+			t.Errorf("accepted %s handshake evidence", name)
+		}
+	}
+	if err := validateSandboxTunnelTLSLog(hybrid + "\r\n"); err != nil {
+		t.Fatal(err)
+	}
 }
