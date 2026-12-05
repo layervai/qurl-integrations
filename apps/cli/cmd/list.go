@@ -20,7 +20,7 @@ func listCmd(opts *globalOpts) *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "list",
+		Use:   listCommandName,
 		Short: "List your active published resources",
 		Long: `List active resources published under your account, one row per resource.
 Use --status revoked to list deleted resources.
