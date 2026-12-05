@@ -151,11 +151,22 @@ function createPeerHeartbeat({
     // Only write lock_holder if provided. DDB rejects undefined
     // attribute values and back-compat callers may not pass it.
     if (lockHolder) item.lock_holder = lockHolder;
-    const result = await ddbClient.send(new PutCommand({
-      TableName: tableName,
-      Item: item,
-      ReturnValues: 'ALL_OLD',
-    }));
+    let result;
+    try {
+      result = await ddbClient.send(new PutCommand({
+        TableName: tableName,
+        Item: item,
+        ReturnValues: 'ALL_OLD',
+      }));
+    } catch (err) {
+      logger.audit?.(AUDIT_EVENTS.GATEWAY_PEER_HEARTBEAT_WRITE_ERROR, {
+        shard_id: shardId, instance_id: instanceId, result: 'error',
+      });
+      throw err;
+    }
+    logger.audit?.(AUDIT_EVENTS.GATEWAY_PEER_HEARTBEAT_WRITE, {
+      shard_id: shardId, instance_id: instanceId, result: 'written',
+    });
     const previous = result?.Attributes;
     // A stopped predecessor's fresh row can survive an in-task process restart.
     if (hasWritten && typeof previous?.writer_id === 'string' && previous.writer_id
