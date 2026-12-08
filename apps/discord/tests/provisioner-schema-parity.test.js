@@ -86,7 +86,7 @@ describe('existing local tables', () => {
 
   it('fails with a local-only repair instruction before claiming a missing index is usable', async () => {
     const client = existingClient(['sender_discord_id-created_at-index']);
-    await expect(ensureTable(client, 'fixture-', sends)).rejects.toThrow('lacks GSI qurl_id-index; recreate only this disposable local table. No data was deleted.');
+    await expect(ensureTable(client, 'fixture-', sends)).rejects.toThrow('lacks GSI qurl_id-index, guild_sender_id-created_at-index; recreate only this disposable local table. No data was deleted.');
     expect(client.send).toHaveBeenCalledTimes(2);
     expect(log).not.toHaveBeenCalled();
   });
