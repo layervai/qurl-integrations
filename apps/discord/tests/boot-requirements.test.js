@@ -722,6 +722,14 @@ describe('invalidStateSecretValues', () => {
 
 });
 
+
+test('credential lifecycle requires the durable resume path on both roles', () => {
+  for (const role of ['gateway', 'http']) {
+    expect(unsupportedRoleResumeCombo(role, false, true, true)).toContain('ENABLE_CREDENTIAL_LIFECYCLE');
+    expect(unsupportedRoleResumeCombo(role, true, true, true)).toBeNull();
+  }
+});
+
 describe('missingDetectCommandKeys', () => {
   const ready = { DETECT_COMMAND_ENABLED: true, QURL_API_KEY: 'lv_live_synthetic_detect', DETECT_TUNNEL_SLUG: 'detect-fixture' };
   test('disabled detect adds no requirement', () => {
