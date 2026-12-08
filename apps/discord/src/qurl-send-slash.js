@@ -3020,6 +3020,12 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
       newLinks: [], delivered: 0, failed: 0, newRecipients: [],
     };
   }
+  if (sendConfig.revoke_acknowledged_at) {
+    return {
+      msg: `Cannot add recipients — deletion was acknowledged without confirmation. Use \`/qurl revoke send-id:${sendId} action:retry\` to retry deletion. This does not reopen the send.`,
+      newLinks: [], delivered: 0, failed: 0, newRecipients: [],
+    };
+  }
   if (sendConfig.revoking_at) {
     return {
       msg: 'Cannot add recipients — revocation is pending; retry `/qurl revoke`.',
@@ -7290,7 +7296,7 @@ function revokeReplyPayload(rendered) {
 function renderRevokeMsg(sendId, names, total, showAll, success, finalizationFailed = false) {
   let data;
   try {
-    data = renderRevokeContent({ names, total, showAll, success, finalizationFailed });
+    data = renderRevokeContent({ sendId, names, total, showAll, success, finalizationFailed });
   } catch (err) {
     data = {
       content: revokeRenderFallback(sendId, success, total, err),

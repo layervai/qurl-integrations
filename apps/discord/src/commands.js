@@ -1,3 +1,4 @@
+const { REVOKE_SEND_ID_REGEX } = require('./revoke-render');
 const { resolveGuildApiKey } = require('./utils/guild-api-key');
 const sendSlash = require('./qurl-send-slash');
 const {
@@ -316,17 +317,97 @@ const REVOKE_SELECT_CUSTOM_ID = 'qurl_revoke_select';
 const REVOKE_FLOW_TTL_SECONDS = 60;
 
 async function handleRevoke(interaction, apiKey) {
-  if (!apiKey) {
+  const sendId = interaction.options?.getString?.('send-id')?.toLowerCase();
+  const requestedAction = interaction.options?.getString?.('action');
+  const action = requestedAction || 'inspect';
+  const history = !sendId && requestedAction === 'inspect';
+  if ((sendId || requestedAction) && !history && (!REVOKE_SEND_ID_REGEX.test(sendId || '') || !['inspect', 'retry', 'acknowledge'].includes(action))) {
+    return interaction.reply({ content: 'Use a valid send ID with action inspect, retry, or acknowledge.', flags: MessageFlags.Ephemeral });
+  }
+  if (!apiKey && !history && (!sendId || action === 'retry')) {
     return interaction.reply({ content: 'qURL API key is not configured.', flags: MessageFlags.Ephemeral });
   }
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-
   if (config.isMultiTenant && !interaction.guildId) {
     return interaction.editReply({ content: 'Use this command in a server.' });
   }
-  const recentSends = config.isMultiTenant
-    ? await db.getRecentSends(interaction.user.id, 5, interaction.guildId)
-    : await db.getRecentSends(interaction.user.id, 5);
+
+  let recentSends;
+  let legacyRetry = false;
+  if (!sendId) {
+    try {
+      recentSends = history
+        ? await db.getRecentSends(interaction.user.id, 5, config.isMultiTenant ? interaction.guildId : undefined, { acknowledgedOnly: true })
+        : config.isMultiTenant ? await db.getRecentSends(interaction.user.id, 5, interaction.guildId)
+          : await db.getRecentSends(interaction.user.id, 5);
+    } catch (err) {
+      logger.warn('Could not read recent revocation state', { errorName: err?.name });
+      return interaction.editReply({ content: 'Could not load recent sends. Please try `/qurl revoke` again.' });
+    }
+  }
+  if (history) {
+    const acknowledged = recentSends.filter(row => REVOKE_SEND_ID_REGEX.test(row.send_id));
+    return interaction.editReply({ content: acknowledged.length > 0
+      ? 'Acknowledged sends in the recent search window:\n'
+        + acknowledged.map(row => `- \`${row.send_id}\`: deletion ${row.revocation_confirmed ? 'confirmed' : 'not confirmed'}`).join('\n')
+        + '\nUse `/qurl revoke` with a send-id and action inspect or retry.'
+      : 'No acknowledged sends were found in the recent search window. You can still inspect an older saved send ID directly.' });
+  }
+  if (sendId) {
+    let state;
+    try {
+      state = await db.getSendRevocationState(sendId, interaction.user.id);
+    } catch (err) {
+      logger.warn('Could not inspect revocation state', { errorName: err?.name });
+      return interaction.editReply({ content: 'Could not read this send. Please try `/qurl revoke` again.' });
+    }
+    if (!state) return interaction.editReply({ content: 'This send is unavailable to you.' });
+    if (action === 'inspect') {
+      const status = state.revoked_at ? 'Deletion confirmed.'
+        : state.revoke_acknowledged_at ? 'Deletion is not confirmed. Acknowledged and hidden from the retry menu.'
+          : state.revoking_at ? 'Deletion is not confirmed. A retry is pending.'
+            : Object.hasOwn(state, 'initial_persistence_pending') ? 'Initial recipient preparation is incomplete.' : 'No revocation has been requested.';
+      const blocked = state.revoked_at || state.revoking_at || state.revoke_acknowledged_at
+        || Object.hasOwn(state, 'initial_persistence_pending');
+      return interaction.editReply({ content: `Send ID: \`${sendId}\`\n${status}${blocked ? ' Add Recipients stays blocked.' : ''}` });
+    }
+    if (action === 'acknowledge') {
+      if (state.revoke_acknowledged_at && !state.revoked_at) {
+        return interaction.editReply({ content: `Send ID: \`${sendId}\`\nThis send is already acknowledged. Deletion is not confirmed. Add Recipients stays blocked. Use action inspect or retry to check it later.` });
+      }
+      let acknowledged;
+      try {
+        acknowledged = await db.acknowledgeSendRevocation(sendId, interaction.user.id);
+      } catch (err) {
+        logger.warn('Could not acknowledge revocation', { errorName: err?.name });
+        return interaction.editReply({ content: 'Could not confirm acknowledgement. Inspect this send or try `/qurl revoke` again.' });
+      }
+      return interaction.editReply({ content: acknowledged
+        ? `Send ID: \`${sendId}\`\nDeletion is not confirmed. Links may still allow access. This send is hidden from the retry menu, and Add Recipients stays blocked. Use \`/qurl revoke\` with this send ID and action inspect or retry later.`
+        : 'No acknowledgement was recorded. This send may already be acknowledged or confirmed, or no revocation is pending. Inspect it to check its current state.' });
+    }
+    if (state.revoked_at || (!state.revoking_at && !state.revoke_acknowledged_at)) {
+      return interaction.editReply({ content: 'This send has no unconfirmed revocation to retry.' });
+    }
+    if (config.isMultiTenant) {
+      let items;
+      try {
+        items = await db.getSendItems(sendId);
+      } catch (err) {
+        logger.warn('Could not verify retry server', { errorName: err?.name });
+        return interaction.editReply({ content: "Could not verify this send's server. Try action retry again." });
+      }
+      if (!Array.isArray(items) || items.length === 0 || items.some(row => !row || typeof row !== 'object')) {
+        return interaction.editReply({ content: 'No recipient records are available to verify this send. Use action inspect or contact your operator.' });
+      }
+      const scoped = items.filter(row => row.guild_id !== undefined && row.guild_id !== null && row.guild_id !== '');
+      if (scoped.some(row => row.guild_id !== interaction.guildId)) {
+        return interaction.editReply({ content: 'Retry this send from its original server. No deletion was attempted.' });
+      }
+      legacyRetry = scoped.length !== items.length;
+    }
+    recentSends = [{ send_id: sendId }];
+  }
 
   if (recentSends.length === 0) {
     return interaction.editReply({ content: 'No recent sends to revoke.' });
@@ -407,15 +488,17 @@ async function handleRevoke(interaction, apiKey) {
         ? interaction.guild?.channels.cache.get(s.channel_id)?.name ?? null
         : null;
       return {
-        label: formatRevokeLabel(s, channelName),
-        description: formatRevokeDescription(s),
+        label: sendId ? 'Retry unconfirmed deletion' : formatRevokeLabel(s, channelName),
+        description: sendId ? 'Retry this send; Add Recipients stays blocked.' : formatRevokeDescription(s),
         value: s.send_id,
       };
     }));
 
   const row = new ActionRowBuilder().addComponents(select);
+  const legacyWarning = legacyRetry
+    ? ' Some recipient records have no stored server. Continue only if this server uses the original qURL key. A not-found response will not confirm deletion.' : '';
   await interaction.editReply({
-    content: 'Select a send to revoke all its links:',
+    content: sendId ? `Retry deletion for send \`${sendId}\`? Select it below to confirm. Links may still allow access.${legacyWarning}` : 'Select a send to revoke all its links:',
     components: [row],
   });
 }
@@ -1418,7 +1501,7 @@ const {
 
 function safeRevokeHeader(sendId, success, total, finalizationFailed = false) {
   try {
-    return buildRevokeHeader(success, total, { finalizationFailed });
+    return buildRevokeHeader(success, total, { finalizationFailed, sendId });
   } catch (err) {
     return revokeRenderFallback(sendId, success, total, err);
   }
@@ -1547,6 +1630,16 @@ function buildQurlCommandData(cfg) {
   builder.addSubcommand(sub =>
     sub.setName('revoke')
       .setDescription('Revoke links from a previous send')
+          .addStringOption(opt => opt.setName('send-id')
+            .setDescription('Inspect or manage an unconfirmed revoke by its send ID')
+            .setRequired(false).setMaxLength(36))
+          .addStringOption(opt => opt.setName('action')
+            .setDescription('Inspect acknowledged sends, or manage a send ID (default: inspect)')
+            .setRequired(false).addChoices(
+              { name: 'Inspect state (no deletion)', value: 'inspect' },
+              { name: 'Retry unconfirmed deletion', value: 'retry' },
+              { name: 'Acknowledge unconfirmed deletion and hide it', value: 'acknowledge' },
+            ))
   );
   builder.addSubcommand(sub =>
     sub.setName('help')
@@ -1936,6 +2029,12 @@ const commands = [
       // pass that "saves the redundant DDB read" would silently
       // re-introduce stale-key dispatches. The handleQurlSlashSend
       // docstring documents the contract explicitly.
+      // Local inspection and acknowledgement need no service credential; retry does.
+      if (sub === 'revoke'
+          && (interaction.options.getString('send-id') || interaction.options.getString('action'))
+          && interaction.options.getString('action') !== 'retry') {
+        return handleRevoke(interaction, null);
+      }
       let resolvedApiKey = null;
       if (API_KEY_GATED_SUBCOMMANDS.has(sub)) {
         const guildApiKey = await resolveGuildApiKey(interaction.guildId);
@@ -2629,6 +2728,7 @@ module.exports = {
       revokeAllLinks,
       renderRevokeMsg,
       safeRevokeHeader,
+      handleRevoke,
       renderSendConfirm,
       // Pure view-counter render, re-exported (defined in
       // ./view-counter-render) so the wording/floor contract is pinned
