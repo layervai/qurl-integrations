@@ -480,12 +480,12 @@ type sandboxLocalFixture struct {
 	stopOnce    sync.Once
 }
 
-func startSandboxLocalPublish(t *testing.T, label string) *sandboxLocalFixture {
+func startSandboxLocalPublish(t *testing.T, label string, publishArgs ...string) *sandboxLocalFixture {
 	t.Helper()
-	return startSandboxLocalPublishInState(t, label, "")
+	return startSandboxLocalPublishInState(t, label, "", publishArgs...)
 }
 
-func startSandboxLocalPublishInState(t *testing.T, label, requestedStateDir string) *sandboxLocalFixture {
+func startSandboxLocalPublishInState(t *testing.T, label, requestedStateDir string, publishArgs ...string) *sandboxLocalFixture {
 	t.Helper()
 	binary, err := validateSandboxCLIBinary(os.Getenv(sandboxCLIBinaryEnv))
 	if err != nil {
@@ -581,7 +581,7 @@ func startSandboxLocalPublishInState(t *testing.T, label, requestedStateDir stri
 	}))
 	t.Cleanup(echo.Close)
 
-	fixture.process = startSandboxPublishProcess(t, binary, cliEnv, namespace, stateDir, echo.URL)
+	fixture.process = startSandboxPublishProcess(t, binary, cliEnv, namespace, stateDir, echo.URL, publishArgs...)
 	fixture.process.registerRecoveryCleanup(t, cliEnv["QURL_ENDPOINT"], cleanupJWT, namespace, stateDir, productionSandboxSiblingCleanupOps())
 	crid := fixture.process.waitReady(t)
 	registryCtx, cancelRegistryRead := context.WithTimeout(context.Background(), sandboxRegistryTimeout)
