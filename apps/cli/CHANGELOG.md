@@ -1,5 +1,18 @@
 # Changelog
 
+## [4.9.0](https://github.com/layervai/qurl-integrations/compare/v4.8.0...v4.9.0) (2026-12-04)
+
+
+### Features
+
+* **cli:** support explicit device credential recovery ([#1516](https://github.com/layervai/qurl-integrations/issues/1516)) ([d0d7c49](https://github.com/layervai/qurl-integrations/commit/d0d7c49efc573411db4637817eb1486ed43b24a4))
+
+
+### Bug Fixes
+
+* **discord:** bind setup to a fresh durable owner identity ([#1676](https://github.com/layervai/qurl-integrations/issues/1676)) ([7db51ce](https://github.com/layervai/qurl-integrations/commit/7db51ce1d4a8201e1f5b0ee7732aa10af6d2417a))
+* remove concrete non-production hostname defaults ([#1829](https://github.com/layervai/qurl-integrations/issues/1829)) ([c98952e](https://github.com/layervai/qurl-integrations/commit/c98952e31bfbd4f04fcb22e40bed7ae4e7161dbc))
+
 ## [4.8.0](https://github.com/layervai/qurl-integrations/compare/v4.7.1...v4.8.0) (2026-11-28)
 
 
