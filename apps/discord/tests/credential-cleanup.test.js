@@ -1,7 +1,8 @@
 jest.mock('../src/config', () => ({ ENABLE_CREDENTIAL_LIFECYCLE: true, ENABLE_CREDENTIAL_CLEANUP_WORKER: true,
   CREDENTIAL_CLEANUP_SCOPE: 'test-fleet', QURL_ENDPOINT: 'https://api.test', QURL_API_KEY: 'global-key' }));
 jest.mock('../src/store', () => ({ claimCredentialCleanup: jest.fn(), finishCredentialCleanup: jest.fn(async (_job, state) => state),
-  getGuildCleanupSnapshot: jest.fn(), restoreGuildInstallation: jest.fn(), retireGuildCredential: jest.fn(), claimWebhookCleanup: jest.fn(), completeWebhookCleanup: jest.fn() }));
+  getGuildCleanupSnapshot: jest.fn(), restoreGuildInstallation: jest.fn(), retireGuildCredential: jest.fn(), claimWebhookCleanup: jest.fn(), completeWebhookCleanup: jest.fn(),
+  claimKeyCleanup: jest.fn(), completeKeyCleanup: jest.fn() }));
 jest.mock('../src/utils/crypto', () => ({ decrypt: value => value.replace(/^encrypted:/, '') }));
 jest.mock('../src/logger', () => ({ error: jest.fn(), audit: jest.fn() }));
 jest.mock('../src/discord-rest', () => ({ getBotGuildInstallation: jest.fn() }));
@@ -16,6 +17,7 @@ const worker = require('../src/credential-cleanup');
 const base = { pk: 'JOB#1', sk: 'META', job_id: '1', guild_id: 'g', reason: 'rekey', attempts: 1,
   lease_token: 'lease', qurl_api_key: 'encrypted:old-key', qurl_key_id: 'key1', qurl_key_kind: 'dedicated' };
 beforeEach(() => { jest.clearAllMocks(); db.getGuildCleanupSnapshot.mockResolvedValue(null);
+  db.claimKeyCleanup.mockResolvedValue(true);
   db.claimWebhookCleanup.mockResolvedValue(true); qurl.getIdentity.mockResolvedValue({ owner_id: 'owner' }); });
 afterEach(async () => { await worker.stop(); });
 test('dedicated key uses the exact self route without an identity dependency', async () => {
@@ -30,6 +32,30 @@ test.each(['shared'])('%s keys are preserved', async kind => {
 test('a reused active key cannot be revoked', async () => {
   db.getGuildCleanupSnapshot.mockResolvedValue({ qurl_api_key: 'encrypted:old-key' });
   await worker.processJob(base); expect(remote.callQurlService).not.toHaveBeenCalled();
+});
+test('a dedicated key copied into another guild is preserved by the atomic key claim', async () => {
+  const guilds = new Map([
+    ['g', { qurl_api_key: 'encrypted:new-key' }],
+    ['sibling', { qurl_api_key: 'encrypted:old-key', qurl_key_kind: 'shared' }],
+  ]);
+  db.getGuildCleanupSnapshot.mockImplementation(async guildId => guilds.get(guildId));
+  db.claimKeyCleanup.mockResolvedValue('referenced');
+  await worker.processJob(base);
+  expect(db.claimKeyCleanup).toHaveBeenCalledWith(base, 'test-fleet');
+  expect(remote.callQurlService).not.toHaveBeenCalled();
+  expect(db.finishCredentialCleanup).toHaveBeenCalledWith(base, 'manual', 'active_key_referenced');
+});
+test('missing key-reference migration retains the key for retry', async () => {
+  db.claimKeyCleanup.mockResolvedValue(false);
+  await worker.processJob(base);
+  expect(remote.callQurlService).not.toHaveBeenCalled();
+  expect(db.finishCredentialCleanup).toHaveBeenCalledWith(base, 'retry', 'key_references_or_migration_pending');
+});
+test('a confirmed key tombstone does not repeat revocation', async () => {
+  db.claimKeyCleanup.mockResolvedValue('deleted');
+  await worker.processJob(base);
+  expect(remote.callQurlService).not.toHaveBeenCalled();
+  expect(db.finishCredentialCleanup).toHaveBeenCalledWith(base, 'complete', 'cleanup_confirmed');
 });
 test('global keys require operator review', async () => {
   await worker.processJob({ ...base, qurl_api_key: 'encrypted:global-key' });

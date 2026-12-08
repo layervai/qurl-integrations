@@ -1091,6 +1091,16 @@ lease expires. It starts again and uses idempotent members. A completed migratio
 is not overwritten. Changing topology or admitting an old writer requires stopping
 cleanup and establishing a new scope and full backfill.
 
+Key attachment, replacement and retirement also maintain atomic key references.
+A key minted for one guild can be pasted into another, so dedicated provenance
+alone does not authorize revocation. Cleanup must claim a zero-reference key head;
+setup cannot attach that key after the claim. A remaining reference requires
+manual reconciliation and retains the encrypted capability. Reference records
+store a SHA-256 key fingerprint, never the plaintext key. Backfill includes keys
+without webhooks and attests `key_references_version=1`. An older webhook-only
+attestation cannot authorize key revocation: stop cleanup and use a new scope
+after all writers adopt the key-reference protocol. Rollback must retain it.
+
 Never turn a `manual` job into `complete` on the basis of a cold HTTP 401 or a
 generic HTTP 404. Recover with the correct owner credential, confirm remote state,
 and preserve the installation observation row. The worker does not delete shared

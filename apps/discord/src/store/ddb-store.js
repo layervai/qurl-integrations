@@ -1860,6 +1860,9 @@ async function setGuildApiKey(guildId, apiKey, configuredBy, via, binding, setup
   };
   const referenceActions = config.ENABLE_CREDENTIAL_LIFECYCLE && webhookReferencePair(priorRow)
     ? await prepareGuildWebhookReferences(guildId, priorRow, detachOldWebhook ? null : priorRow) : [];
+  if (config.ENABLE_CREDENTIAL_LIFECYCLE) {
+    referenceActions.push(...await prepareGuildKeyReferences(guildId, priorRow, { qurl_api_key: update.ExpressionAttributeValues[':k'] }));
+  }
   const retireKey = priorRow?.qurl_api_key && binding.expectedApiKey !== apiKey;
   let prior;
   try {
@@ -1867,7 +1870,7 @@ async function setGuildApiKey(guildId, apiKey, configuredBy, via, binding, setup
       // Retain the only old-owner capability before replacing it; no remote work
       // runs inside setup. Match webhook fields so a concurrent relink cannot vanish.
       for (const field of ['webhook_id', 'webhook_owner_id', 'webhook_secret']) {
-        if (priorRow[field] === undefined) {
+        if (priorRow?.[field] === undefined) {
           update.ConditionExpression += ` AND attribute_not_exists(${field})`;
         } else {
           update.ConditionExpression += ` AND ${field} = :prior_${field}`;
@@ -1898,7 +1901,7 @@ async function setGuildApiKey(guildId, apiKey, configuredBy, via, binding, setup
         ClientRequestToken: crypto.randomUUID(),
         TransactItems: [{ Update: transactionUpdate }, ...actions],
       }));
-      prior = priorRow;
+      prior = priorRow ?? {};
     } else {
       const res = await ddb.send(new UpdateCommand(update));
       prior = res?.Attributes ?? {};
@@ -2070,6 +2073,101 @@ async function enqueueUnstoredGuildCredential({ guildId, apiKey, keyId, ownerId,
   return jobId;
 }
 
+function credentialReferenceKey(row) {
+  return row?.qurl_api_key
+    ? `KEY#${crypto.createHash('sha256').update(decrypt(row.qurl_api_key)).digest('hex')}` : null;
+}
+
+async function prepareGuildKeyReferences(guildId, before, after) {
+  const oldKey = credentialReferenceKey(before);
+  const newKey = credentialReferenceKey(after);
+  const memberKey = pk => ({ pk, sk: `GUILD#${guildId}` });
+  const read = async pk => pk ? (await ddb.send(new GetCommand({
+    TableName: TABLES.credential_lifecycle, Key: memberKey(pk), ConsistentRead: true,
+  })))?.Item : null;
+  const [oldMember, newMember] = await Promise.all([
+    oldKey && oldKey !== newKey ? read(oldKey) : null, read(newKey),
+  ]);
+  const actions = [];
+  if (oldMember) {
+    actions.push({ Update: {
+      TableName: TABLES.credential_lifecycle, Key: { pk: oldKey, sk: 'HEAD' },
+      UpdateExpression: 'ADD reference_count :delta',
+      ConditionExpression: 'cleanup_state = :active AND reference_count >= :one',
+      ExpressionAttributeValues: { ':delta': -1, ':one': 1, ':active': 'active' },
+    } }, { Delete: {
+      TableName: TABLES.credential_lifecycle, Key: memberKey(oldKey), ConditionExpression: 'attribute_exists(pk)',
+    } });
+  }
+  if (newKey) {
+    if (newMember) {
+      actions.push({ ConditionCheck: {
+        TableName: TABLES.credential_lifecycle, Key: { pk: newKey, sk: 'HEAD' },
+        ConditionExpression: 'cleanup_state = :active AND reference_count >= :one',
+        ExpressionAttributeValues: { ':active': 'active', ':one': 1 },
+      } });
+    } else {
+      actions.push({ Update: {
+        TableName: TABLES.credential_lifecycle, Key: { pk: newKey, sk: 'HEAD' },
+        UpdateExpression: 'SET cleanup_state = if_not_exists(cleanup_state, :active) ADD reference_count :one',
+        ConditionExpression: 'attribute_not_exists(cleanup_state) OR cleanup_state = :active',
+        ExpressionAttributeValues: { ':active': 'active', ':one': 1 },
+      } }, { Put: {
+        TableName: TABLES.credential_lifecycle, Item: { ...memberKey(newKey), guild_id: guildId },
+        ConditionExpression: 'attribute_not_exists(pk)',
+      } });
+    }
+  }
+  return actions;
+}
+
+async function claimKeyCleanup(job, scope) {
+  if (typeof scope !== 'string' || !scope) throw new Error('Cleanup authority scope is required');
+  const pk = credentialReferenceKey(job);
+  if (!pk) throw new Error('Cleanup key capability is required');
+  try {
+    await sendLifecycleTransaction(new TransactWriteCommand({ ClientRequestToken: crypto.randomUUID(), TransactItems: [
+      { ConditionCheck: {
+        TableName: TABLES.credential_lifecycle, Key: { pk: 'MIGRATION#WEBHOOK_REFERENCES', sk: scope },
+        ConditionExpression: 'cleanup_state = :ready AND bot_application_id = :bot AND writer_region = :region AND table_prefix = :prefix AND all_writers_adopted = :yes AND key_references_version = :version',
+        ExpressionAttributeValues: { ':ready': 'ready', ':bot': config.DISCORD_CLIENT_ID || '',
+          ':region': process.env.AWS_REGION || '', ':prefix': TABLE_PREFIX, ':yes': true, ':version': 1 },
+      } },
+      { ConditionCheck: {
+        TableName: TABLES.credential_lifecycle, Key: { pk: job.pk, sk: job.sk },
+        ConditionExpression: 'lease_token = :token AND cleanup_state = :pending',
+        ExpressionAttributeValues: { ':token': job.lease_token, ':pending': 'pending' },
+      } },
+      { Update: {
+        TableName: TABLES.credential_lifecycle, Key: { pk, sk: 'HEAD' },
+        UpdateExpression: 'SET cleanup_state = :deleting, cleanup_job_id = :job',
+        ConditionExpression: '(attribute_not_exists(reference_count) OR reference_count = :zero) AND (attribute_not_exists(cleanup_state) OR cleanup_state = :active OR (cleanup_state = :deleting AND cleanup_job_id = :job))',
+        ExpressionAttributeValues: { ':zero': 0, ':active': 'active', ':deleting': 'deleting', ':job': job.job_id },
+      } },
+    ] }));
+    return true;
+  } catch (err) {
+    if (err?.name === 'TransactionCanceledException'
+        && err.CancellationReasons?.some(reason => reason.Code === 'ConditionalCheckFailed')) {
+      const head = (await ddb.send(new GetCommand({ TableName: TABLES.credential_lifecycle,
+        Key: { pk, sk: 'HEAD' }, ConsistentRead: true })))?.Item;
+      if (head?.cleanup_state === 'deleted') return 'deleted';
+      if (head?.reference_count > 0) return 'referenced';
+      return false;
+    }
+    throw err;
+  }
+}
+
+async function completeKeyCleanup(job) {
+  await ddb.send(new UpdateCommand({
+    TableName: TABLES.credential_lifecycle, Key: { pk: credentialReferenceKey(job), sk: 'HEAD' },
+    UpdateExpression: 'SET cleanup_state = :deleted',
+    ConditionExpression: 'cleanup_state = :deleting AND cleanup_job_id = :job',
+    ExpressionAttributeValues: { ':deleted': 'deleted', ':deleting': 'deleting', ':job': job.job_id },
+  }));
+}
+
 // Claims are fenced by a random token. Failed and exhausted jobs retain their
 // encrypted capability; only a confirmed completion can erase it.
 async function claimCredentialCleanup(bucket, now = Date.now()) {
@@ -2130,6 +2228,7 @@ async function restoreGuildInstallation(job, row) {
 async function retireGuildCredential(job, row) {
   if (!row?.qurl_api_key) return null;
   const references = await prepareGuildWebhookReferences(row.guild_id, row, null);
+  references.push(...await prepareGuildKeyReferences(row.guild_id, row, null));
   const generationCondition = row.qurl_generation === undefined
     ? 'attribute_not_exists(qurl_generation)' : 'qurl_generation = :generation';
   const installationCondition = row.qurl_installation_joined_at === undefined
@@ -2173,18 +2272,23 @@ async function backfillGuildWebhookReferences(cursor) {
     Limit: 100, ...(cursor ? { ExclusiveStartKey: cursor } : {}) }));
   let registered = 0;
   for (const row of page.Items ?? []) {
-    if (!webhookReferencePair(row)) continue;
     const pair = webhookReferencePair(row);
-    if ((config.QURL_API_KEY && row.qurl_api_key && decrypt(row.qurl_api_key) === config.QURL_API_KEY)
-        || (config.QURL_WEBHOOK_SECRET && row.webhook_secret && decrypt(row.webhook_secret) === config.QURL_WEBHOOK_SECRET)) {
+    if (!pair && !row.qurl_api_key) continue;
+    if (pair && ((config.QURL_API_KEY && row.qurl_api_key && decrypt(row.qurl_api_key) === config.QURL_API_KEY)
+        || (config.QURL_WEBHOOK_SECRET && row.webhook_secret && decrypt(row.webhook_secret) === config.QURL_WEBHOOK_SECRET))) {
       await ddb.send(new UpdateCommand({ TableName: TABLES.credential_lifecycle, Key: { pk: pair.pk, sk: 'HEAD' },
         UpdateExpression: 'SET system_reference = :yes', ExpressionAttributeValues: { ':yes': true } }));
     }
     const actions = await prepareGuildWebhookReferences(row.guild_id, null, row);
+    actions.push(...await prepareGuildKeyReferences(row.guild_id, null, row));
+    const fields = ['qurl_api_key', 'webhook_owner_id', 'webhook_id'];
+    const conditions = fields.map(field => row[field] === undefined
+      ? `attribute_not_exists(${field})` : `${field} = :${field}`);
     await sendLifecycleTransaction(new TransactWriteCommand({ ClientRequestToken: crypto.randomUUID(), TransactItems: [
       { ConditionCheck: { TableName: TABLES.guild_configs, Key: { guild_id: row.guild_id },
-        ConditionExpression: 'webhook_owner_id = :owner AND webhook_id = :webhook',
-        ExpressionAttributeValues: { ':owner': row.webhook_owner_id, ':webhook': row.webhook_id } } }, ...actions,
+        ConditionExpression: conditions.join(' AND '),
+        ExpressionAttributeValues: Object.fromEntries(fields.filter(field => row[field] !== undefined)
+          .map(field => [`:${field}`, row[field]])) } }, ...actions,
     ] }));
     registered++;
   }
@@ -2212,10 +2316,10 @@ async function migrateGuildWebhookReferences(scope, { allWritersAdopted = false 
     cursor = result.cursor;
     if (!cursor) {
       await ddb.send(new UpdateCommand({ TableName: TABLES.credential_lifecycle, Key,
-        UpdateExpression: 'SET cleanup_state = :ready, completed_at = :now',
+        UpdateExpression: 'SET cleanup_state = :ready, completed_at = :now, key_references_version = :version',
         ConditionExpression: '#generation = :generation AND cleanup_state = :migrating',
         ExpressionAttributeNames: { '#generation': 'generation' },
-        ExpressionAttributeValues: { ':ready': 'ready', ':now': nowIso(), ':generation': generation, ':migrating': 'migrating' } }));
+        ExpressionAttributeValues: { ':ready': 'ready', ':now': nowIso(), ':generation': generation, ':migrating': 'migrating', ':version': 1 } }));
       return { registered };
     }
   }
@@ -2924,6 +3028,7 @@ module.exports = {
   listCompleteGuildSubscriptionsByOwner, scanGuildSubscriptions, propagateGuildWebhookSubscription,
   claimCredentialCleanup, finishCredentialCleanup, getGuildCleanupSnapshot, restoreGuildInstallation, retireGuildCredential,
   backfillGuildWebhookReferences, migrateGuildWebhookReferences, claimWebhookCleanup, completeWebhookCleanup,
+  claimKeyCleanup, completeKeyCleanup,
   // Lifecycle
   close, healthCheck,
   // Test-only: surface the prefixed table-name map so
