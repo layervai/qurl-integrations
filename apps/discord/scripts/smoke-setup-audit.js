@@ -5,7 +5,7 @@ const { randomBytes, randomUUID } = require('node:crypto');
 const {
   DynamoDBClient, CreateTableCommand, DeleteTableCommand, waitUntilTableExists,
 } = require('@aws-sdk/client-dynamodb');
-const { DynamoDBDocumentClient, GetCommand } = require('@aws-sdk/lib-dynamodb');
+const { DynamoDBDocumentClient, GetCommand, ScanCommand } = require('@aws-sdk/lib-dynamodb');
 
 assert(process.argv.includes('--aws') || process.env.DDB_TEST_ENDPOINT,
   'Set DDB_TEST_ENDPOINT for local testing, or explicitly pass --aws');
@@ -24,15 +24,23 @@ const lines = [];
 const log = console.log;
 
 async function main() {
-  let created = false;
+  const created = [];
+  const lifecycleTable = `${process.env.DDB_TABLE_PREFIX}credential-lifecycle`;
   try {
     await client.send(new CreateTableCommand({
       TableName: table, BillingMode: 'PAY_PER_REQUEST',
       KeySchema: [{ AttributeName: 'guild_id', KeyType: 'HASH' }],
       AttributeDefinitions: [{ AttributeName: 'guild_id', AttributeType: 'S' }],
     }));
-    created = true;
+    created.push(table);
     await waitUntilTableExists({ client, maxWaitTime: 60 }, { TableName: table });
+    await client.send(new CreateTableCommand({
+      TableName: lifecycleTable, BillingMode: 'PAY_PER_REQUEST',
+      KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }, { AttributeName: 'sk', KeyType: 'RANGE' }],
+      AttributeDefinitions: [{ AttributeName: 'pk', AttributeType: 'S' }, { AttributeName: 'sk', AttributeType: 'S' }],
+    }));
+    created.push(lifecycleTable);
+    await waitUntilTableExists({ client, maxWaitTime: 60 }, { TableName: lifecycleTable });
     console.log = (line) => lines.push(line);
     const read = async () => (await ddb.send(new GetCommand({
       TableName: table, Key: { guild_id: 'smoke-guild' }, ConsistentRead: true,
@@ -49,7 +57,7 @@ async function main() {
       prior_configured_at: first.configured_at, prior_updated_at: first.updated_at,
     });
     assert.equal(prior.configured_at, first.configured_at);
-    await store.setGuildApiKey('smoke-guild', 'smoke-key-three', 'admin-two', 'oauth', { ownerId: 'synthetic-owner', expectedApiKey: 'smoke-key-two' }, 'smoke-session-three');
+    await store.setGuildApiKey('smoke-guild', 'smoke-key-three', 'admin-two', 'oauth', { ownerId: 'synthetic-owner', expectedApiKey: 'smoke-key-two', keyId: 'key-three', keyKind: 'dedicated' }, 'smoke-session-three');
     assert.equal(lines.length, 3, 'Admin change emits a page event and replacement history');
     assert.deepEqual(JSON.parse(lines[1]).audit, {
       event: 'qurl_setup_admin_changed', agent: 'discord', guild_id: 'smoke-guild',
@@ -72,14 +80,29 @@ async function main() {
     }
     await assert.rejects(store.setGuildApiKey('smoke-guild', 'wrong-owner-key', 'admin-two', 'oauth', {
       ownerId: 'another-owner', expectedApiKey: 'smoke-key-three',
-    }), { name: 'ConditionalCheckFailedException' });
+    }), { code: 'GUILD_SETUP_CHANGED' });
     const results = await Promise.allSettled(['race-one', 'race-two'].map(key =>
       store.setGuildApiKey('smoke-guild', key, 'admin-two', 'oauth', {
         ownerId: 'synthetic-owner', expectedApiKey: 'smoke-key-three',
       })));
     assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+    const jobs = (await ddb.send(new ScanCommand({ TableName: lifecycleTable, ConsistentRead: true }))).Items;
+    assert.equal(jobs.length, 3, 'Only successful replacements must retain old credentials');
+    const decrypt = require('../src/utils/crypto').decrypt;
+    assert.deepEqual(jobs.map(job => decrypt(job.qurl_api_key)).sort(),
+      ['smoke-key-one', 'smoke-key-two', 'smoke-key-three'].sort());
+    assert(jobs.every(job => job.cleanup_state === 'pending' && !('expires_at' in job)));
+    assert.equal(jobs.filter(job => job.qurl_key_kind === 'shared').length, 2);
+    assert.deepEqual(jobs.filter(job => job.qurl_key_kind === 'dedicated').map(job => job.qurl_key_id).sort(), ['key-three']);
+    const winner = await read();
+    await client.send(new DeleteTableCommand({ TableName: lifecycleTable }));
+    created.splice(created.indexOf(lifecycleTable), 1);
+    await assert.rejects(store.setGuildApiKey('smoke-guild', 'must-not-land', 'admin-two', 'oauth', {
+      ownerId: 'synthetic-owner', expectedApiKey: decrypt(winner.qurl_api_key),
+    }));
+    assert.equal((await read()).qurl_api_key, winner.qurl_api_key, 'Failed job persistence must preserve the saved credential');
     await assert.rejects(store.setGuildApiKey('smoke-guild', 'unverified-key', 'admin-two', 'paste'),
-      { name: 'ConditionalCheckFailedException' });
+      { code: 'GUILD_SETUP_CHANGED' });
     const beforeDelete = lines.length;
     assert.equal(await store._removeGuildApiKeyRaw('smoke-guild'), true);
     assert.deepEqual(JSON.parse(lines[beforeDelete]).audit, {
@@ -96,7 +119,7 @@ async function main() {
   } finally {
     console.log = log;
     try {
-      if (created) await client.send(new DeleteTableCommand({ TableName: table }));
+      for (const TableName of created.reverse()) await client.send(new DeleteTableCommand({ TableName }));
     } finally {
       await store.close();
       client.destroy();

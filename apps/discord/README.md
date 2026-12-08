@@ -970,3 +970,36 @@ measurements. Main rollout and real cross-replica Sandbox proof remain held.
 
 Setup redirects opened before this nonce change can fail verification. Start setup
 again with `/qurl-admin setup` or Add to Discord; no saved guild key is changed.
+
+### Pending credential cleanup
+
+Guild OAuth setup stores the minted key ID and marks the key as dedicated to
+that guild. A supplied admin key remains shared. Re-entering the same key
+preserves its existing mint provenance.
+
+A replacement saves the old encrypted credential and webhook reference in a
+`credential-lifecycle` job in the same DynamoDB transaction as the new key.
+If that job cannot be saved, setup fails and keeps the saved key. These jobs
+have no TTL. They must remain until upstream cleanup is confirmed. Legacy
+keys with unknown provenance require operator review; do not revoke a key
+that may be used outside this guild. Bootstrap the lifecycle table before
+this writer is deployed. This writer alone does not revoke keys or delete
+webhooks; the cleanup worker and reference migration remain required.
+
+If a write reply is lost, setup checks the exact saved generation with a strong
+read. If it cannot confirm the outcome, it returns a confirmation-needed error
+and does not revoke the potentially active key. Operators must inspect the
+current guild generation and pending jobs before a customer repeats setup.
+
+Before the first lifecycle-aware credential write, stop all older Gateway,
+HTTP and event writers. Restore service only with lifecycle-aware images after
+storage and task-role access are verified. Keep the counter-aware writer and
+canonical recipient reader floors as well. An older writer can replace a key
+without saving a cleanup job and can leave stale key provenance beside the new
+ciphertext. Do not roll back to such an image or activate cleanup after an
+unverified mixed-writer interval. Reconcile credential identity and pending
+facts first; elapsed flow TTL does not prove credential provenance.
+
+Key rotation must also re-encrypt both secret fields in pending lifecycle jobs.
+Keep the previous wrapping key until those retained facts use the current key;
+they have no TTL and cannot be declared drained by elapsed flow lifetime.
