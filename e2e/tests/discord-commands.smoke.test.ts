@@ -1,5 +1,6 @@
 import { loadEnv } from '../helpers/env';
 import { api, getMe, DiscordApiError } from '../helpers/discord-api';
+import { usesInlineAdminCommands } from '../helpers/discord-command-layout';
 
 // Discord application-command option type for a subcommand.
 // https://discord.com/developers/docs/interactions/application-commands#application-command-object-application-command-option-type
@@ -41,6 +42,7 @@ type ScopedCommand = ApplicationCommand & { _scope: 'global' | 'guild' };
 // becomes observed rather than theoretical.
 describe('Discord command registration (smoke)', () => {
   const env = loadEnv();
+  const inlineAdmin = usesInlineAdminCommands(process.env.E2E_DISCORD_DEPLOYED_IMAGE_DIGEST);
   // Shared across the assertions so we only hit the Discord API twice per
   // run instead of four times (halves rate-limit exposure). Initialized
   // to `[]` so the type doesn't lie during the pre-beforeAll window.
@@ -119,7 +121,11 @@ describe('Discord command registration (smoke)', () => {
     }
   });
 
-  it('admin actions register in the same scopes with Manage Server permission', () => {
+  it('admin actions match the deployed layout and its permission contract', () => {
+    if (inlineAdmin) {
+      expect(adminRegistrations).toEqual([]);
+      return;
+    }
     expect(adminRegistrations.map(command => command._scope).sort())
       .toEqual(registrations.map(command => command._scope).sort());
     for (const command of adminRegistrations) {
@@ -179,6 +185,7 @@ describe('Discord command registration (smoke)', () => {
       // Base set (always present) + conditionally `detect` / `map`, then sorted to
       // match the actual subcommand list (also sorted, above).
       const expectedSubcommands = ['help', 'revoke', 'send'];
+      if (inlineAdmin) expectedSubcommands.push('setup', 'status');
       if (detectEnabled) expectedSubcommands.push('detect');
       if (mapEnabled) expectedSubcommands.push('map');
       expectedSubcommands.sort();
