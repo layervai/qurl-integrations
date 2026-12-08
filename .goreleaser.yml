@@ -16,6 +16,9 @@ builds:
   - id: qurl
     main: ./apps/cli/cmd/
     binary: qurl
+    hooks:
+      post:
+        - cmd: bash scripts/sign-cli-windows.sh "{{ .Os }}" "{{ .IsSnapshot }}" "{{ .Path }}"
     env:
       - CGO_ENABLED=0
     # Release workflows must pass TestReleaseHubPinEnvironment before this
