@@ -178,6 +178,7 @@ const LOG_EVENTS = Object.freeze({
 // records. Neither fault record copies the original event or exception text.
 const AUDIT_EVENTS = {
   CREDENTIAL_CLEANUP_FAILED: 'credential_cleanup_failed',
+  CREDENTIAL_CLEANUP_RESULT: 'credential_cleanup_result',
   // Query-only typed @everyone denials and actual cache expansions at parse time,
   // not dispatch receipts. Allowed empty/all-bot/cap-full attempts emit neither.
   // expanded_count is the capped total parsed candidate count, including mixed mentions.
