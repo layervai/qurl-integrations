@@ -173,8 +173,15 @@ async function main() {
     assert.equal(await store.restoreGuildInstallation(replayJob, replaySnapshot), true);
     assert.equal(await store.getGuildApiKey('guild'), 'secret-c', 'Fresh membership proof can restore a stale removal marker');
     assert.equal(await store.restoreGuildInstallation(replayJob, replaySnapshot), false, 'An old removal cannot clear a later marker');
+    const crypto = require('../src/utils/crypto');
+    await ddb.send(new (require('@aws-sdk/lib-dynamodb').PutCommand)({
+      TableName: `${process.env.DDB_TABLE_PREFIX}guild-configs`,
+      Item: { guild_id: 'legacy-key-only', qurl_api_key: crypto.encrypt('legacy-key-only-secret') },
+    }));
     // Claim fencing, crash recovery, retained capability and monotonic installation.
     assert((await store.migrateGuildWebhookReferences('migrated-local-fleet', { allWritersAdopted: true })).registered >= 2);
+    const legacyKeyPk = `KEY#${require('node:crypto').createHash('sha256').update('legacy-key-only-secret').digest('hex')}`;
+    assert.equal((await lifecycleRows()).find(row => row.pk === legacyKeyPk && row.sk === 'HEAD').reference_count, 1);
     const removalId = await store.enqueueGuildRemoval({ guildId: 'guild' });
     const removal = (await lifecycleRows()).find(row => row.job_id === removalId);
     await ddb.send(new UpdateCommand({ TableName: `${process.env.DDB_TABLE_PREFIX}credential-lifecycle`,
@@ -225,6 +232,60 @@ async function main() {
     const manual = (await lifecycleRows()).find(row => row.pk === exhaustedKey.pk);
     assert.equal(require('../src/utils/crypto').decrypt(manual.qurl_api_key), 'retained-secret');
     assert.equal(manual.due_bucket, undefined);
+    // A key minted for one guild can be pasted into another. Both references
+    // must drain before a delete claim can fence any later attachment.
+    await store.setGuildApiKey('key-origin', 'copied-key', 'admin', 'oauth', {
+      ownerId: 'key-owner', expectedApiKey: null, keyId: 'copied-id', keyKind: 'dedicated', installationJoinedAt: joinB,
+    });
+    await store.setGuildApiKey('key-sibling', 'copied-key', 'admin', 'paste', {
+      ownerId: 'key-owner', expectedApiKey: null, installationJoinedAt: joinB,
+    });
+    await store.setGuildApiKey('key-origin', 'replacement-key', 'admin', 'paste', {
+      ownerId: 'key-owner', expectedApiKey: 'copied-key', installationJoinedAt: joinB,
+    });
+    const copied = (await lifecycleRows()).find(row => row.guild_id === 'key-origin' && row.reason === 'rekey');
+    await ddb.send(new UpdateCommand({ TableName: `${process.env.DDB_TABLE_PREFIX}credential-lifecycle`,
+      Key: { pk: copied.pk, sk: copied.sk }, UpdateExpression: 'SET due_at = :due', ExpressionAttributeValues: { ':due': 0 } }));
+    const keyJob = await store.claimCredentialCleanup(copied.due_bucket, 1);
+    assert.equal(keyJob.job_id, copied.job_id);
+    assert.equal(await store.claimKeyCleanup(keyJob, 'local-fleet'), 'referenced');
+    assert.equal(await store.claimKeyCleanup(keyJob, 'migrated-local-fleet'), 'referenced');
+    await store.setGuildApiKey('key-sibling', 'sibling-replacement', 'admin', 'paste', {
+      ownerId: 'key-owner', expectedApiKey: 'copied-key', installationJoinedAt: joinB,
+    });
+    assert.equal(await store.claimKeyCleanup(keyJob, 'local-fleet'), false, 'Old webhook-only migration cannot authorize key deletion');
+    assert.equal(await store.claimKeyCleanup({ ...keyJob, lease_token: 'stale' }, 'migrated-local-fleet'), false);
+    assert.equal(await store.claimKeyCleanup(keyJob, 'migrated-local-fleet'), true);
+    await assert.rejects(store.setGuildApiKey('key-sibling', 'copied-key', 'admin', 'paste', {
+      ownerId: 'key-owner', expectedApiKey: 'sibling-replacement', installationJoinedAt: joinB,
+    }), { code: 'GUILD_SETUP_CHANGED' });
+    assert.equal(await store.getGuildApiKey('key-sibling'), 'sibling-replacement');
+    await store.completeKeyCleanup(keyJob);
+    assert.equal(await store.claimKeyCleanup(keyJob, 'migrated-local-fleet'), 'deleted');
+    await store.finishCredentialCleanup(keyJob, 'complete', 'test_key_done');
+    await store.setGuildApiKey('key-race', 'race-key', 'admin', 'oauth', {
+      ownerId: 'key-owner', expectedApiKey: null, keyId: 'race-id', keyKind: 'dedicated', installationJoinedAt: joinB,
+    });
+    await store.setGuildApiKey('key-race', 'race-replacement', 'admin', 'paste', {
+      ownerId: 'key-owner', expectedApiKey: 'race-key', installationJoinedAt: joinB,
+    });
+    const racePending = (await lifecycleRows()).find(row => row.guild_id === 'key-race' && row.reason === 'rekey');
+    await ddb.send(new UpdateCommand({ TableName: `${process.env.DDB_TABLE_PREFIX}credential-lifecycle`,
+      Key: { pk: racePending.pk, sk: racePending.sk }, UpdateExpression: 'SET due_at = :due', ExpressionAttributeValues: { ':due': 0 } }));
+    const raceJob = await store.claimCredentialCleanup(racePending.due_bucket, 1);
+    assert.equal(raceJob.job_id, racePending.job_id);
+    const [claimRace, attachRace] = await Promise.allSettled([
+      store.claimKeyCleanup(raceJob, 'migrated-local-fleet'),
+      store.setGuildApiKey('key-race-late', 'race-key', 'admin', 'paste', {
+        ownerId: 'key-owner', expectedApiKey: null, installationJoinedAt: joinB,
+      }),
+    ]);
+    assert(claimRace.status !== 'fulfilled' || claimRace.value !== true || attachRace.status === 'rejected',
+      'A delete claim and a new guild attachment cannot both win');
+    if (claimRace.status === 'fulfilled' && claimRace.value === true) {
+      await store.completeKeyCleanup(raceJob);
+    }
+    await store.finishCredentialCleanup(raceJob, 'manual', 'test_race_done');
     // Real HTTP transport plus real DynamoDB; only Discord membership is stubbed.
     const requests = [];
     const server = require('node:http').createServer((req, res) => {

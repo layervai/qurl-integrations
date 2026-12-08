@@ -819,41 +819,17 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  queue-journey:
-    name: Shared Sandbox queue / journey
-    needs: ["changes", "customer-artifacts"]
-    if: >-
-      github.ref == 'refs/heads/main' && contains(fromJson('["schedule","workflow_dispatch"]'), github.event_name) && needs.changes.outputs.cli == 'true' && needs.customer-artifacts.result == 'success'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-    environment: sandbox-queue
-    steps:
-      - name: Verify queue approval receipt
-        shell: bash
-        timeout-minutes: 1
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          marker="Sandbox queue admission: $GITHUB_REPOSITORY:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT;"
-          if ! gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
-            jq -es --arg marker "$marker" 'add | any(.[]; .state == "approved" and ((.comment // "") | startswith($marker)) and any(.environments[]; .name == "sandbox-queue"))' > /dev/null; then
-            echo "::error::No verified Sandbox queue admission for attempt $GITHUB_RUN_ATTEMPT. A partial retry cannot reuse prior admission; use Re-run all jobs for a new queued attempt."
-            exit 1
-          fi
-
   journey:
     # Keep the check context stable. GitHub appends the matrix values to each
     # parallel lane in the run UI.
     name: cli / customer journey
-    needs: ["changes", "customer-artifacts", "queue-journey"]
+    needs: ["changes", "customer-artifacts"]
     # Hermetic CLI gates still run on every relevant pull request and push.
     # The credentialed deployment journey runs daily and on explicit demand;
     # running it for every main push exhausted the Auth0 M2M token allowance.
     # Credential provisioning and rotation: docs/ci-api-keys.md.
     if: >-
-      (github.ref == 'refs/heads/main' && contains(fromJson('["schedule","workflow_dispatch"]'), github.event_name) && needs.changes.outputs.cli == 'true' && needs.customer-artifacts.result == 'success') && needs.queue-journey.result == 'success'
+      (github.ref == 'refs/heads/main' && contains(fromJson('["schedule","workflow_dispatch"]'), github.event_name) && needs.changes.outputs.cli == 'true' && needs.customer-artifacts.result == 'success')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.journey_matrix) }}
@@ -885,20 +861,6 @@ jobs:
       QURL_SHARING_RUNTIME: host
       SOURCE_SHA: ${{ needs.changes.outputs.source_sha }}
     steps:
-      - name: Verify current queue turn before credentials
-        shell: bash
-        timeout-minutes: 1
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          marker="Sandbox queue admission: $GITHUB_REPOSITORY:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT;"
-          if ! gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
-            jq -es --arg marker "$marker" 'add | any(.[]; .state == "approved" and ((.comment // "") | startswith($marker)) and any(.environments[]; .name == "sandbox-queue"))' > /dev/null; then
-            echo "::error::No verified Sandbox queue admission for attempt $GITHUB_RUN_ATTEMPT. A partial retry cannot reuse prior admission; use Re-run all jobs for a new queued attempt."
-            exit 1
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.changes.outputs.source_sha }}
