@@ -361,6 +361,24 @@ async function recordQURLSendBatch(sends, options = {}) {
     throw new Error('maxRecipients requires a positive safe integer and a guarded send');
   }
 
+  for (const send of sends) {
+    if (!send.retryOf) continue;
+    const prior = send.retryOf;
+    if (maxRecipients === undefined || typeof send.retryClaimId !== 'string' || !send.retryClaimId
+        || prior.dm_status !== DM_STATUS.FAILED
+        || prior.sender_discord_id !== send.senderDiscordId
+        || prior.send_id !== send.sendId || prior.recipient_discord_id !== send.recipientDiscordId
+        || typeof prior.resource_id !== 'string' || !prior.resource_id
+        || !['file', 'maps'].includes(prior.resource_type)
+        || typeof prior.qurl_link !== 'string' || !prior.qurl_link
+        || typeof prior.qurl_id !== 'string' || !prior.qurl_id
+        || prior.qurl_id !== send.qurlId || prior.qurl_link !== send.qurlLink
+        || prior.resource_id !== send.resourceId || prior.resource_type !== send.resourceType
+        || !Number.isSafeInteger(prior.expires_at) || prior.expires_at !== send.expiresAt) {
+      throw new Error('A retry requires the exact failed recipient and guarded send');
+    }
+  }
+
   if (!requireSendConfigUnrevoked) {
     // Default path for initial sends: keep the cheaper BatchWriteItem flow.
     // Add Recipients is the only caller with a persisted config row that can
@@ -415,14 +433,14 @@ async function recordQURLSendBatch(sends, options = {}) {
   }
 
   const sendIds = [...senderMap.keys()];
-  const recipientAdds = new Map(sendIds.map(id => [id, sends.filter(row => row.sendId === id).length]));
+  const recipientAdds = new Map(sendIds.map(id => [id, sends.filter(row => row.sendId === id && !row.retryOf).length]));
   if (maxRecipients !== undefined) {
     for (const sendId of sendIds) {
       const count = await ensureSendRecipientCount(sendId, senderMap.get(sendId), maxRecipients);
       if (count > maxRecipients - recipientAdds.get(sendId)) throw new SendRecipientLimitError(sendId, maxRecipients, count);
     }
   }
-  // Keep config guards before Puts. The cancellation-reason parser above
+  // Keep config guards before recipient writes. The cancellation-reason parser above
   // relies on this guard-first order to map ConditionalCheckFailed reasons
   // back to the send ids that lost the revoke/delete/sender-mismatch race.
   const TransactItems = [
@@ -440,13 +458,21 @@ async function recordQURLSendBatch(sends, options = {}) {
           ':adding': recipientAdds.get(sendId), ':remaining': maxRecipients - recipientAdds.get(sendId) },
       } };
     }),
-    ...sends.map(s => ({
+    ...sends.map(s => s.retryOf ? { Update: {
+      TableName: TABLES.qurl_sends,
+      Key: { send_id: s.sendId, recipient_discord_id: s.recipientDiscordId },
+      UpdateExpression: 'SET dm_status = :pending, retry_claim_id = :claim',
+      ConditionExpression: 'sender_discord_id = :sender AND dm_status = :failed AND qurl_id = :qid AND qurl_link = :link AND resource_id = :resource AND resource_type = :type AND expires_at = :expiry AND (attribute_not_exists(retry_claim_id) OR retry_claim_id <> :claim)',
+      ExpressionAttributeValues: { ':sender': s.senderDiscordId, ':failed': DM_STATUS.FAILED,
+        ':pending': DM_STATUS.PENDING, ':claim': s.retryClaimId, ':qid': s.qurlId, ':link': s.qurlLink,
+        ':resource': s.resourceId, ':type': s.resourceType, ':expiry': s.expiresAt },
+    } } : {
       Put: {
         TableName: TABLES.qurl_sends,
         Item: qurlSendBatchItem(s, now),
         ...(maxRecipients === undefined ? {} : { ConditionExpression: 'attribute_not_exists(recipient_discord_id)' }),
       },
-    })),
+    }),
   ];
   const ClientRequestToken = crypto.randomUUID();
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
@@ -611,35 +637,35 @@ async function getQurlViews(qurlIds, { consistentRead = false } = {}) {
   return out;
 }
 
-async function updateSendDMStatus(sendId, recipientDiscordId, status) {
+async function updateSendDMStatus(sendId, recipientDiscordId, status, retryClaimId) {
   try {
     await ddb.send(new UpdateCommand({
       TableName: TABLES.qurl_sends,
       Key: { send_id: sendId, recipient_discord_id: recipientDiscordId },
-      ConditionExpression: 'attribute_exists(send_id)',
+      ConditionExpression: 'attribute_exists(send_id) AND ' + (retryClaimId ? 'retry_claim_id = :claim' : 'attribute_not_exists(retry_claim_id)'),
       UpdateExpression: 'SET dm_status = :s',
-      ExpressionAttributeValues: { ':s': status },
+      ExpressionAttributeValues: { ':s': status, ...(retryClaimId ? { ':claim': retryClaimId } : {}) },
     }));
   } catch (err) {
     if (err?.name !== 'ConditionalCheckFailedException') throw err;
-    logger.debug('updateSendDMStatus: recipient row no longer exists');
+    logger.debug('updateSendDMStatus: recipient row changed or no longer exists');
   }
 }
 
 // Coalesces dm_status + DM channel/message refs into one Update so the
 // hot dispatch path stays at one DDB write per successful recipient.
-async function markSendDMDelivered(sendId, recipientDiscordId, channelId, messageId) {
+async function markSendDMDelivered(sendId, recipientDiscordId, channelId, messageId, retryClaimId) {
   try {
     await ddb.send(new UpdateCommand({
       TableName: TABLES.qurl_sends,
       Key: { send_id: sendId, recipient_discord_id: recipientDiscordId },
-      ConditionExpression: 'attribute_exists(send_id)',
+      ConditionExpression: 'attribute_exists(send_id) AND ' + (retryClaimId ? 'retry_claim_id = :claim' : 'attribute_not_exists(retry_claim_id)'),
       UpdateExpression: 'SET dm_status = :s, dm_channel_id = :c, dm_message_id = :m',
-      ExpressionAttributeValues: { ':s': DM_STATUS.SENT, ':c': channelId, ':m': messageId },
+      ExpressionAttributeValues: { ':s': DM_STATUS.SENT, ':c': channelId, ':m': messageId, ...(retryClaimId ? { ':claim': retryClaimId } : {}) },
     }));
   } catch (err) {
     if (err?.name !== 'ConditionalCheckFailedException') throw err;
-    logger.debug('markSendDMDelivered: recipient row no longer exists');
+    logger.debug('markSendDMDelivered: recipient row changed or no longer exists');
   }
 }
 
@@ -1631,6 +1657,14 @@ async function getSendResourceIds(sendId, senderDiscordId) {
   return [...new Set(items.map(i => i.resource_id))];
 }
 
+// Single-recipient retry reads include the saved link; history reads stay metadata-only.
+async function getSendRecipient(sendId, recipientDiscordId, senderDiscordId) {
+  const row = (await ddb.send(new GetCommand({ TableName: TABLES.qurl_sends,
+    Key: { send_id: sendId, recipient_discord_id: recipientDiscordId }, ConsistentRead: true })))?.Item;
+  if (row && row.sender_discord_id !== senderDiscordId) throw new Error('Send recipient ownership does not match');
+  return row;
+}
+
 // Returns the full per-recipient items so the revoke path can map
 // per-link success/failure back to a Discord user id for display.
 // Pagination required: a single send fanning out to thousands of
@@ -2311,7 +2345,7 @@ module.exports = {
   // qURL sends
   recordQURLSend, recordQURLSendBatch, updateSendDMStatus, markSendDMDelivered,
   getRecentSends, markSendRevoking, markSendRevoked, isSendRevoked,
-  saveSendConfig, getSendConfig, getSendResourceIds, getSendItems,
+  saveSendConfig, getSendConfig, getSendResourceIds, getSendItems, getSendRecipient,
   findSendsByQurlId, markExpiredDMEdited, clearExpiredDMEdited,
   markConsumedDMEdited, clearConsumedDMEdited,
   // View-counter render state (cross-replica fast-path, PR-B)

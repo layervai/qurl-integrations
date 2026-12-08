@@ -212,6 +212,21 @@ describe('resolveMentionableSelection', () => {
     expect(r.users.map((u) => u.id)).toEqual([u1.id]);
   });
 
+  test('only unavailable allowed named roles are flagged, not empty or denied roles', () => {
+    const user = makeUser('100000000000000001');
+    const int = makeMentionableInteraction({ pickedRoles: [
+      ['missing', { mentionable: true }],
+      ['malformed', { mentionable: true, members: {} }],
+      ['valid', { mentionable: true, members: new Map([[user.id, { user }]]) }],
+      ['empty', { mentionable: true, members: new Map() }],
+      ['denied', { mentionable: false }],
+    ] });
+    const result = resolveMentionableSelection({ interaction: int, canMentionEveryone: false });
+    expect(result.unavailableRoleCount).toBe(3);
+    expect(result.users).toEqual([user]);
+    expect(result.roleMentionsDenied).toEqual(['denied']);
+  });
+
   test('named role expands its members onto the user list, filters bots', () => {
     const u1 = makeUser('100000000000000001');
     const bot1 = makeUser('100000000000000099', { bot: true });
@@ -308,6 +323,16 @@ describe('resolveMentionableSelection', () => {
     const r = resolveMentionableSelection({ interaction: int, canMentionEveryone: false });
     expect(r.users).toEqual([]);
     expect(r.massMentionDenied).toBe(false);
+  });
+
+  test.each([100, 101])('role scan flags only an incomplete scan (%s members)', (count) => {
+    const members = Array.from({ length: count }, (_, i) => ({
+      user: makeUser(`700000000000000${String(i).padStart(3, '0')}`, { bot: true }),
+    }));
+    const int = makeMentionableInteraction({ pickedRoles: [makeRole({ id: 'large-role', members, mentionable: true })] });
+    const result = resolveMentionableSelection({ interaction: int, canMentionEveryone: false });
+    expect(result.iterationBoundHit).toBe(count > 100);
+    expect(result.droppedFromRoles).toBe(Math.min(count, 100));
   });
 
   test('pathological all-bot role iteration bounded at exactly 4× cap (=100, pins the multiplier)', () => {
@@ -559,7 +584,7 @@ describe('resolveMentionableSelection', () => {
   test('returns the documented shape: { users, massMentionDenied, droppedFromRoles, everyoneCacheCold, unavailableRoleCount, roleMentionsDenied }', () => {
     const int = makeMentionableInteraction({});
     const r = resolveMentionableSelection({ interaction: int, canMentionEveryone: false });
-    expect(Object.keys(r).sort()).toEqual(['droppedFromRoles', 'everyoneCacheCold', 'iterationBoundHit', 'massMentionDenied', 'roleMentionsDenied', 'unavailableRoleCount', 'users']);
+    expect(Object.keys(r).sort()).toEqual(['alreadyDeliveredCount', 'droppedFromEveryoneRoleOnly', 'droppedFromRoles', 'everyoneCacheCold', 'iterationBoundHit', 'massMentionDenied', 'roleMentionsDenied', 'unavailableRoleCount', 'users']);
   });
 
   describe('role-mention permission gate (#326)', () => {
