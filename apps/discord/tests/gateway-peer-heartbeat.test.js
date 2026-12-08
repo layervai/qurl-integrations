@@ -345,6 +345,7 @@ describe('default constants', () => {
 });
 
 describe('duplicate instance ID detection', () => {
+  const collisions = replica => replica.logger.audit.mock.calls.filter(([event]) => event === 'gateway_instance_id_collision');
   it('detects alternating live writers atomically without a separate read', async () => {
     const rows = new Map();
     const first = makeHeartbeat({ clock: () => 1_700_000_000_000 });
@@ -356,13 +357,13 @@ describe('duplicate instance ID detection', () => {
     });
     await first.heartbeat.writeHeartbeat();
     await second.heartbeat.writeHeartbeat();
-    expect(first.logger.audit).not.toHaveBeenCalled();
-    expect(second.logger.audit).not.toHaveBeenCalled();
+    expect(collisions(first)).toHaveLength(0);
+    expect(collisions(second)).toHaveLength(0);
     await first.heartbeat.writeHeartbeat();
-    expect(first.logger.audit).toHaveBeenCalledTimes(1);
+    expect(collisions(first)).toHaveLength(1);
     expect(first.logger.audit).toHaveBeenCalledWith('gateway_instance_id_collision');
     await second.heartbeat.writeHeartbeat();
-    expect(second.logger.audit).toHaveBeenCalledTimes(1);
+    expect(collisions(second)).toHaveLength(1);
     for (const replica of [first, second]) {
       expect(replica.ddbMock.calls()).toHaveLength(2);
       for (const call of replica.ddbMock.commandCalls(PutCommand)) expect(call.args[0].input.ReturnValues).toBe('ALL_OLD');
@@ -378,7 +379,7 @@ describe('duplicate instance ID detection', () => {
       return { Attributes: previous };
     });
     for (let tick = 0; tick < 2; tick += 1) for (const replica of replicas) await replica.heartbeat.writeHeartbeat();
-    for (const replica of replicas) expect(replica.logger.audit).not.toHaveBeenCalled();
+    for (const replica of replicas) expect(collisions(replica)).toHaveLength(0);
     expect(rows.size).toBe(2);
   });
 
@@ -391,7 +392,7 @@ describe('duplicate instance ID detection', () => {
       });
       await replica.heartbeat.writeHeartbeat();
       await replica.heartbeat.writeHeartbeat();
-      expect(replica.logger.audit).not.toHaveBeenCalled();
+      expect(collisions(replica)).toHaveLength(0);
     }
   });
 
@@ -401,9 +402,9 @@ describe('duplicate instance ID detection', () => {
       .resolves({ Attributes: { writer_id: 'another-process', updated_at: 1_700_000_000, expires_at: 1_700_000_060 } });
     await expect(replica.heartbeat.writeHeartbeat()).rejects.toThrow('temporary transport failure');
     await replica.heartbeat.writeHeartbeat();
-    expect(replica.logger.audit).not.toHaveBeenCalled();
+    expect(collisions(replica)).toHaveLength(0);
     await replica.heartbeat.writeHeartbeat();
-    expect(replica.logger.audit).toHaveBeenCalledTimes(1);
+    expect(collisions(replica)).toHaveLength(1);
   });
 
   it.each([
@@ -416,6 +417,21 @@ describe('duplicate instance ID detection', () => {
     replica.ddbMock.on(PutCommand).resolves({ Attributes: previous });
     await replica.heartbeat.writeHeartbeat();
     await replica.heartbeat.writeHeartbeat();
-    expect(replica.logger.audit).not.toHaveBeenCalled();
+    expect(collisions(replica)).toHaveLength(0);
+  });
+});
+
+describe('peer heartbeat audit counters', () => {
+
+  it('counts completed writes and transport failures while preserving the error', async () => {
+    const { heartbeat, ddbMock, logger } = makeHeartbeat();
+    ddbMock.on(PutCommand).resolves({});
+    await heartbeat.writeHeartbeat();
+    expect(logger.audit).toHaveBeenLastCalledWith('gateway_peer_heartbeat_writes_total', { shard_id: '0:1', instance_id: 'inst-A', result: 'written' });
+    const failure = new Error('DDB unavailable');
+    ddbMock.on(PutCommand).rejects(failure);
+    await expect(heartbeat.writeHeartbeat()).rejects.toBe(failure);
+    expect(logger.audit).toHaveBeenLastCalledWith('gateway_peer_heartbeat_write_errors_total', { shard_id: '0:1', instance_id: 'inst-A', result: 'error' });
+    expect(logger.audit).toHaveBeenCalledTimes(2);
   });
 });
