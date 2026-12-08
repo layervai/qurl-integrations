@@ -73,10 +73,16 @@ async function processJob(original) {
     return db.finishCredentialCleanup(job, 'manual', 'key_provenance_unknown');
   }
   if (job.revoke_key !== false && job.qurl_key_kind === 'dedicated' && job.qurl_key_id && !keyInUse) {
+    const claim = await db.claimKeyCleanup(job, config.CREDENTIAL_CLEANUP_SCOPE);
+    if (claim === 'referenced') return db.finishCredentialCleanup(job, 'manual', 'active_key_referenced');
+    if (!claim) return db.finishCredentialCleanup(job, 'retry', 'key_references_or_migration_pending');
     // This narrow route accepts the same dedicated key under frozen-account
     // policy. A cold 401 is uncertain and follows the retry/manual path.
-    await callQurlService({ method: 'DELETE', path: '/v1/me/api-key',
-      apiEndpoint: config.QURL_ENDPOINT.replace(/\/+$/, ''), apiKey, expectedStatus: 204 });
+    if (claim === true) {
+      await callQurlService({ method: 'DELETE', path: '/v1/me/api-key',
+        apiEndpoint: config.QURL_ENDPOINT.replace(/\/+$/, ''), apiKey, expectedStatus: 204 });
+      await db.completeKeyCleanup(job);
+    }
   }
   return db.finishCredentialCleanup(job, 'complete', keyInUse ? 'active_key_preserved' : 'cleanup_confirmed');
 }

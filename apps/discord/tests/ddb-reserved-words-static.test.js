@@ -210,12 +210,13 @@ describe('DDB reserved-words static check — full src scan', () => {
     //     audited cleanup_state/reference_count/system_reference/webhook_* names; native DDB exercised)
     //   - cleanup completion state/REMOVE fields, retirement generation/cipher CAS and retained-fact SET;
     //     closed field names audited and exercised in native DynamoDB Local.
+    //   - backfill CAS: fixed qurl_api_key/webhook_owner_id/webhook_id fields; none reserved.
     // If this assertion fires, audit each newly-dynamic expression
     // against the reserved-words list manually + raise the ceiling.
     const dynamic = [];
     for (const f of files) {
       dynamic.push(...findViolations(f).filter(v => v.dynamic));
     }
-    expect(dynamic.length).toBeLessThan(13);
+    expect(dynamic.length).toBeLessThan(14);
   });
 });
