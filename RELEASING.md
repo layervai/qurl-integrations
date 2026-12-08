@@ -177,6 +177,26 @@ trust root is the independent keyless signature on the exact recorded digest
 plus a signed manifest that binds that index to both platforms' BuildKit
 provenance and SPDX statements by content digest.
 
+### Windows executable signing
+
+The release signs both Windows executables with Microsoft Artifact Signing and
+an RFC 3161 timestamp before GoReleaser creates the ZIPs and checksums. Set up
+the `cli-windows-signing` GitHub environment to allow only `main` and configure
+`AZURE_SIGNING_CLIENT_ID`, `AZURE_SIGNING_TENANT_ID`, `AZURE_SIGNING_ENDPOINT`,
+`AZURE_SIGNING_ACCOUNT`, and `AZURE_SIGNING_PROFILE`. Give the CLI identity the
+signer role for the public-trust LayerV certificate profile. Its Entra
+federated credential must accept only
+`repo:layervai/qurl-integrations:environment:cli-windows-signing`.
+Set the repository variable `QURL_WINDOWS_PUBLISHER_NAME` to the certificate's
+publisher common name.
+
+The release enables Smart App Control on a disposable GitHub-hosted Windows 11
+Arm runner and requires Windows to report that its built-in policy is authorized
+and enforcing. The job validates each ZIP's executable signature and timestamp,
+marks the file as downloaded from the internet, and runs both builds. The x64
+build runs under emulation in this check and also runs on the separate native
+x64 validation runner.
+
 ## Verify a release
 
 Requires [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
