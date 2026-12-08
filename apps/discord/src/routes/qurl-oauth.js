@@ -11,7 +11,7 @@ const { qurlKeyOwner } = require('../utils/qurl-key-owner');
 const logger = require('../logger');
 const { prepareGuildOwnerBinding } = require('../guild-owner');
 const { qurlApiErrorStatus } = require('../utils/qurl-errors');
-const { QUERY_ONLY_AUDIT_EVENTS, SETUP_VIA, GUILD_WEBHOOK_PENDING_NOTICE } = require('../constants');
+const { AUDIT_EVENTS, QUERY_ONLY_AUDIT_EVENTS, SETUP_VIA, GUILD_WEBHOOK_PENDING_NOTICE } = require('../constants');
 const { sendDM } = require('../discord');
 const {
   verifyQurlOAuthState,
@@ -50,6 +50,19 @@ const KEY_MINT_FAILURES = new Map([
   ['insufficient_scope', [401, 'qURL sign-in permissions missing', 'Sign in again and grant qURL read and write access. If this repeats, ask the bot operator to check the Auth0 scopes.']],
 ]);
 
+
+async function retainSetupCompensation({ guildId, apiKey, keyId, ownerId, uncertain }) {
+  if (!config.ENABLE_CREDENTIAL_LIFECYCLE) return false;
+  try {
+    await db.enqueueUnstoredGuildCredential({ guildId, apiKey, keyId, ownerId, uncertain });
+    return true;
+  } catch {
+    logger.audit(AUDIT_EVENTS.CREDENTIAL_CLEANUP_FAILED, {
+      reason: 'setup_compensation_not_saved', guild_id: guildId, key_id: keyId,
+    });
+    return false;
+  }
+}
 
 const router = express.Router();
 
@@ -422,6 +435,11 @@ router.get('/callback', rateLimit, async (req, res) => {
     // PR #177 follow-up C.3 + round-9 review item #4.
     if (typeof apiKey !== 'string' || !apiKey
         || typeof keyId !== 'string' || !keyId) {
+      if (typeof apiKey === 'string' && apiKey) {
+        await retainSetupCompensation({ guildId, apiKey,
+          keyId: typeof keyId === 'string' && keyId.trim() ? keyId : null,
+          ownerId: ownerBinding.ownerId, uncertain: true });
+      }
       logger.error('qURL API key response missing or non-string required fields', {
         guildId,
         apiKeyType: typeof apiKey,
@@ -442,6 +460,7 @@ router.get('/callback', rateLimit, async (req, res) => {
   }
 
   // Retain any replaced credential in the same transaction for durable cleanup.
+  let mintedKeyVerified = false;
   try {
     const identity = await fetch(`${config.QURL_ENDPOINT}/v1/me`, {
       headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
@@ -458,6 +477,7 @@ router.get('/callback', rateLimit, async (req, res) => {
       error.code = 'GUILD_OWNER_CONFLICT';
       throw error;
     }
+    mintedKeyVerified = true;
     await db.setGuildApiKey(guildId, apiKey, discordUserId, SETUP_VIA.OAUTH, {
       ...ownerBinding, keyId, keyKind: 'dedicated',
     }, keyId);
@@ -465,11 +485,16 @@ router.get('/callback', rateLimit, async (req, res) => {
     logger.error('Failed to verify or persist guild API key after successful mint', {
       error: err?.message, error_code: err?.code, identity_status: err?.status, guildId, discordUserId, keyId,
     });
-    if (err?.code === 'GUILD_SETUP_UNCONFIRMED') {
+    const uncertain = err?.code === 'GUILD_SETUP_UNCONFIRMED'
+      || (config.ENABLE_CREDENTIAL_LIFECYCLE && !mintedKeyVerified);
+    const cleanupQueued = await retainSetupCompensation({ guildId, apiKey, keyId, ownerId: ownerBinding.ownerId, uncertain });
+    if (uncertain) {
       return renderError(res, 503, 'Server setup needs confirmation',
         'The key was created, but its saved state could not be confirmed. '
         + 'Contact your layerv.ai admin before starting setup again.');
     }
+    // If durable compensation is unavailable, retain the existing known-failure
+    // best-effort delete. An uncertain save never reaches this path.
     // Key was minted but not stored. Best-effort delete on qurl-service
     // so retries don't pile up orphan keys under the admin's account.
     // Fire-and-forget — even if the cleanup fails, the user-facing 500
@@ -478,7 +503,7 @@ router.get('/callback', rateLimit, async (req, res) => {
     // `keyId` is guaranteed non-empty here — the missing-key_id 502
     // earlier in the handler returned before this block can run, so
     // the historical `if (keyId)` guard was dead code (round-9 #5).
-    fetch(`${config.QURL_ENDPOINT}/v1/api-keys/${encodeURIComponent(keyId)}`, {
+    if (!cleanupQueued) fetch(`${config.QURL_ENDPOINT}/v1/api-keys/${encodeURIComponent(keyId)}`, {
       method: 'DELETE',
       headers: { 'Authorization': `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(ORPHAN_DELETE_TIMEOUT_MS),

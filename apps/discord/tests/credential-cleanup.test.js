@@ -138,3 +138,16 @@ test('a referenced failed-link secret remains available for operator repair', as
   expect(remote.deleteSubscription).not.toHaveBeenCalled();
   expect(remote.callQurlService).not.toHaveBeenCalled();
 });
+
+
+test('unused uncertain setup stays manual even after a strong read', async () => {
+  await worker.processJob({ ...base, reason: 'uncertain_setup' });
+  expect(db.finishCredentialCleanup).toHaveBeenCalledWith(expect.anything(), 'manual', 'setup_outcome_unknown');
+  expect(remote.callQurlService).not.toHaveBeenCalled();
+});
+test('a confirmed active uncertain key is preserved', async () => {
+  db.getGuildCleanupSnapshot.mockResolvedValue({ qurl_api_key: 'encrypted:old-key' });
+  await worker.processJob({ ...base, reason: 'uncertain_setup' });
+  expect(db.finishCredentialCleanup).toHaveBeenCalledWith(expect.anything(), 'complete', 'active_key_preserved');
+  expect(remote.callQurlService).not.toHaveBeenCalled();
+});
