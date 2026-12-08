@@ -48,6 +48,7 @@
 
 import * as path from 'path';
 import { randomUUID } from 'crypto';
+import { uniquePngFixture } from '../helpers/pngFixture';
 
 import { trackedQurlResources } from '../helpers/cleanup';
 import { loadEnv } from '../helpers/env';
@@ -74,22 +75,6 @@ beforeAll(() => checkOwnershipConfig());
 
 afterAll(() => tracked.revokeAll());
 
-// Valid 1x1 transparent PNG (standard test fixture — widely used, CRC/zlib
-// checks pass). Exercises the image-upload path including the fileviewer's
-// watermark-stamping flow end-to-end, so a regression in image handling
-// fails this test loudly.
-//
-// Source: the canonical "smallest valid PNG" (67 bytes) — base64 form is
-// `iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=`.
-// Hex-literal spelling below keeps the test self-contained and easy to
-// diff if bytes need swapping for a different fixture.
-const ONE_PIXEL_PNG = Uint8Array.from(
-  Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
-    'base64',
-  ),
-);
-
 describe('File Revoke', () => {
   // TODO(upstream-contract): infra verify-native-url-smoke-result.sh requires this exact test title.
   test('type:url upload renders the exact web app through a native recipient view', async () => {
@@ -114,7 +99,7 @@ describe('File Revoke', () => {
   test('upload file → view 200 → revoke → resource status revoked', async () => {
     const upload = await qurl.uploadFile(
       env.UPLOAD_API_URL,
-      { bytes: ONE_PIXEL_PNG, filename: 'revoke-test.png', mime: 'image/png' },
+      { bytes: uniquePngFixture(), filename: 'revoke-test.png', mime: 'image/png' },
       env.QURL_API_KEY,
     );
     tracked.track(upload.resource_id);
@@ -166,7 +151,7 @@ describe('File Revoke', () => {
     // traceable to the specific recipient.
     const upload = await qurl.uploadFile(
       env.UPLOAD_API_URL,
-      { bytes: ONE_PIXEL_PNG, filename: 'distinct-viewer.png', mime: 'image/png' },
+      { bytes: uniquePngFixture(), filename: 'distinct-viewer.png', mime: 'image/png' },
       env.QURL_API_KEY,
     );
     tracked.track(upload.resource_id);
@@ -261,7 +246,7 @@ describe('File Revoke', () => {
     // link must not serve.
     const upload = await qurl.uploadFile(
       env.UPLOAD_API_URL,
-      { bytes: ONE_PIXEL_PNG, filename: 'single-use.png', mime: 'image/png' },
+      { bytes: uniquePngFixture(), filename: 'single-use.png', mime: 'image/png' },
       env.QURL_API_KEY,
     );
     tracked.track(upload.resource_id);
@@ -303,7 +288,7 @@ describe('File Revoke', () => {
   test('double revoke on file is idempotent', async () => {
     const upload = await qurl.uploadFile(
       env.UPLOAD_API_URL,
-      { bytes: ONE_PIXEL_PNG, filename: 'double-revoke.png', mime: 'image/png' },
+      { bytes: uniquePngFixture(), filename: 'double-revoke.png', mime: 'image/png' },
       env.QURL_API_KEY,
     );
     tracked.track(upload.resource_id);
