@@ -37,7 +37,16 @@ untagged policy rows remain part of that active installation; a normal policy
 write stamps the row without removing its grants or aliases. This initialization
 does not move the binding's lifecycle cutoff timestamp.
 
-A new binding never adopts an untagged row. While writer retirement is unconfirmed,
+An old binary can also create an untagged binding during uninstall/reinstall.
+The guarded binary cannot distinguish that binding from a pre-upgrade legacy
+binding and can retain untagged residue from the previous installation. Keeping
+the retirement switch off does not remove this ambiguity. Do not run live
+uninstall/reinstall acceptance checks until all old bind writers and their
+in-flight work have stopped. Reconcile any binding created by an old binary
+during rollout before treating it as a fresh installation.
+
+A new binding created by the guarded binary never adopts an untagged row.
+While writer retirement is unconfirmed,
 a write to that row fails closed with `policy_reconciliation_required`. This
 requires operator reconciliation; repeating the command cannot repair it. A
 lifecycle job retains the row and returns
@@ -67,7 +76,9 @@ Before setting the switch to `true` in the normal deployment configuration:
    binding IDs or remove `policy_legacy` to force cleanup.
 4. Rehearse uninstall/reinstall with an old untagged row, an active legacy row,
    and a concurrent fresh write. Verify both the durable job result and the
-   stored policy. Record the deployed IAM transaction result as well.
+   stored policy. Include an old-binary reinstall in an isolated rehearsal and
+   record its legacy classification and required operator reconciliation. Record the
+   deployed IAM transaction result as well.
 
 Only then enable the switch and run the same checks through normal deployment.
 This file does not authorize a deployment or an environment change.
