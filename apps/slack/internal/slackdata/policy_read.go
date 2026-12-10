@@ -120,7 +120,7 @@ func policyReadBelongsTo(binding, policy map[string]ddbtypes.AttributeValue) (bo
 
 // TODO(upstream-contract): DynamoDB cancellation reasons are request-ordered;
 // retry only explicit conflicts, never throttling, validation, or unknown errors.
-func policyReadConflict(err error) bool {
+func policyTransactionConflict(err error) bool {
 	var canceled *ddbtypes.TransactionCanceledException
 	if !errors.As(err, &canceled) || len(canceled.CancellationReasons) != 2 {
 		return false
@@ -143,7 +143,7 @@ func readPolicySnapshot(ctx context.Context, client policyReadTransactionClient,
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
 		out, err = client.TransactGetItems(ctx, request)
-		if attempt == 2 || !policyReadConflict(err) {
+		if attempt == 2 || !policyTransactionConflict(err) {
 			break
 		}
 		//nolint:gosec // Jitter schedules retries; it is not an authentication value.

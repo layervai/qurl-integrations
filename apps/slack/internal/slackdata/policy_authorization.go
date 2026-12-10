@@ -190,7 +190,7 @@ func (s *Store) deleteUnboundPolicy(ctx context.Context, teamID, channelID strin
 	if !ok {
 		return &Error{StatusCode: http.StatusServiceUnavailable, Title: "Atomic policy cleanup is unavailable"}
 	}
-	_, err := transactional.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+	_, err := writePolicySnapshot(ctx, transactional, &dynamodb.TransactWriteItemsInput{
 		ClientRequestToken: aws.String(rand.Text()),
 		TransactItems: []ddbtypes.TransactWriteItem{
 			{ConditionCheck: &ddbtypes.ConditionCheck{TableName: aws.String(s.WorkspaceMappingsName), Key: map[string]ddbtypes.AttributeValue{attrSlackTeamID: stringAttr(teamID)}, ConditionExpression: aws.String("attribute_not_exists(#team)"), ExpressionAttributeNames: map[string]string{"#team": attrSlackTeamID}}},
@@ -278,7 +278,7 @@ func policyTransactionError(err error, authorization *PolicyAuthorization) error
 // A known retired row can be cleared without adopting its grants. Both the
 // cleanup and retry retain the original authority; neither can follow a rebind.
 func commitPolicyUpdate(ctx context.Context, client policyTransactionClient, request *dynamodb.TransactWriteItemsInput, authorization *PolicyAuthorization) error {
-	_, err := client.TransactWriteItems(ctx, request)
+	_, err := writePolicySnapshot(ctx, client, request)
 	var canceled *ddbtypes.TransactionCanceledException
 	if !errors.As(err, &canceled) || len(canceled.CancellationReasons) != 2 || aws.ToString(canceled.CancellationReasons[0].Code) != "None" || aws.ToString(canceled.CancellationReasons[1].Code) != policyConditionFailed {
 		return policyTransactionError(err, authorization)
@@ -297,7 +297,7 @@ func commitPolicyUpdate(ctx context.Context, client policyTransactionClient, req
 		rowValues = map[string]ddbtypes.AttributeValue{valuePolicyInstallation: stringAttr(retired)}
 	}
 	update := request.TransactItems[1].Update
-	_, cleanupErr := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{ClientRequestToken: aws.String(rand.Text()), TransactItems: []ddbtypes.TransactWriteItem{
+	_, cleanupErr := writePolicySnapshot(ctx, client, &dynamodb.TransactWriteItemsInput{ClientRequestToken: aws.String(rand.Text()), TransactItems: []ddbtypes.TransactWriteItem{
 		request.TransactItems[0],
 		{Delete: &ddbtypes.Delete{TableName: update.TableName, Key: update.Key, ConditionExpression: aws.String(rowCondition), ExpressionAttributeNames: map[string]string{exprPolicyInstallation: attrPolicyInstallation}, ExpressionAttributeValues: rowValues}},
 	}})
@@ -310,6 +310,6 @@ func commitPolicyUpdate(ctx context.Context, client policyTransactionClient, req
 		return mapped
 	}
 	request.ClientRequestToken = aws.String(rand.Text())
-	_, err = client.TransactWriteItems(ctx, request)
+	_, err = writePolicySnapshot(ctx, client, request)
 	return policyTransactionError(err, authorization)
 }
