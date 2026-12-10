@@ -113,9 +113,10 @@ func newFakeGroupRunner(cfg *GroupConfig, autoServe bool, runErr error, restartF
 		runStart: make(chan struct{}), autoServe: autoServe, runErr: runErr, restartFailures: restartFailures,
 		blockSetRoutes: blockSetRoutes,
 	}
-	for _, route := range cfg.Routes {
+	for i := range cfg.Routes {
+		route := &cfg.Routes[i]
 		r.routes[route.RouteID] = connectorshare.RouteState{
-			Route: connectorshare.GroupRoute{LocalHTTPRoute: route}, ProxyName: proxyName(route.RouteID, 0),
+			Route: connectorshare.GroupRoute{LocalHTTPRoute: *route}, ProxyName: proxyName(route.RouteID, 0),
 			Phase: connectorshare.RoutePending,
 		}
 	}
@@ -150,8 +151,8 @@ func (r *fakeGroupRunner) Run(ctx context.Context) error {
 		return r.runErr
 	}
 	if r.autoServe {
-		for _, route := range r.cfg.Routes {
-			r.serve(route.RouteID)
+		for i := range r.cfg.Routes {
+			r.serve(r.cfg.Routes[i].RouteID)
 		}
 	}
 	<-ctx.Done()
@@ -169,15 +170,16 @@ func (r *fakeGroupRunner) SetRoutes(ctx context.Context, routes []connectorshare
 	ids := make([]string, 0, len(routes))
 	next := make(map[string]connectorshare.RouteState, len(routes))
 	r.mu.Lock()
-	for _, route := range routes {
+	for i := range routes {
+		route := &routes[i]
 		ids = append(ids, route.RouteID)
 		current, existed := r.routes[route.RouteID]
-		if existed && current.Route.LocalHTTPRoute.Equal(route) {
+		if existed && current.Route.LocalHTTPRoute.Equal(*route) {
 			next[route.RouteID] = current
 			continue
 		}
 		next[route.RouteID] = connectorshare.RouteState{
-			Route: connectorshare.GroupRoute{LocalHTTPRoute: route}, ProxyName: proxyName(route.RouteID, 0),
+			Route: connectorshare.GroupRoute{LocalHTTPRoute: *route}, ProxyName: proxyName(route.RouteID, 0),
 			Phase: connectorshare.RoutePending,
 		}
 	}
@@ -186,9 +188,10 @@ func (r *fakeGroupRunner) SetRoutes(ctx context.Context, routes []connectorshare
 	r.pushed = append(r.pushed, append([]connectorshare.LocalHTTPRoute(nil), routes...))
 	r.routes = next
 	added := make([]string, 0)
-	for _, route := range routes {
-		if r.routes[route.RouteID].Phase == connectorshare.RoutePending {
-			added = append(added, route.RouteID)
+	for i := range routes {
+		id := routes[i].RouteID
+		if r.routes[id].Phase == connectorshare.RoutePending {
+			added = append(added, id)
 		}
 	}
 	r.mu.Unlock()
