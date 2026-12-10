@@ -8,9 +8,11 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
@@ -188,8 +190,8 @@ func installSandboxConnectorBrowserCookie(t *testing.T, browser *http.Client, ro
 		t.Fatal("Sandbox browser cookie handoff failed before an HTTP response")
 	}
 	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusSeeOther || response.Header.Get("Location") != content.URL.RequestURI() {
-		t.Fatalf("Sandbox browser cookie handoff returned HTTP %d or the wrong location", response.StatusCode)
+	if err := checkSandboxBrowserHandoff(response, content.URL.RequestURI()); err != nil {
+		t.Fatalf("Sandbox browser cookie handoff (HTTP %d): %v", response.StatusCode, err)
 	}
 	for _, cookie := range response.Cookies() {
 		if cookie.Name == bearer.Name && cookie.Value == bearer.Value && cookie.Domain == "" &&
@@ -200,6 +202,51 @@ func installSandboxConnectorBrowserCookie(t *testing.T, browser *http.Client, ro
 	}
 	t.Fatal("Sandbox browser cookie handoff omitted the secure host-only cookie")
 	return nil
+}
+
+func checkSandboxBrowserHandoff(response *http.Response, target string) error {
+	if response.StatusCode != http.StatusOK || response.Header.Get("Location") != "" ||
+		response.Header.Get("Content-Type") != "text/html; charset=utf-8" ||
+		response.Header.Get("Cache-Control") != "no-store" || response.Header.Get("Referrer-Policy") != "no-referrer" {
+		return errors.New("expected an uncached app-origin handoff document")
+	}
+	const maxDocument = 16 << 10
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxDocument+1))
+	refresh := `<meta http-equiv="refresh" content="0;url=` + html.EscapeString(target) + `">`
+	if err != nil || len(body) > maxDocument || !bytes.Contains(body, []byte(refresh)) {
+		return errors.New("handoff document did not select the exact granted target")
+	}
+	return nil
+}
+
+func TestCheckSandboxBrowserHandoff(t *testing.T) {
+	const target = "/app?a=1&b=2"
+	for _, tc := range []struct {
+		name        string
+		status      int
+		destination string
+		referrer    string
+		valid       bool
+	}{
+		{"app-origin handoff", http.StatusOK, target, "no-referrer", true},
+		{"old redirect", http.StatusSeeOther, target, "no-referrer", false},
+		{"different route", http.StatusOK, "/other", "no-referrer", false},
+		{"missing referrer protection", http.StatusOK, target, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			recorder.Header().Set("Content-Type", "text/html; charset=utf-8")
+			recorder.Header().Set("Cache-Control", "no-store")
+			recorder.Header().Set("Referrer-Policy", tc.referrer)
+			recorder.WriteHeader(tc.status)
+			_, _ = recorder.WriteString(`<meta http-equiv="refresh" content="0;url=` + html.EscapeString(tc.destination) + `">`)
+			response := recorder.Result()
+			defer func() { _ = response.Body.Close() }()
+			if err := checkSandboxBrowserHandoff(response, target); (err == nil) != tc.valid {
+				t.Fatalf("unexpected handoff result: %v", err)
+			}
+		})
+	}
 }
 
 func validateSandboxTunnelTLSLog(stderr string) error {
