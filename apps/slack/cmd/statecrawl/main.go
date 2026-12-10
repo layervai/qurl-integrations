@@ -53,7 +53,11 @@
 //
 // AWS credentials/region come from the ambient environment (the standard AWS
 // SDK chain): a role that can read both DynamoDB tables, KMS Decrypt on the CMK,
-// and — for a mutating run — UpdateItem on channel_policies.
+// and, for apply, UpdateItem and ConditionCheckItem on workspace_mappings plus
+// UpdateItem and DeleteItem on channel_policies. Apply can initialize legacy
+// workspace generation/installation fields before a guarded policy mutation.
+// Transaction APIs require the underlying per-item IAM actions; there is no
+// separate dynamodb:TransactWriteItems IAM grant.
 package main
 
 import (
@@ -220,9 +224,9 @@ func validateRails(f *flags) error {
 //
 // Carrying the environment is the ONLY criterion. Do NOT generalize this to
 // "tables statecrawl mutates" — that rule would be wrong and would cost real
-// coverage: the only table ever written is channel_policies (via
-// PurgeResourceFromChannel), and workspace_mappings is scanned despite never
-// being mutated, because its name carries the env and so CAN fire.
+// coverage: workspace_state is read but has no environment in its name. Both
+// channel_policies and workspace_mappings carry the environment; apply can
+// mutate either table through guarded policy writes and legacy initialization.
 //
 // Don't re-add workspace_state: a check that cannot fire reads as coverage that
 // isn't there. Prod stays covered by those two names plus the mandatory
