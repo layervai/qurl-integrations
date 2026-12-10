@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Publisher's clock</title>
+</head>
+<body>
+  <h1>Publisher's clock</h1>
+  <button type="button">Read server time</button>
+  <p><output aria-live="polite"></output></p>
+  <script type="module">
+    const button = document.querySelector('button');
+    const output = document.querySelector('output');
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        const response = await fetch('/api/time');
+        if (!response.ok) throw new Error('API unavailable');
+        const { time } = await response.json();
+        output.textContent = time;
+      } catch {
+        output.textContent = 'Could not reach the clock API. Check the API terminal.';
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
