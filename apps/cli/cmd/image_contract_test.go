@@ -587,7 +587,7 @@ func TestReleaseNativeConnectionWorkflowsRequireExactTestResult(t *testing.T) {
 					}
 				case "Stage the Homebrew validation bundle":
 					caskStageIndex = index
-					if candidate.Uses != "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a" {
+					if candidate.Uses != "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" {
 						t.Errorf("%s stages Homebrew validation with an unpinned action", target.file)
 					}
 				}
