@@ -46,6 +46,11 @@ Optional variables gate extra suites, which skip themselves
   Discord bot HTTP server).
 - `SLACK_BOT_BASE_URL` — enables `slack-liveness.smoke.test.ts`; add
   `SLACK_SIGNING_SECRET` for its signed cases.
+- `E2E_DISCORD_DEPLOYED_IMAGE_DIGEST` — required for command registration smoke.
+  CI measures the running image in both Discord tiers. For local runs, use
+  that measured `sha256:...` digest. Only the exact preserved pre-split
+  production image uses inline `setup`/`status`; all other images require
+  `/qurl-admin` with Manage Server permission. This does not upgrade the bot.
 - `MAP_COMMAND_ENABLED` — must be explicitly `"true"` or `"false"` when
   running `discord-commands.smoke.test.ts`; that suite fails fast
   otherwise (see the comment there for why).
