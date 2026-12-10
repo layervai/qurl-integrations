@@ -134,7 +134,7 @@ func TestCLICustomerJourneyIsConsolidatedAndTrusted(t *testing.T) {
 		strings.Contains(build.Run, "manifest") {
 		t.Errorf("artifact build is not one receipt-free build: %#v", build)
 	}
-	if upload == nil || upload.Uses != "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a" ||
+	if upload == nil || upload.Uses != "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" ||
 		upload.With["if-no-files-found"] != "error" || upload.With["include-hidden-files"] != false ||
 		!strings.Contains(fmt.Sprint(upload.With["name"]), sourceSHA) {
 		t.Errorf("artifact upload is not exact and fail closed: %#v", upload)
@@ -184,29 +184,17 @@ func TestCLICustomerJourneyIsConsolidatedAndTrusted(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &contract); err != nil {
 		t.Fatal(err)
 	}
-	proof := readWorkflow(t, "cli.yml").Jobs["journey"].Steps[0]
-	if proof.Shell != "bash" || !strings.Contains(proof.Run, "$GITHUB_RUN_ATTEMPT;") {
-		t.Fatal("all customer platforms must verify this queue attempt using Bash before work")
+	if _, exists := workflow.Jobs["queue-journey"]; exists {
+		t.Fatal("CLI customer journeys must not wait for the central Sandbox queue")
 	}
-	queue := readWorkflow(t, "cli.yml").Jobs["queue-journey"]
-	if contract.Jobs["queue-journey"].Environment != "sandbox-queue" ||
-		queue.If != strings.TrimSuffix(strings.TrimPrefix(contract.Jobs["journey"].If, "("), ") && needs.queue-journey.result == 'success'") {
-		t.Fatal("customer journey queue must protect the same trusted event predicate")
+	if needs := parseWorkflowNeeds(t, "journey", workflow.Jobs["journey"].Needs); !slices.Equal(needs, []string{"changes", "customer-artifacts"}) {
+		t.Fatalf("journey needs = %v; expected only source and artifacts", needs)
 	}
-	assertJobPermissions(t, "queue-journey", queue.Permissions, map[string]string{"actions": "read"})
-	if !slices.Contains(parseWorkflowNeeds(t, "journey", workflow.Jobs["journey"].Needs), "queue-journey") {
-		t.Fatal("customer journeys must depend on queue admission")
-	}
-	if len(queue.Steps) != 1 || queue.Steps[0].Shell != "bash" || queue.Steps[0].Run != proof.Run {
-		t.Fatal("queue and runtime must execute the same attempt-qualified receipt check")
-	}
-	for _, required := range []string{"Sandbox queue admission: $GITHUB_REPOSITORY:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT;", ".state == \"approved\"", "startswith($marker)", ".name == \"sandbox-queue\""} {
-		if !strings.Contains(proof.Run, required) {
-			t.Errorf("queue receipt omits %q", required)
-		}
+	if strings.Contains(string(raw), "Sandbox queue admission:") {
+		t.Fatal("CLI workflow must not require a central queue receipt")
 	}
 	journeyContract := contract.Jobs["journey"]
-	if journeyContract.If != "(github.ref == 'refs/heads/main' && contains(fromJson('[\"schedule\",\"workflow_dispatch\"]'), github.event_name) && needs.changes.outputs.cli == 'true' && needs.customer-artifacts.result == 'success') && needs.queue-journey.result == 'success'" ||
+	if journeyContract.If != "(github.ref == 'refs/heads/main' && contains(fromJson('[\"schedule\",\"workflow_dispatch\"]'), github.event_name) && needs.changes.outputs.cli == 'true' && needs.customer-artifacts.result == 'success')" ||
 		journeyContract.Environment != "cli-customer-journey" || journeyContract.RunsOn != "${{ matrix.os }}" ||
 		fmt.Sprint(journeyContract.Strategy.Matrix) != "${{ fromJSON(needs.changes.outputs.journey_matrix) }}" ||
 		journeyContract.Strategy.FailFast == nil || *journeyContract.Strategy.FailFast {
@@ -2768,7 +2756,7 @@ func TestCLIReleaseValidatesPackagesBeforePublication(t *testing.T) {
 			t.Errorf("%q does not enforce %q", validateName, fragment)
 		}
 	}
-	if releaseSteps[stageName].Uses != "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a" ||
+	if releaseSteps[stageName].Uses != "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" ||
 		releaseSteps[stageName].With["if-no-files-found"] != "error" ||
 		!strings.Contains(fmt.Sprint(releaseSteps[stageName].With["path"]), "dist/qurl_*_darwin_*.tar.gz") ||
 		!strings.Contains(fmt.Sprint(releaseSteps[stageName].With["path"]), "dist/qurl_*_windows_amd64.zip") ||
@@ -2803,7 +2791,7 @@ func TestCLIReleaseValidatesPackagesBeforePublication(t *testing.T) {
 			t.Errorf("Homebrew pre-publication validator does not enforce %q", fragment)
 		}
 	}
-	if upload.Uses != "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a" ||
+	if upload.Uses != "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" ||
 		upload.With["if-no-files-found"] != "error" {
 		t.Errorf("validated Homebrew cask is not fail-closed: %#v", upload)
 	}
