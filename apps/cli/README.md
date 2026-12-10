@@ -1148,6 +1148,8 @@ limits adds its new link on a second line.
 
 #### Streamlit widgets stay on the loading screen
 
+Try the [runnable dashboard](../../docs/streamlit-demo/README.md) to check a widget in the reviewer's browser.
+
 <!-- TODO(upstream-contract): Streamlit origin checks, corsAllowedOrigins and log text verified on 1.67.0. -->
 
 Streamlit 1.67.0 can serve its page through qURL but reject the widget WebSocket
