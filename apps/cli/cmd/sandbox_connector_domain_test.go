@@ -239,9 +239,9 @@ func TestCheckSandboxBrowserHandoff(t *testing.T) {
 			recorder.Header().Set("Cache-Control", "no-store")
 			recorder.Header().Set("Referrer-Policy", tc.referrer)
 			recorder.WriteHeader(tc.status)
-			_, _ = io.WriteString(recorder, `<meta http-equiv="refresh" content="0;url=`+html.EscapeString(tc.destination)+`">`)
+			_, _ = recorder.WriteString(`<meta http-equiv="refresh" content="0;url=` + html.EscapeString(tc.destination) + `">`)
 			response := recorder.Result()
-			defer response.Body.Close()
+			defer func() { _ = response.Body.Close() }()
 			if err := checkSandboxBrowserHandoff(response, target); (err == nil) != tc.valid {
 				t.Fatalf("unexpected handoff result: %v", err)
 			}
