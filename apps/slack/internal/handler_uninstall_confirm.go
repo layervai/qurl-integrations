@@ -18,10 +18,12 @@ import (
 // dialog rather than firing on the bare verb, matching the posture `/qurl-admin
 // revoke` already uses for a destructive action.
 const (
-	uninstallConfirmActionID       = "uninstall_confirm"
-	uninstallConfirmTTL            = 5 * time.Minute
-	uninstallConfirmClockSkew      = 30 * time.Second // Cards may be rendered and checked by different replicas.
-	uninstallConfirmationSeparator = "|"
+	uninstallConfirmActionID          = "uninstall_confirm"
+	uninstallConfirmTTL               = 5 * time.Minute
+	uninstallConfirmClockSkew         = 30 * time.Second // Cards may be rendered and checked by different replicas.
+	uninstallConfirmationSeparator    = "|"
+	uninstallLocalOnlyConfirmActionID = "uninstall_local_only_confirm"
+
 	// uninstallConfirmFallbackText is the notification/fallback string for the
 	// blocks message; Slack requires non-empty text alongside blocks.
 	uninstallConfirmFallbackText = "Confirm disconnecting qURL from this workspace"
@@ -38,11 +40,20 @@ const (
 // protected resources, and it does not — they live on the qURL account, not in
 // Slack. It also names `--rotate`, because refreshing a key or picking up new
 // scopes is the far more common intent and does not touch this configuration.
-func uninstallConfirmBlocks(command string, purgeWorkspaceIDs []string, now time.Time) []any {
+func uninstallConfirmBlocks(command string, purgeWorkspaceIDs []string, now time.Time, localOnly bool) []any {
 	adminCommand := command + adminCommandSuffix
+	actionID := uninstallConfirmActionID
+	warning := ""
+	dialog := "This clears this workspace's admin list, channel access, and channel aliases. Your protected resources are not affected."
+	if localOnly {
+		actionID = uninstallLocalOnlyConfirmActionID
+		warning = "*Local-only disconnect: the upstream qURL API key will NOT be revoked and may still be live.* Revoke it separately through qURL key management or your operator.\n\n"
+		dialog += " The upstream qURL API key will NOT be revoked and may still be live."
+	}
 	value := strconv.FormatInt(now.Add(uninstallConfirmTTL).Unix(), 10) + uninstallConfirmationSeparator + strings.Join(purgeWorkspaceIDs, uninstallPurgeIDSeparator)
+
 	return []any{
-		sectionBlock("*Disconnect qURL from this workspace?*\n\n" +
+		sectionBlock(warning + "*Disconnect qURL from this workspace?*\n\n" +
 			"This clears this workspace's qURL configuration:\n" +
 			"• Admin list — everyone added with `" + adminCommand + " add`\n" +
 			"• Channel access — which resources are available in which channel\n" +
@@ -51,9 +62,9 @@ func uninstallConfirmBlocks(command string, purgeWorkspaceIDs []string, now time
 		contextBlock("This confirmation expires after 5 minutes."),
 		contextBlock("To refresh this workspace's qURL key or pick up new scopes, use `" + command + " setup <email> --rotate` instead. That keeps this configuration."),
 		actionsBlock(withConfirmDialog(
-			dangerButtonElement(uninstallConfirmButtonLabel, uninstallConfirmActionID, value),
+			dangerButtonElement(uninstallConfirmButtonLabel, actionID, value),
 			"Disconnect qURL?",
-			"This clears this workspace's admin list, channel access, and channel aliases. Your protected resources are not affected.",
+			dialog,
 			"Disconnect",
 		)),
 	}
@@ -122,8 +133,10 @@ func uninstallPurgeIDsForClick(value, teamID, enterpriseID string) (purge, dropp
 // real mutation boundary: the card is an ephemeral only its requester can see,
 // but a click must never be trusted on the strength of having rendered a button.
 func (h *Handler) handleUninstallConfirmClick(w http.ResponseWriter, payload *interactionPayload, action interactionAction) {
+	localOnly := action.ActionID == uninstallLocalOnlyConfirmActionID
 	log := slog.With(
 		"command", "uninstall_confirm",
+		"local_only", localOnly,
 		"team_id", sanitizeLogValue(payload.Team.ID),
 		"enterprise_id", sanitizeLogValue(payload.Enterprise.ID),
 		"user_id", sanitizeLogValue(payload.User.ID),
@@ -144,7 +157,7 @@ func (h *Handler) handleUninstallConfirmClick(w http.ResponseWriter, payload *in
 			return
 		}
 		purgeIDs, droppedIDs := uninstallPurgeIDsForClick(scope, teamID, payload.Enterprise.ID)
-		reply, purgeScheduled := h.uninstallWorkspaceReply(ctx, teamID, userID, purgeIDs)
+		reply, purgeScheduled := h.uninstallWorkspaceReply(ctx, teamID, userID, purgeIDs, localOnly)
 		if purgeScheduled && len(droppedIDs) > 0 {
 			// Only meaningful once a teardown has actually run — emitting this on
 			// the ack path would raise cleanup_action_required for refused clicks

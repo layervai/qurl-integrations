@@ -888,7 +888,8 @@ func TestSlashCommandUninstallBareVerbOnlyConfirms(t *testing.T) {
 // card is the only place a workspace learns what it is about to lose, and that
 // "uninstall" does NOT delete their protected resources.
 func TestUninstallConfirmBlocksStateWhatIsClearedAndKept(t *testing.T) {
-	rendered, err := json.Marshal(uninstallConfirmBlocks(commandUser, []string{testAdminTeamID}, time.Now()))
+	rendered, err := json.Marshal(uninstallConfirmBlocks(commandUser, []string{testAdminTeamID}, time.Now(), false))
+
 	if err != nil {
 		t.Fatalf("marshal confirm blocks: %v", err)
 	}
@@ -1164,11 +1165,15 @@ func TestUninstallConfirmFailedTeardownReportsNoCleanup(t *testing.T) {
 func TestUninstallConfirmClickFreshness(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
+		localOnly  bool
 		expiresIn  time.Duration
 		rawValue   string
 		wantDelete bool
 		stranger   bool
 	}{
+		{name: "local-only expiry boundary", localOnly: true},
+		{name: "local-only legacy card", localOnly: true, rawValue: testAdminTeamID},
+		{name: "local-only last valid second", localOnly: true, expiresIn: time.Second, wantDelete: true},
 		{name: "last valid second", expiresIn: time.Second, wantDelete: true},
 		{name: "expiry boundary"},
 		{name: "expired", expiresIn: -time.Second},
@@ -1209,7 +1214,11 @@ func TestUninstallConfirmClickFreshness(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			t.Cleanup(srv.Close)
-			body := exposeBlockActionsBodyWithEnterprise(t, testAdminTeamID, "", userID, testExposeChannel, srv.URL, uninstallConfirmActionID, value)
+			actionID := uninstallConfirmActionID
+			if tc.localOnly {
+				actionID = uninstallLocalOnlyConfirmActionID
+			}
+			body := exposeBlockActionsBodyWithEnterprise(t, testAdminTeamID, "", userID, testExposeChannel, srv.URL, actionID, value)
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, newSignedRequest(t, pathSlackInteractions, body, body))
 			if w.Code != http.StatusOK {
