@@ -1,10 +1,8 @@
 
-
 jest.mock('../src/config', () => ({
   QURL_API_KEY: 'test-api-key',
   QURL_ENDPOINT: 'https://api.test.local',
   CONNECTOR_URL: 'https://connector.test.local',
-  GOOGLE_MAPS_API_KEY: 'test-google-key',
   QURL_SEND_COOLDOWN_MS: 30000,
   QURL_DETECT_COOLDOWN_MS: 30000,
   QURL_SEND_MAX_RECIPIENTS: 50,
@@ -140,14 +138,12 @@ jest.mock('../src/discord-rest', () => ({
 const mockDownloadAndUpload = jest.fn();
 const mockReUploadBuffer = jest.fn();
 const mockMintLinks = jest.fn();
-const mockUploadJsonToConnector = jest.fn();
 const mockRevokeMintedLinks = jest.fn();
 jest.mock('../src/connector', () => ({
   revokeMintedLinks: mockRevokeMintedLinks,
   downloadAndUpload: mockDownloadAndUpload,
   reUploadBuffer: mockReUploadBuffer,
   mintLinks: mockMintLinks,
-  uploadJsonToConnector: mockUploadJsonToConnector,
   isAllowedSourceUrl: (url) => typeof url === 'string' && url.startsWith('https://cdn.discordapp.com'),
 }));
 
@@ -157,15 +153,12 @@ jest.mock('../src/qurl', () => ({
   revokeResource: jest.fn(),
 }));
 
-jest.mock('../src/places', () => ({ searchPlaces: jest.fn().mockResolvedValue([]) }));
-
 jest.mock('../src/flow-state', () => ({
   createFlow: jest.fn(),
   loadFlow: jest.fn(),
   transitionFlow: jest.fn(),
   deleteFlow: jest.fn(),
 }));
-
 
 const { _test } = require('../src/commands');
 const logger = require('../src/logger');
@@ -871,10 +864,10 @@ describe('revokeAllLinks', () => {
     }
   });
 
-  it('revokes every recorded child of a shared resource in one call and never deletes the parent', async () => {
+  it.each(['file', 'location', 'maps'])('revokes every recorded child of a shared %s resource without deleting the parent', async resourceType => {
     mockDb.getSendItems.mockResolvedValueOnce([
-      { resource_id: 'res-1', recipient_discord_id: 'user-1', qurl_id: 'q_aaa' },
-      { resource_id: 'res-1', recipient_discord_id: 'user-2', qurl_id: 'q_bbb' },
+      { resource_id: 'res-1', recipient_discord_id: 'user-1', qurl_id: 'q_aaa', resource_type: resourceType },
+      { resource_id: 'res-1', recipient_discord_id: 'user-2', qurl_id: 'q_bbb', resource_type: resourceType },
     ]);
 
     const result = await revokeAllLinks('send-1', 'sender-1', 'apikey');
@@ -2076,22 +2069,18 @@ describe('handleAddRecipients — pre-flight guards', () => {
 });
 
 describe('handleAddRecipients — persisted duration bound', () => {
-  it.each(['file', 'location'])('refuses an overlong saved %s timer before HTTP or minting', async kind => {
+  it.each(['file'])('refuses an overlong saved %s timer before HTTP or minting', async kind => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = jest.fn();
     const actualConnector = jest.requireActual('../src/connector');
-    const payload = kind === 'file'
-      ? { attachment_url: 'https://cdn.discordapp.com/x.png', attachment_name: 'x.png', attachment_content_type: 'image/png' }
-      : { actual_url: 'https://maps.example.test/place', location_name: 'Place' };
+    const payload = { attachment_url: 'https://cdn.discordapp.com/x.png', attachment_name: 'x.png', attachment_content_type: 'image/png' };
     mockDb.getSendConfig.mockResolvedValueOnce({ connector_resource_id: 'res-1', expires_in: '30m', self_destruct_seconds: 3601, ...payload });
-    if (kind === 'file') mockDownloadAndUpload.mockImplementationOnce(actualConnector.downloadAndUpload);
-    else mockUploadJsonToConnector.mockImplementationOnce(actualConnector.uploadJsonToConnector);
+    mockDownloadAndUpload.mockImplementationOnce(actualConnector.downloadAndUpload);
     try {
       const result = await handleAddRecipients('send-duration', makeUsersCollection([{ id: 'u1', username: 'Alice', bot: false }]), makeInteraction(), 'apikey');
       expect(result.newLinks).toEqual([]);
       expect(result.delivered).toBe(0);
-      expect(kind === 'file' ? mockDownloadAndUpload : mockUploadJsonToConnector).toHaveBeenCalledTimes(1);
-      expect(kind === 'file' ? mockUploadJsonToConnector : mockDownloadAndUpload).not.toHaveBeenCalled();
+      expect(mockDownloadAndUpload).toHaveBeenCalledTimes(1);
       expect(globalThis.fetch).not.toHaveBeenCalled();
       expect(mockMintLinks).not.toHaveBeenCalled();
       expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
@@ -2217,18 +2206,14 @@ describe('handleAddRecipients — file path failure modes', () => {
     expect(mockSendDM).not.toHaveBeenCalled();
   });
 
-  test.each(['file', 'location'])('%s keeps quota copy after a later batch fails and revokes prior links', async kind => {
-    const isFile = kind === 'file';
-    mockDb.getSendConfig.mockResolvedValueOnce(isFile ? {
+  test.each(['file'])('%s keeps quota copy after a later batch fails and revokes prior links', async kind => {
+
+    mockDb.getSendConfig.mockResolvedValueOnce({
       connector_resource_id: 'stored-resource', expires_in: '30m',
       attachment_url: 'https://cdn.discordapp.com/x.png',
       attachment_name: 'x.png', attachment_content_type: 'image/png',
-    } : {
-      connector_resource_id: null, actual_url: 'https://maps.example.com/x',
-      location_name: 'Eiffel Tower', expires_in: '30m',
     });
-    if (isFile) mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'same-resource', fileBuffer: new ArrayBuffer(10) });
-    else mockUploadJsonToConnector.mockResolvedValueOnce({ resource_id: 'same-resource' });
+    mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'same-resource', fileBuffer: new ArrayBuffer(10) });
     const ids = Array.from({ length: 10 }, (_, i) => `q_quota${i}`);
     mockMintLinks.mockResolvedValueOnce(ids.map(qurl_id => ({
       qurl_id, qurl_link: `https://q.test/${qurl_id}`, expires_at: new Date(Date.now() + 86400000).toISOString(),
@@ -2245,10 +2230,10 @@ describe('handleAddRecipients — file path failure modes', () => {
 
   it('does not mislabel a 429 as an exhausted resource pool', async () => {
     mockDb.getSendConfig.mockResolvedValueOnce({
-      connector_resource_id: null, actual_url: 'https://maps.example.com/x',
+      connector_resource_id: null, attachment_url: 'https://cdn.discordapp.com/test.png',
       location_name: 'Eiffel Tower', expires_in: '30m',
     });
-    mockUploadJsonToConnector.mockResolvedValueOnce({ resource_id: 'res-loc-new' });
+    mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-loc-new' });
     mockMintLinks.mockRejectedValueOnce(new Error('HTTP 429: rate limit exceeded'));
 
     const result = await handleAddRecipients(
@@ -2256,7 +2241,9 @@ describe('handleAddRecipients — file path failure modes', () => {
       makeInteraction(), 'apikey',
     );
 
-    expect(result.msg).toBe('Failed to create links for new recipients.');
+    expect(mockMintLinks).toHaveBeenCalledTimes(1);
+    expect(result.msg).toBe('Failed to prepare links. Please try again, or create a new send if the issue persists.');
+    expect(result.msg).not.toMatch(/resource pool|exhausted/);
   });
 });
 
@@ -2280,27 +2267,6 @@ describe('handleAddRecipients — QURL_SEND_CREATE_LINK_FAILURE emission (#276)'
       send_id: 'send-fail',
       kind: 'file',
       reason: 'unknown',
-    }));
-  });
-
-  it('outer location catch: emits with kind=location when the location upload fails', async () => {
-    mockDb.getSendConfig.mockResolvedValueOnce({
-      connector_resource_id: null, actual_url: 'https://maps.example.com/x',
-      location_name: 'Eiffel Tower', expires_in: '30m',
-    });
-    mockUploadJsonToConnector.mockRejectedValueOnce(Object.assign(new Error('connector 502'), { status: 502 }));
-
-    const result = await handleAddRecipients(
-      'send-loc', makeUsersCollection([{ id: 'u1', username: 'Alice', bot: false }]),
-      makeInteraction(), 'apikey',
-    );
-
-    expect(result.msg).toBe('Failed to create links for new recipients.');
-    expect(logger.audit).toHaveBeenCalledWith('qurl_send_create_link_failure', expect.objectContaining({
-      send_id: 'send-loc',
-      kind: 'location',
-      reason: 'upstream_5xx',
-      status_code: 502,
     }));
   });
 
@@ -2335,10 +2301,9 @@ describe('handleAddRecipients — QURL_SEND_CREATE_LINK_FAILURE emission (#276)'
       makeInteraction(), 'apikey',
     );
 
-    expect(result.msg).toMatch(/mixed file and location sends are not supported/);
+    expect(result.msg).toMatch(/location\/URL sharing through this bot has been retired/);
     expect(result.newRecipients).toEqual([]);
     expect(mockDownloadAndUpload).not.toHaveBeenCalled();
-    expect(mockUploadJsonToConnector).not.toHaveBeenCalled();
     expect(mockMintLinks).not.toHaveBeenCalled();
     expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
     expect(logger.audit).not.toHaveBeenCalledWith('qurl_send_create_link_failure', expect.anything());
@@ -2360,37 +2325,15 @@ describe('handleAddRecipients — QURL_SEND_CREATE_LINK_FAILURE emission (#276)'
       makeInteraction(), 'apikey',
     );
 
-    expect(result.msg).toMatch(/stored send configuration is unsupported/);
+    expect(result.msg).toMatch(/location\/URL sharing through this bot has been retired/);
     expect(result.newRecipients).toEqual([]);
     expect(mockDownloadAndUpload).not.toHaveBeenCalled();
-    expect(mockUploadJsonToConnector).not.toHaveBeenCalled();
     expect(mockMintLinks).not.toHaveBeenCalled();
     expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
   });
 });
 
 describe('executeSendPipeline — QURL_SEND_CREATE_LINK_FAILURE emission (#276, primary site)', () => {
-  it('location upload failure emits the location kind and upstream status', async () => {
-    mockUploadJsonToConnector.mockRejectedValueOnce(
-      Object.assign(new Error('connector 502'), { status: 502 }),
-    );
-    const interaction = makeInteraction();
-    await executeSendPipeline(interaction, makePipelineParams({
-      resourceType: 'maps',
-      attachment: null,
-      locationUrl: 'https://maps.example.com/place',
-      locationName: 'Example place',
-    }));
-    expect(mockUploadJsonToConnector).toHaveBeenCalledTimes(1);
-    expect(logger.audit).toHaveBeenCalledWith('qurl_send_create_link_failure', expect.objectContaining({
-      kind: 'location', reason: 'upstream_5xx', status_code: 502,
-    }));
-    expect(mockMintLinks).not.toHaveBeenCalled();
-    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
-    expect(interaction.editReply).toHaveBeenLastCalledWith({
-      content: 'Failed to create links. Please try again.',
-    });
-  });
 
   it('primary site never logs apiDetail for quota_exceeded or an unmarked apiCode', async () => {
     for (const fields of [
@@ -2547,12 +2490,10 @@ describe('handleAddRecipients — attachment failure copy', () => {
 });
 
 describe('executeSendPipeline — orphaned qURL log safety', () => {
-  it.each(['file', 'location'])('revokes a short %s mint before the failure reply', async (resourceType) => {
+  it.each(['file'])('revokes a short %s mint before the failure reply', async (resourceType) => {
     const interaction = makeInteraction();
-    if (resourceType === 'file') {
+    {
       mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-short', fileBuffer: new ArrayBuffer(8) });
-    } else {
-      mockUploadJsonToConnector.mockResolvedValueOnce({ resource_id: 'res-short' });
     }
     mockMintLinks.mockResolvedValueOnce([{ qurl_id: 'q_short', qurl_link: 'https://q.test/short', expires_at: new Date(Date.now() + 86400000).toISOString() }]);
     await executeSendPipeline(interaction, makePipelineParams({
@@ -3777,15 +3718,15 @@ describe('handleAddRecipients — DB failure mid-flow', () => {
   });
 });
 
-describe('handleAddRecipients — happy path (location)', () => {
+describe('handleAddRecipients — shared file delivery', () => {
   it('mints, records, DMs, returns delivered count', async () => {
     mockDb.getSendConfig.mockResolvedValueOnce({
-      resource_type: 'maps',
+      resource_type: 'file',
       connector_resource_id: 'res-existing-location',
-      actual_url: 'https://maps.example.com/x',
+      attachment_url: 'https://cdn.discordapp.com/test.png',
       location_name: 'Eiffel Tower', expires_in: '30m', personal_message: 'check this out',
     });
-    mockUploadJsonToConnector.mockResolvedValueOnce({ resource_id: 'res-loc-new' });
+    mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-loc-new' });
     mockMintLinks.mockResolvedValueOnce([
       { qurl_id: 'q_1', qurl_link: 'https://q.test/1', expires_at: new Date(Date.now() + 86400000).toISOString(), resource_id: 'res-loc-new' },
       { qurl_id: 'q_2', qurl_link: 'https://other.example/2', expires_at: new Date(Date.now() + 86400000).toISOString(), resource_id: 'res-loc-new' },
@@ -3810,7 +3751,7 @@ describe('handleAddRecipients — happy path (location)', () => {
     const emitted = logger.audit.mock.calls.map(c => c[0]);
     expect(emitted).toEqual(expect.arrayContaining(['upload_success', 'dispatch_sent']));
     expect(logger.audit).toHaveBeenCalledWith('upload_success', expect.objectContaining({
-      send_id: 'send-1', kind: 'location',
+      send_id: 'send-1', kind: 'file',
     }));
     expect(emitted.filter(e => e === 'dispatch_sent')).toHaveLength(2);
     expect(emitted).not.toContain('mint_success');
@@ -3819,10 +3760,10 @@ describe('handleAddRecipients — happy path (location)', () => {
 
   it('packs the trust button once at the bottom (not per-link) for the bulk path', async () => {
     mockDb.getSendConfig.mockResolvedValueOnce({
-      connector_resource_id: null, actual_url: 'https://maps.example.com/x',
+      connector_resource_id: null, attachment_url: 'https://cdn.discordapp.com/test.png',
       location_name: 'Eiffel Tower', expires_in: '30m',
     });
-    mockUploadJsonToConnector.mockResolvedValueOnce({ resource_id: 'res-loc-pack' });
+    mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-loc-pack' });
     mockMintLinks.mockResolvedValueOnce([
       { qurl_id: 'q_pack', qurl_link: 'https://q.test/pack', expires_at: new Date(Date.now() + 86400000).toISOString(), resource_id: 'res-loc-pack' },
     ]);
@@ -3846,10 +3787,10 @@ describe('handleAddRecipients — happy path (location)', () => {
     const qv2Link = `https://qurl.link/#qv2t1.${'A'.repeat(600)}`;
     expect(qv2Link.length).toBeGreaterThan(512);
     mockDb.getSendConfig.mockResolvedValueOnce({
-      connector_resource_id: null, actual_url: 'https://maps.example.com/x',
+      connector_resource_id: null, attachment_url: 'https://cdn.discordapp.com/test.png',
       location_name: 'Eiffel Tower', expires_in: '30m',
     });
-    mockUploadJsonToConnector.mockResolvedValueOnce({ resource_id: 'res-loc-qv2' });
+    mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-loc-qv2' });
     mockMintLinks.mockResolvedValueOnce([
       { qurl_id: 'q_qv2', qurl_link: qv2Link, expires_at: new Date(Date.now() + 86400000).toISOString(), resource_id: 'res-loc-qv2' },
     ]);
@@ -3882,21 +3823,20 @@ describe('handleAddRecipients — happy path (location)', () => {
       makeInteraction(), 'apikey',
     );
 
-    expect(result.msg).toMatch(/mixed file and location sends are not supported/);
+    expect(result.msg).toMatch(/location\/URL sharing through this bot has been retired/);
     const uploadEvents = logger.audit.mock.calls.filter(c => c[0] === 'upload_success');
     expect(uploadEvents).toHaveLength(0);
     expect(mockDownloadAndUpload).not.toHaveBeenCalled();
-    expect(mockUploadJsonToConnector).not.toHaveBeenCalled();
     expect(mockMintLinks).not.toHaveBeenCalled();
     expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
   });
 
   it('reports failed DMs as failed in the return value', async () => {
     mockDb.getSendConfig.mockResolvedValueOnce({
-      connector_resource_id: null, actual_url: 'https://maps.example.com/x',
+      connector_resource_id: null, attachment_url: 'https://cdn.discordapp.com/test.png',
       location_name: 'Eiffel Tower', expires_in: '30m',
     });
-    mockUploadJsonToConnector.mockResolvedValueOnce({ resource_id: 'res-loc-new' });
+    mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-loc-new' });
     mockMintLinks.mockResolvedValueOnce([
       { qurl_id: 'q_1', qurl_link: 'https://q.test/1', expires_at: new Date(Date.now() + 86400000).toISOString(), resource_id: 'res-loc-new' },
       { qurl_id: 'q_2', qurl_link: 'https://q.test/2', expires_at: new Date(Date.now() + 86400000).toISOString(), resource_id: 'res-loc-new' },
@@ -4101,7 +4041,6 @@ describe('mintLinksInBatches', () => {
       unrevoked_overflow_qurl_ids: ['q_x21', 'q_x22', 'q_x23'],
     });
   });
-
 
   it('returns empty array when recipientCount = 0', async () => {
     const result = await mintLinksInBatches({
@@ -4619,7 +4558,7 @@ describe('send-confirm audit correlation', () => {
   });
 });
 
-describe.each(['file', 'maps'])('self-destruct timing copy for %s', resourceType => {
+describe.each(['file'])('self-destruct timing copy for %s', resourceType => {
   test.each([
     [0.5, 'Access uses a one-second minimum; open content may briefly continue loading.'],
     [0.75, 'Access uses a one-second minimum; open content may briefly continue loading.'],
@@ -4702,9 +4641,8 @@ describe('initial-send compensation boundaries', () => {
 describe('destination footer — per-recipient failure isolation', () => {
   it.each(['initial', 'add'].flatMap(path => ['malformed', 'hostless', 'send-throws', 'send-null', 'send-undefined'].map(failure => [path, failure])))('persists a failed recipient while delivering its sibling (%s, %s)', async (path, failure) => {
     mockDownloadAndUpload.mockResolvedValueOnce({ resource_id: 'res-new', fileBuffer: Buffer.from('x') });
-    mockUploadJsonToConnector.mockResolvedValueOnce({ resource_id: 'res-new' });
     mockDb.getSendConfig.mockResolvedValueOnce({
-      resource_type: 'maps', actual_url: 'https://maps.example.com/x', expires_in: '30m',
+      resource_type: 'file', attachment_url: DEFAULT_ATTACHMENT.url, expires_in: '30m',
     });
     mockMintLinks.mockResolvedValueOnce([
       { qurl_id: 'q_bad', qurl_link: failure === 'malformed' ? 'not a URL' : failure === 'hostless' ? 'mailto:x@example.com' : 'https://bad.example/#secret', expires_at: new Date(Date.now() + 86400000).toISOString(), resource_id: 'res-new' },
@@ -4737,14 +4675,12 @@ describe('destination footer — per-recipient failure isolation', () => {
   });
 });
 
-
 describe('authoritative mint expiry — persisted and rendered', () => {
-  it.each([['initial', 'file', '24h'], ['initial', 'maps', '24h'], ['add', 'file', '24h'], ['add', 'maps', '24h'], ['add', 'file', '7d'], ['add', 'maps', '7d']])('%s %s (%s requested) uses the returned expiry when the resource clamps it', async (path, kind, requested = '24h') => {
+  it.each([['initial', 'file', '24h'], ['add', 'file', '24h'], ['add', 'file', '7d']])('%s %s (%s requested) uses the returned expiry when the resource clamps it', async (path, kind, requested = '24h') => {
     const now = 1800000000000;
     const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
     const returnedExpiry = new Date(now + 900000).toISOString();
     mockDownloadAndUpload.mockReset().mockResolvedValue({ resource_id: path === 'add' ? 'res-old' : 'res-new', fileBuffer: Buffer.from('x') });
-    mockUploadJsonToConnector.mockReset().mockResolvedValue({ resource_id: path === 'add' ? 'res-old' : 'res-new' });
     mockMintLinks.mockReset().mockResolvedValue([{ qurl_id: 'q_expiry', qurl_link: 'https://q.test/expiry', expires_at: returnedExpiry }]);
     mockSendDM.mockReset().mockResolvedValue({ ok: true, channelId: 'dm-c', messageId: 'dm-m' });
     mockDb.recordQURLSendBatch.mockReset().mockResolvedValue(undefined);
@@ -4772,7 +4708,6 @@ describe('authoritative mint expiry — persisted and rendered', () => {
     } finally { clock.mockRestore(); clearCooldown('sender-1'); }
   });
 });
-
 
 describe('authoritative mint expiry — rejection and delivery deadline', () => {
   it.each([undefined, null, 0, '', 'not-a-time', '2000-01-01T00:00:00Z'])('compensates a mint with unusable expiry %s', async expires_at => {
@@ -4816,7 +4751,6 @@ describe('authoritative mint expiry — rejection and delivery deadline', () => 
 describe('executeSendPipeline — direct contract coverage (#278)', () => {
   beforeEach(() => {
     mockDownloadAndUpload.mockReset().mockResolvedValue({ resource_id: 'res-direct', fileBuffer: new ArrayBuffer(8) });
-    mockUploadJsonToConnector.mockReset().mockResolvedValue({ resource_id: 'res-direct' });
     mockMintLinks.mockReset().mockResolvedValue([{ qurl_id: 'q_aaaaaaaaaa1', qurl_link: 'https://q.test/direct', resource_id: 'res-direct', expires_at: new Date(Date.now() + 1800000).toISOString() }]);
     mockSendDM.mockReset().mockResolvedValue({ ok: true, channelId: 'dm-c', messageId: 'dm-m' });
     mockDb.recordQURLSendBatch.mockReset().mockResolvedValue(undefined);
@@ -4846,18 +4780,6 @@ describe('executeSendPipeline — direct contract coverage (#278)', () => {
     expect(_test.getActiveFileSends()).toBe(0);
   });
 
-  test('location send uploads its map payload and emits upload success before delivery', async () => {
-    const interaction = makeInteraction();
-    const locationUrl = 'https://www.google.com/maps?q=Paris';
-    await executeSendPipeline(interaction, makePipelineParams({ resourceType: 'location', attachment: null, locationUrl, locationName: 'Paris' }));
-    expect(mockUploadJsonToConnector).toHaveBeenCalledWith({ type: 'google-map', url: locationUrl, name: 'Paris' }, 'location.json', 'apikey', null);
-    expect(logger.audit).toHaveBeenCalledWith('upload_success', expect.objectContaining({ kind: 'location', send_id: expect.any(String) }));
-    expect(mockDb.recordQURLSendBatch.mock.invocationCallOrder[0]).toBeLessThan(mockSendDM.mock.invocationCallOrder[0]);
-    expect(mockSendDM).toHaveBeenCalledTimes(1);
-    expect(mockDb.saveSendConfig).toHaveBeenCalledWith(expect.objectContaining({ resourceType: 'location', actualUrl: locationUrl }));
-    expect(mockDownloadAndUpload).not.toHaveBeenCalled();
-  });
-
   test('rejects a file at the five-slot claim boundary without upload or persistence', async () => {
     _test.setActiveFileSends(5);
     const interaction = makeInteraction();
@@ -4869,12 +4791,10 @@ describe('executeSendPipeline — direct contract coverage (#278)', () => {
     expect(_test.getActiveFileSends()).toBe(5);
   });
 
-  test.each(['file', 'location'])('quota failure gives account-usage guidance for %s', async (resourceType) => {
+  test.each(['file'])('quota failure gives account-usage guidance for %s', async (resourceType) => {
     mockMintLinks.mockRejectedValueOnce(Object.assign(new Error('quota reached'), { apiCode: 'quota_exceeded' }));
     const interaction = makeInteraction();
-    await executeSendPipeline(interaction, makePipelineParams(resourceType === 'file' ? {} : {
-      resourceType, attachment: null, locationUrl: 'https://www.google.com/maps?q=Paris', locationName: 'Paris',
-    }));
+    await executeSendPipeline(interaction, makePipelineParams({}));
     expect(interaction.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Check your qURL account usage') }));
     expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
     expect(mockSendDM).not.toHaveBeenCalled();
@@ -5124,7 +5044,6 @@ describe('send validation diagnostics', () => {
     expect(logger.audit).toHaveBeenCalledTimes(1);
     expect(interaction.editReply).toHaveBeenCalledTimes(1);
     expect(mockDownloadAndUpload).not.toHaveBeenCalled();
-    expect(mockUploadJsonToConnector).not.toHaveBeenCalled();
     expect(mockMintLinks).not.toHaveBeenCalled();
     expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
   });
@@ -5147,7 +5066,6 @@ describe('send validation diagnostics', () => {
     expect(interaction.editReply).toHaveBeenCalledTimes(1);
     expect(_test.isOnCooldown(interaction.user.id)).toBe(false);
     expect(mockDownloadAndUpload).not.toHaveBeenCalled();
-    expect(mockUploadJsonToConnector).not.toHaveBeenCalled();
     expect(mockMintLinks).not.toHaveBeenCalled();
     expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
   });
@@ -5197,6 +5115,47 @@ describe('Connector upload-size rejection reaches Discord (#1373)', () => {
     expect(message).not.toContain('raw-upstream-secret');
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain('raw-upstream-secret');
     expect(mockMintLinks).not.toHaveBeenCalled();
+  });
+});
+
+describe('retired location producers', () => {
+  test.each(['location', 'url', undefined])('unsupported resource type %s stops before side effects', async resourceType => {
+    const interaction = makeInteraction();
+    _test.setCooldown(interaction.user.id);
+    await expect(executeSendPipeline(interaction, makePipelineParams({ resourceType })))
+      .rejects.toThrow(`executeSendPipeline: unsupported resourceType ${String(resourceType)}`);
+    expect(interaction.editReply).toHaveBeenCalledWith(expect.objectContaining({
+      content: expect.stringContaining('Internal error — send cancelled'), components: [],
+    }));
+    expect(_test.isOnCooldown(interaction.user.id)).toBe(false);
+    expect(logger.audit).toHaveBeenCalledWith('dispatch_blocked', { reason: 'unsupported_resource_type' });
+    expect(mockDownloadAndUpload).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDb.saveSendConfig).not.toHaveBeenCalled();
+    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
+  });
+
+  test('a saved Maps confirm cannot mint', async () => {
+    const interaction = makeInteraction();
+    await executeSendPipeline(interaction, makePipelineParams({ resourceType: 'maps', attachment: null }));
+    expect(interaction.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('retired') }));
+    expect(mockDownloadAndUpload).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { resource_type: 'maps' },
+    { actual_url: 'https://maps.example.com/old' },
+    { actual_url: 'https://example.com/old', attachment_url: DEFAULT_ATTACHMENT.url },
+  ])('Add Recipients refuses a historical location config %j', async stored => {
+    mockDb.getSendConfig.mockResolvedValueOnce({ expires_in: '24h', ...stored });
+    const result = await handleAddRecipients('old-send', makeUsersCollection([{ id: 'u1', username: 'Alice', bot: false }]), makeInteraction(), 'apikey');
+    expect(result.msg).toContain('retired');
+    expect(result.newLinks).toEqual([]);
+    expect(mockDownloadAndUpload).not.toHaveBeenCalled();
+    expect(mockMintLinks).not.toHaveBeenCalled();
+    expect(mockDb.recordQURLSendBatch).not.toHaveBeenCalled();
   });
 });
 

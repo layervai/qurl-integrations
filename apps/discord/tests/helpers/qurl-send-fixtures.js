@@ -79,7 +79,6 @@ jest.mock('../../src/connector', () => ({
   reUploadBuffer: jest.fn(),
   mintLinks: jest.fn(),
   detectWatermark: (...a) => mockDetectWatermark(...a),
-  uploadJsonToConnector: jest.fn(),
   isAllowedSourceUrl: (url) => typeof url === 'string' && url.startsWith('https://cdn.discordapp.com'),
 }));
 
@@ -89,13 +88,6 @@ jest.mock('../../src/qurl', () => ({
   getResourceStatus: jest.fn(),
 }));
 
-const {
-  mockPlacesModule,
-  mockSearchPlaces,
-  mockFindPlaceFromText,
-  mockGetPlaceDetails,
-} = require('./places-mock');
-jest.mock('../../src/places', () => mockPlacesModule);
 
 const mockCreateFlow = jest.fn();
 const mockLoadFlow = jest.fn();
@@ -120,17 +112,12 @@ const { sendDM: mockSendDM } = require('../../src/discord');
 const { mintLinks: mockMintLinks } = require('../../src/connector');
 const {
   handleQurlSend,
-  handleQurlMap,
   resolveRecipientUsers,
   partitionRecipients,
   selfDestructOptionToSeconds,
   renderRecipientWarnings,
   renderConfirmCardContent,
   resolveMentionableSelection,
-  parseLocationInput,
-  resolveLocation,
-  RESOLVE_REASON,
-  safeDecodeURIComponent,
   SEND_STAGE_AWAITING_CONFIRM,
   CONFIRM_USER_SELECT_CUSTOM_ID,
   CONFIRM_SEND_CUSTOM_ID,
@@ -158,8 +145,6 @@ const {
 } = sendSlash;
 const {
   handleAutocomplete,
-  _resetAutocompleteFailureBurst,
-  AUTOCOMPLETE_FAILURE_LOG_BURST,
   setDetectCooldown,
   handleQurlDetect,
   detectCooldowns,
@@ -268,9 +253,6 @@ beforeEach(() => {
   mockDeleteFlow.mockReset();
   mockTransitionFlow.mockReset();
   mockDb.getGuildApiKey.mockReset();
-  mockSearchPlaces.mockReset().mockResolvedValue([]);
-  mockFindPlaceFromText.mockReset().mockResolvedValue(null);
-  mockGetPlaceDetails.mockReset().mockResolvedValue(null);
   mockSupersedeOrCreate.mockResolvedValue({ created: true, version: 1 });
   mockDeleteFlow.mockResolvedValue({ deleted: true });
   mockTransitionFlow.mockResolvedValue({ result: 'ok', version: 2 });
@@ -286,10 +268,6 @@ const isPrewarmCall = ([arg]) =>
 module.exports = {
   mockDb,
   mockDetectWatermark,
-  mockPlacesModule,
-  mockSearchPlaces,
-  mockFindPlaceFromText,
-  mockGetPlaceDetails,
   mockCreateFlow,
   mockLoadFlow,
   mockTransitionFlow,
@@ -301,20 +279,13 @@ module.exports = {
   mockSendDM,
   mockMintLinks,
   handleQurlSend,
-  handleQurlMap,
   resolveRecipientUsers,
   partitionRecipients,
   selfDestructOptionToSeconds,
   renderRecipientWarnings,
   renderConfirmCardContent,
   resolveMentionableSelection,
-  parseLocationInput,
-  resolveLocation,
-  RESOLVE_REASON,
   handleAutocomplete,
-  _resetAutocompleteFailureBurst,
-  AUTOCOMPLETE_FAILURE_LOG_BURST,
-  safeDecodeURIComponent,
   SEND_STAGE_AWAITING_CONFIRM,
   CONFIRM_USER_SELECT_CUSTOM_ID,
   CONFIRM_SEND_CUSTOM_ID,

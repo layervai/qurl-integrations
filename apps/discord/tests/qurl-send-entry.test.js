@@ -4,7 +4,6 @@ const {
   SEND_STAGE_AWAITING_CONFIRM,
   VALID_ATTACHMENT,
   getActiveFileSends,
-  handleQurlMap,
   handleQurlSend,
   isOnCooldown,
   isPrewarmCall,
@@ -117,23 +116,6 @@ describe('handleQurlSend — slash entry', () => {
     expect(reply.content).toMatch(/Sending file/);
     expect(reply.content).toMatch(/x\.png/);
     expect(reply.components.length).toBeGreaterThan(0);
-  });
-
-  test('/qurl map slash entry persists recipientAliases (parity with /qurl send)', async () => {
-    const u1 = '100000000000000001';
-    const int = makeInteraction({
-      options: {
-        _sub: 'map',
-        location: 'https://maps.app.goo.gl/abcXYZ',
-        recipients: `<@${u1}>`,
-      },
-      guildMembers: { [u1]: {} },
-    });
-    await handleQurlMap(int);
-    expect(mockSupersedeOrCreate).toHaveBeenCalled();
-    const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
-    expect(payload.resourceType).toBe('maps');
-    expect(payload.recipients).toEqual([{ id: u1, alias: expect.any(String) }]);
   });
 
   test('warm over-cap server explains disabled everyone button through the slash handler', async () => {
@@ -907,7 +889,6 @@ describe('handleQurlSlashSend — guild.members cache pre-warm', () => {
     expect(int.guild.members.list.mock.calls.filter(isPrewarmCall).length).toBeGreaterThan(0);
   });
 
-
   test('HTTP-only successful walk is reused until the exact 60-second boundary', async () => {
     let now = Date.now();
     const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
@@ -952,7 +933,6 @@ describe('handleQurlSlashSend — guild.members cache pre-warm', () => {
       expect(list.mock.calls.filter(isPrewarmCall).length).toBeGreaterThan(firstCalls);
     },
   );
-
 
   test.each([false, true])('long member walks show progress and tolerate a rejected update (%s)', async (rejectProgress) => {
     const int = makeInteraction({ options: { attachment: VALID_ATTACHMENT, recipients: '@everyone' },
@@ -999,7 +979,6 @@ describe('handleQurlSlashSend — guild.members cache pre-warm', () => {
       expect(int.editReply.mock.calls.at(-1)[0].content).not.toMatch(/Loading server members/);
     }
   });
-
 
   test('a slow progress edit cannot stall the walk or another sender', async () => {
     const first = makeInteraction({ options: { attachment: VALID_ATTACHMENT, recipients: '@everyone' },
@@ -1243,11 +1222,9 @@ test('slash-text @everyone shows the dropped-recipient warning before confirmati
 });
 
 describe('send-confirm open audit', () => {
-  test.each(['file', 'maps'])('%s records only card metadata after successful delivery', async kind => {
-    const int = makeInteraction({ options: kind === 'file'
-      ? { attachment: VALID_ATTACHMENT, 'personal-message': 'private message' }
-      : { _sub: 'map', location: 'https://maps.app.goo.gl/abcXYZ' } });
-    await (kind === 'file' ? handleQurlSend(int) : handleQurlMap(int));
+  test.each(['file'])('%s records only card metadata after successful delivery', async kind => {
+    const int = makeInteraction({ options: { attachment: VALID_ATTACHMENT, 'personal-message': 'private message' } });
+    await handleQurlSend(int);
     expect(logger.audit).toHaveBeenCalledWith('send_confirm_opened', {
       flow_id: expect.any(String), user_id: SENDER_ID, send_nonce: expect.stringMatching(/^[a-f0-9]{16}$/), resource_type: kind,
       recipient_count: 0, needs_picker: true, expires_in: '24h',

@@ -49,7 +49,6 @@ describe('/qurl detect activation', () => {
   });
 });
 
-
 describe('qURL command data builder', () => {
   test.each([
     [false, false], [false, true], [true, false], [true, true],
@@ -60,22 +59,14 @@ describe('qURL command data builder', () => {
       const data = _test.buildQurlCommandData(cfg).toJSON();
       expect(data.name).toBe('qurl');
       expect(data.options.map(option => option.name)).toEqual([
-        'send', ...(detect ? ['detect'] : []), ...(map ? ['map'] : []),
+        'send', ...(detect ? ['detect'] : []),
         'revoke', 'help',
       ]);
       const send = data.options.find(option => option.name === 'send');
       expect(send.options.map(option => option.name))
         .toEqual(['attachment', 'recipients', 'expires-in', 'self-destruct', 'personal-message']);
       expect(send.options[0]).toMatchObject({ name: 'attachment', type: 11, required: true });
-      if (map) {
-        const location = data.options.find(option => option.name === 'map');
-        expect(location.options.map(option => option.name))
-          .toEqual(['location', 'recipients', 'location-name', 'expires-in', 'self-destruct', 'personal-message']);
-        expect(location.options[0]).toMatchObject({ name: 'location', type: 3, required: true, autocomplete: true });
-        const shared = ['recipients', 'expires-in', 'self-destruct', 'personal-message'];
-        expect(location.options.filter(option => shared.includes(option.name)))
-          .toEqual(send.options.filter(option => shared.includes(option.name)));
-      }
+      expect(data.options.some(option => option.name === 'map')).toBe(false);
       expect(_test.buildQurlCommandData(cfg).toJSON()).toEqual(data);
     });
   });

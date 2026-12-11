@@ -54,7 +54,6 @@ describe('Connector client — coverage boost', () => {
       ['file download/upload', (c, ttl) => c.uploadToConnector('https://cdn.discordapp.com/x.png', 'x.png', 'image/png', undefined, ttl)],
       ['buffer re-upload', (c, ttl) => c.reUploadBuffer(Buffer.from('x'), 'x.png', 'image/png', undefined, ttl)],
       ['cached file download/upload', (c, ttl) => c.downloadAndUpload('https://cdn.discordapp.com/x.png', 'x.png', 'image/png', undefined, ttl)],
-      ['JSON upload', (c, ttl) => c.uploadJsonToConnector({ type: 'google-map' }, 'map.json', undefined, ttl)],
     ];
     it.each(uploads)('refuses an invalid viewer timer before %s performs a request', async (_name, upload) => {
       for (const ttl of [0.499999, 3600.000001, 86400]) {
@@ -176,7 +175,6 @@ describe('Connector client — coverage boost', () => {
     const uploaders = [
       ['Connector upload', (c) => c.uploadToConnector('https://cdn.discordapp.com/f.png', 'f.png', 'image/png'), [cdnDownload]],
       ['Connector re-upload', (c) => c.reUploadBuffer(Buffer.from('hi'), 'x.txt', 'text/plain'), []],
-      ['Connector JSON upload', (c) => c.uploadJsonToConnector({ type: 'google-map' }, 'loc.json'), []],
     ];
     it.each(uploaders)('%s classifies an upload-size 400 without exposing the body', async (label, run, pre) => {
       const body = JSON.stringify({ success: false, error: 'File too large, max 7MB', token: 'raw-upstream-secret' });
@@ -388,22 +386,6 @@ describe('Connector client — coverage boost', () => {
         await connector.reUploadBuffer(Buffer.from('hi'), 'x.txt', 'text/plain', undefined, 0.5);
       } finally { globalThis.FormData.prototype.append = originalAppend; }
       expect(appended.find(f => f.name === 'viewer_ttl_seconds')).toBeDefined();
-    });
-
-    it('uploadJsonToConnector appends viewer_ttl_seconds when provided', async () => {
-      globalThis.fetch = jest.fn().mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ success: true, hash: 'h', resource_id: 'r' }),
-      });
-      const originalAppend = globalThis.FormData.prototype.append;
-      const appended = [];
-      globalThis.FormData.prototype.append = function (...args) { appended.push({ name: args[0], value: args[1] }); return originalAppend.apply(this, args); };
-      try {
-        await connector.uploadJsonToConnector({ type: 'google-map' }, 'loc.json', undefined, 60);
-      } finally { globalThis.FormData.prototype.append = originalAppend; }
-      const ttlField = appended.find(f => f.name === 'viewer_ttl_seconds');
-      expect(ttlField).toBeDefined();
-      expect(ttlField.value).toBe('60');
     });
 
     it('real mint client retains each enforced expiry from raw Connector JSON', async () => {
@@ -943,24 +925,6 @@ describe('Connector client — MD5 hash truncation in upload logs', () => {
     expect(logger.info).toHaveBeenCalledWith('Re-uploaded to connector (new resource)', {
       md5_prefix: MD5_PREFIX,
       resource_ref: resourceIdLogRef('r2'),
-    });
-    assertNoFullHashLeaked();
-  });
-
-  it('uploadJsonToConnector logs md5_prefix (8 chars), never the full hash', async () => {
-    globalThis.fetch = jest.fn().mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ success: true, hash: FULL_MD5, resource_id: 'r3' }),
-    });
-
-    await connector.uploadJsonToConnector(
-      { type: 'google-map', url: 'https://maps.app.goo.gl/x' },
-      'location.json',
-    );
-
-    expect(logger.info).toHaveBeenCalledWith('Uploaded JSON to connector', {
-      md5_prefix: MD5_PREFIX,
-      resource_ref: resourceIdLogRef('r3'),
     });
     assertNoFullHashLeaked();
   });
@@ -1625,7 +1589,6 @@ describe('revokeMintedLinks — #1551 fail-closed contract', () => {
       unrevoked_overflow_qurl_ids: ids.slice(22, 42),
     });
   });
-
 
   it('does not count duplicate identified partial ids as unidentified', async () => {
     globalThis.fetch = jest.fn()
