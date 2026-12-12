@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.6.3](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.2...slack-v0.6.3) (2026-12-12)
+
+
+### Features
+
+* **slack:** prepare sparse rate-counter index keys before cutover ([#1781](https://github.com/layervai/qurl-integrations/issues/1781)) ([46fd02c](https://github.com/layervai/qurl-integrations/commit/46fd02ce3412de4f38888c787453cc3d50df0a1b))
+
+
+### Bug Fixes
+
+* **deps:** update Go and net security patches ([face396](https://github.com/layervai/qurl-integrations/commit/face39675076e79e7ddc316922366d68bd62795a))
+* remove concrete non-production hostname defaults ([#1829](https://github.com/layervai/qurl-integrations/issues/1829)) ([c98952e](https://github.com/layervai/qurl-integrations/commit/c98952e31bfbd4f04fcb22e40bed7ae4e7161dbc))
+* **slack:** persist lifecycle cleanup before ACK and query indexed counters ([#1782](https://github.com/layervai/qurl-integrations/issues/1782)) ([4461b82](https://github.com/layervai/qurl-integrations/commit/4461b829a76d9690214b565f13048bfa0cdba7cb))
+* **slack:** read and validate the HTTP listen port ([#1741](https://github.com/layervai/qurl-integrations/issues/1741)) ([b2f59c0](https://github.com/layervai/qurl-integrations/commit/b2f59c0769c9cd336c87482121302b29ccf012f4))
+* **slack:** refuse confirmed group DM get links before mint ([#1868](https://github.com/layervai/qurl-integrations/issues/1868)) ([6ad5abc](https://github.com/layervai/qurl-integrations/commit/6ad5abcaa036e7e82e77d9de1ad24994e82e4c4e))
+* **slack:** use the tested S3 connector image ([#2168](https://github.com/layervai/qurl-integrations/issues/2168)) ([b401587](https://github.com/layervai/qurl-integrations/commit/b4015877366e2fb39c1a9f8cfe4f283ad2f43c40))
+* **slack:** validate commands and cancel abandoned requests ([#1681](https://github.com/layervai/qurl-integrations/issues/1681)) ([0c73cc6](https://github.com/layervai/qurl-integrations/commit/0c73cc6eae177d8866216dc35a45dc74b6696816))
+
+
+### Performance Improvements
+
+* **slack:** batch ephemeral agent-state purge deletes ([#1769](https://github.com/layervai/qurl-integrations/issues/1769)) ([091041b](https://github.com/layervai/qurl-integrations/commit/091041b8b12133624012a7db0e2b2a76d6b30626))
+
 ## [0.6.2](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.1...slack-v0.6.2) (2026-11-23)
 
 
