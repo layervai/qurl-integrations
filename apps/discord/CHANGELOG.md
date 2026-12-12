@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.2.9](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.8...discord-v0.2.9) (2026-12-12)
+
+
+### Features
+
+* **discord:** add sandbox mint-failure audit canary ([#1609](https://github.com/layervai/qurl-integrations/issues/1609)) ([d03e03a](https://github.com/layervai/qurl-integrations/commit/d03e03a092ded45de4acd4c59949d5858bed2465))
+* **discord:** audit guild config deletion and key replacement ([#1916](https://github.com/layervai/qurl-integrations/issues/1916)) ([663207e](https://github.com/layervai/qurl-integrations/commit/663207e4bbd027f6fc5cc0661b81e3d6e9087732)), closes [#1455](https://github.com/layervai/qurl-integrations/issues/1455)
+* **discord:** audit typed mass mention decisions ([#1911](https://github.com/layervai/qurl-integrations/issues/1911)) ([d41a387](https://github.com/layervai/qurl-integrations/commit/d41a38772efeaf3230f9be722637e0a94a82d71a))
+* **discord:** audit upload capacity refusals at both gates ([#1915](https://github.com/layervai/qurl-integrations/issues/1915)) ([6be1eb1](https://github.com/layervai/qurl-integrations/commit/6be1eb196e93178fc1e42eb4c7b4544f2f951393)), closes [#317](https://github.com/layervai/qurl-integrations/issues/317)
+* **discord:** emit gateway coordination audit counters ([#1932](https://github.com/layervai/qurl-integrations/issues/1932)) ([632ed80](https://github.com/layervai/qurl-integrations/commit/632ed8067a3c19ed493aa97eca08d26c48c0124f))
+* **discord:** strengthen delivery flows and checkpoint safety ([#1720](https://github.com/layervai/qurl-integrations/issues/1720)) ([a54cc47](https://github.com/layervai/qurl-integrations/commit/a54cc4782bd3823cd2eeb219dbb19dbdd2cbfa0f))
+
+
+### Bug Fixes
+
+* **discord:** align local schema and patch ws ([#2137](https://github.com/layervai/qurl-integrations/issues/2137)) ([833c331](https://github.com/layervai/qurl-integrations/commit/833c33182fe475e24caf302fca05b903c55e6849))
+* **discord:** audit failed send record writes ([#1748](https://github.com/layervai/qurl-integrations/issues/1748)) ([a56e4ee](https://github.com/layervai/qurl-integrations/commit/a56e4ee5f9fff5db205c34ed63bf1edf1554e20a))
+* **discord:** audit missing connector resource identities ([#1751](https://github.com/layervai/qurl-integrations/issues/1751)) ([c2715b5](https://github.com/layervai/qurl-integrations/commit/c2715b56fdc84e8cc665a8a6e6f99c26e8ebc189))
+* **discord:** bind setup to a fresh durable owner identity ([#1676](https://github.com/layervai/qurl-integrations/issues/1676)) ([7db51ce](https://github.com/layervai/qurl-integrations/commit/7db51ce1d4a8201e1f5b0ee7732aa10af6d2417a))
+* **discord:** cap text recipients after bot resolution ([#1922](https://github.com/layervai/qurl-integrations/issues/1922)) ([57ce72d](https://github.com/layervai/qurl-integrations/commit/57ce72dc5e2ef22980cc9d771bcb2f70f202382b)), closes [#304](https://github.com/layervai/qurl-integrations/issues/304)
+* **discord:** correlate admin changes with setup sessions ([#1905](https://github.com/layervai/qurl-integrations/issues/1905)) ([04ebaf6](https://github.com/layervai/qurl-integrations/commit/04ebaf62e5761f81797a62016f50b2fba36df48d))
+* **discord:** enforce viewer and mint session timer bounds ([#1646](https://github.com/layervai/qurl-integrations/issues/1646)) ([d13bb32](https://github.com/layervai/qurl-integrations/commit/d13bb32e9301688fdbefc7da60ce59f64025546d))
+* **discord:** explain Connector upload size rejections ([#1906](https://github.com/layervai/qurl-integrations/issues/1906)) ([a2a1caa](https://github.com/layervai/qurl-integrations/commit/a2a1caaa1b19aebd23fa8510b44d00ada4b69a36))
+* **discord:** fail standby readiness when leader ticks stop ([#1791](https://github.com/layervai/qurl-integrations/issues/1791)) ([e577712](https://github.com/layervai/qurl-integrations/commit/e5777122da82c1c5fd9b043e1b9b33c768f1600f))
+* **discord:** harden logs and command safeguards ([#1683](https://github.com/layervai/qurl-integrations/issues/1683)) ([1c287b8](https://github.com/layervai/qurl-integrations/commit/1c287b88cd168ff42163600f2c4b16b5f679329e))
+* **discord:** isolate unknown webhook owner rate limits ([#1931](https://github.com/layervai/qurl-integrations/issues/1931)) ([97e86fa](https://github.com/layervai/qurl-integrations/commit/97e86fa647403884d7de99bec47cea86398ee0e2))
+* **discord:** keep install browser secrets out of OAuth state URLs ([#1958](https://github.com/layervai/qurl-integrations/issues/1958)) ([cca253b](https://github.com/layervai/qurl-integrations/commit/cca253b22648bb6a6252a4ffcd627eaa149dc43f))
+* **discord:** keep resume checkpoints behind queue publication ([#1871](https://github.com/layervai/qurl-integrations/issues/1871)) ([69e0e40](https://github.com/layervai/qurl-integrations/commit/69e0e400ccb99c3695495cbd439852221509a908))
+* **discord:** persist verified guild owner bindings atomically ([#2105](https://github.com/layervai/qurl-integrations/issues/2105)) ([4af59e4](https://github.com/layervai/qurl-integrations/commit/4af59e497919566c4f6dd5d575f0cbbef023484f))
+* **discord:** prepare guild history writes and guarded backfill ([#1928](https://github.com/layervai/qurl-integrations/issues/1928)) ([5eb1eb4](https://github.com/layervai/qurl-integrations/commit/5eb1eb47627b9cf799d1f8033b3e8c153ec2c6c2))
+* **discord:** preserve connector callbacks across bot owner cutover ([#2109](https://github.com/layervai/qurl-integrations/issues/2109)) ([844f056](https://github.com/layervai/qurl-integrations/commit/844f056dceb6a05b58934eba8ba14f9770922e6d))
+* **discord:** recover expired sibling flows safely ([#1703](https://github.com/layervai/qurl-integrations/issues/1703)) ([0d6de62](https://github.com/layervai/qurl-integrations/commit/0d6de623e393ec6a8c323a3bf15fc5fa135af803))
+* **discord:** recover notes from superseded send flows ([#1917](https://github.com/layervai/qurl-integrations/issues/1917)) ([5ad99ff](https://github.com/layervai/qurl-integrations/commit/5ad99ff0c05d1b51ba3adda303f776cbfb262c9e))
+* **discord:** register commands after resumed gateway boot ([#2123](https://github.com/layervai/qurl-integrations/issues/2123)) ([45e6458](https://github.com/layervai/qurl-integrations/commit/45e6458f6b151024daddee4ab0a8b3b7ec370ce2))
+* **discord:** report send validation failures together ([#1754](https://github.com/layervai/qurl-integrations/issues/1754)) ([392075d](https://github.com/layervai/qurl-integrations/commit/392075d50dcc430ff0eec65407c04e8046e4222f))
+* **discord:** require encryption for guild API keys ([#2038](https://github.com/layervai/qurl-integrations/issues/2038)) ([88a99af](https://github.com/layervai/qurl-integrations/commit/88a99aff8515075dfaeace42cf82d5efad843e7b))
+* **discord:** reserve recipient capacity across collectors ([#1826](https://github.com/layervai/qurl-integrations/issues/1826)) ([e33c654](https://github.com/layervai/qurl-integrations/commit/e33c654f53fd3797098d4c989370cdd08b4b9225))
+* **discord:** retain fatal status during shutdown races ([#1961](https://github.com/layervai/qurl-integrations/issues/1961)) ([73db9e7](https://github.com/layervai/qurl-integrations/commit/73db9e7be6abaadb7552bba644ba62111247af77))
+* **discord:** reuse uploads across recipient mint batches ([#1531](https://github.com/layervai/qurl-integrations/issues/1531)) ([52648ee](https://github.com/layervai/qurl-integrations/commit/52648ee31675e9eafcd0a231220243bf4a011a2e))
+* **discord:** send a public name when creating one-time links ([#2000](https://github.com/layervai/qurl-integrations/issues/2000)) ([599bd8f](https://github.com/layervai/qurl-integrations/commit/599bd8f6306cabb64d42f64cf7314a556c4dee7e))
+* **discord:** show partial member-cache counts for [@everyone](https://github.com/everyone) ([#1909](https://github.com/layervai/qurl-integrations/issues/1909)) ([bcc1720](https://github.com/layervai/qurl-integrations/commit/bcc1720fc844efe8d37d6a70b510b639e2ef5c1d)), closes [#327](https://github.com/layervai/qurl-integrations/issues/327)
+* **discord:** suppress guild counts after gateway disconnect ([#1960](https://github.com/layervai/qurl-integrations/issues/1960)) ([985dfa9](https://github.com/layervai/qurl-integrations/commit/985dfa9aa3093945fbc37ced0733884a3ea0e299))
+* **discord:** use SDK 4.3.1 for native cookie proof ([#2107](https://github.com/layervai/qurl-integrations/issues/2107)) ([411b5c4](https://github.com/layervai/qurl-integrations/commit/411b5c4f8738eddb1e576934a4e9ff15617119f0))
+* **discord:** validate and pin trusted proxy hops ([#1753](https://github.com/layervai/qurl-integrations/issues/1753)) ([e723ff8](https://github.com/layervai/qurl-integrations/commit/e723ff88534637d800b7071175b6e81e760223d9))
+* **discord:** validate secrets and bound gateway recovery ([#1723](https://github.com/layervai/qurl-integrations/issues/1723)) ([abcbac7](https://github.com/layervai/qurl-integrations/commit/abcbac7cdf000c7778e9fccdede8a6e56e38d340))
+* **discord:** write canonical recipients after reader fleet adoption ([#1861](https://github.com/layervai/qurl-integrations/issues/1861)) ([4c4beef](https://github.com/layervai/qurl-integrations/commit/4c4beefdfecabe42dd303c76db61ddf46fd78310))
+* harden Discord and shared Go log privacy ([#1914](https://github.com/layervai/qurl-integrations/issues/1914)) ([ba8d838](https://github.com/layervai/qurl-integrations/commit/ba8d838092a274e5604db1b7c5bb27d01b84716d))
+* remove concrete non-production hostname defaults ([#1829](https://github.com/layervai/qurl-integrations/issues/1829)) ([c98952e](https://github.com/layervai/qurl-integrations/commit/c98952e31bfbd4f04fcb22e40bed7ae4e7161dbc))
+* **slack:** prevent concurrent setup key overwrites ([#1881](https://github.com/layervai/qurl-integrations/issues/1881)) ([5e5efdb](https://github.com/layervai/qurl-integrations/commit/5e5efdb1f0a48da477a8f8bf112511f69c8592ef))
+
 ## [0.2.8](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.7...discord-v0.2.8) (2026-09-29)
 
 
