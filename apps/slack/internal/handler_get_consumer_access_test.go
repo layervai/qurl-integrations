@@ -343,7 +343,7 @@ func TestAgentBackend_InspectToken_ConsumerAccessRefusal(t *testing.T) {
 				"allowed_resource_ids": &ddbtypes.AttributeValueMemberSS{Value: []string{"r_dashboard"}},
 			}
 			store := &slackdata.Store{
-				Client:                newFakeDDB(t, names, map[string][]map[string]ddbtypes.AttributeValue{names.channelPolicy: {row}}),
+				Client:                newFakeDDB(t, names, map[string][]map[string]ddbtypes.AttributeValue{names.channelPolicy: {row}, names.workspace: {seedWorkspaceNonAdmin("T1", testAdminOwnerID)}}),
 				WorkspaceMappingsName: names.workspace,
 				ChannelPoliciesName:   names.channelPolicy,
 				Now:                   func() time.Time { return fixedNow },

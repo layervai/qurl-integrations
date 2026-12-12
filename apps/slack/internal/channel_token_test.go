@@ -149,7 +149,7 @@ func TestResolveChannelTokenFailuresDoNotFallThrough(t *testing.T) {
 func TestAgentResolveUsesSharedLegacyAndResourceAliasPolicy(t *testing.T) {
 	t.Run("legacy binding refuses without a client", func(t *testing.T) {
 		b, store := newBackendUnderTest(t, false)
-		if err := store.BindChannelAlias(context.Background(), "T1", "C1", "legacy", "https://legacy.example.test"); err != nil {
+		if err := store.BindChannelAlias(testPolicyFixtureContext(t, store, "T1"), "T1", "C1", "legacy", "https://legacy.example.test"); err != nil {
 			t.Fatal(err)
 		}
 		got, err := b.ResolveToken(context.Background(), backendTC(), "$legacy")
@@ -159,7 +159,7 @@ func TestAgentResolveUsesSharedLegacyAndResourceAliasPolicy(t *testing.T) {
 	})
 	t.Run("resource alias works without channel alias binding", func(t *testing.T) {
 		b, store := newBackendUnderTest(t, true)
-		if err := store.UnbindChannelAlias(context.Background(), "T1", "C1", "oncall"); err != nil {
+		if err := store.UnbindChannelAlias(testPolicyFixtureContext(t, store, "T1"), "T1", "C1", "oncall"); err != nil {
 			t.Fatal(err)
 		}
 		got, err := b.ResolveToken(context.Background(), backendTC(), "$oncall")
@@ -174,7 +174,7 @@ func TestAgentTokenAliasLookupHasOnePageBudget(t *testing.T) {
 		t.Run(strconv.FormatBool(complete), func(t *testing.T) {
 			b, store := newBackendUnderTest(t, false)
 			if complete {
-				if err := store.BindChannelAlias(context.Background(), "T1", "C1", "legacy", "https://legacy.example.test"); err != nil {
+				if err := store.BindChannelAlias(testPolicyFixtureContext(t, store, "T1"), "T1", "C1", "legacy", "https://legacy.example.test"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -272,7 +272,7 @@ func TestInspectPartialSnapshotCannotMintGuessedAlias(t *testing.T) {
 
 func TestAgentTokenMetadataHandlesDeletedAndLegacyBindings(t *testing.T) {
 	b, store := newBackendUnderTest(t, false)
-	if err := store.BindChannelAlias(context.Background(), "T1", "C1", "legacy", "https://legacy.example.test"); err != nil {
+	if err := store.BindChannelAlias(testPolicyFixtureContext(t, store, "T1"), "T1", "C1", "legacy", "https://legacy.example.test"); err != nil {
 		t.Fatal(err)
 	}
 	var batches, catalog atomic.Int32
@@ -478,7 +478,7 @@ func TestHandleGet_MetadataAliasResolvesWithoutCatalog(t *testing.T) {
 		writeCreateFixture(t, w, "https://qurl.link/metadata-docs", "r_visible")
 	})
 	h := newAdminTestHandler(t, ts)
-	if err := h.cfg.AdminStore.BindChannelAlias(context.Background(), testAdminTeamID, "C_test", "legacy", "https://legacy.example.test"); err != nil {
+	if err := h.cfg.AdminStore.BindChannelAlias(testPolicyFixtureContext(t, h.cfg.AdminStore, testAdminTeamID), testAdminTeamID, "C_test", "legacy", "https://legacy.example.test"); err != nil {
 		t.Fatal(err)
 	}
 	_, _, reply := newAdminSlashInvoker(t, h).invokeAdminAsync("get $docs", testAdminTeamID, testAdminUserID)

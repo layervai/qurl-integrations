@@ -88,12 +88,12 @@ func TestSlackdataDynamoDBExpressions(t *testing.T) {
 	}
 	t.Run("workspace", func(t *testing.T) {
 		check(t, s.BindWorkspace(ctx, &WorkspaceMapping{TeamID: team, OwnerID: owner}))
-		check(t, s.SetAgentEnabled(ctx, team, true))
-		check(t, s.AddAdmin(ctx, team, admin))
-		check(t, s.RemoveAdmin(ctx, team, admin))
-		beforeTransfer := now
+		check(t, s.SetAgentEnabled(nativeWorkspaceOwnerContext(ctx, t, s, team), team, true))
+		check(t, s.AddAdmin(nativeWorkspaceOwnerContext(ctx, t, s, team), team, admin))
+		check(t, s.RemoveAdmin(nativeWorkspaceOwnerContext(ctx, t, s, team), team, admin))
+		beforeTransfer := now.Add(-time.Second)
 		now = now.Add(time.Second)
-		check(t, s.TransferOwnership(ctx, team, owner, admin))
+		check(t, s.TransferOwnership(nativeWorkspaceOwnerContext(ctx, t, s, team), team, owner, admin))
 		check(t, s.DeleteWorkspaceMappingBefore(ctx, team, beforeTransfer))
 		assertRows(t, s.WorkspaceMappingsName, attrSlackTeamID, 1)
 		actual, admins, err := s.ListAdmins(ctx, team)
@@ -103,29 +103,32 @@ func TestSlackdataDynamoDBExpressions(t *testing.T) {
 		}
 	})
 	t.Run("aliases and policy sets", func(t *testing.T) {
-		check(t, s.ExposeResourceToChannel(ctx, team, channel, "resource-a"))
-		check(t, s.BindChannelAlias(ctx, team, channel, "size", "resource-a"))
+		check(t, s.ExposeResourceToChannel(nativeWorkspaceOwnerContext(ctx, t, s, team), team, channel, "resource-a"))
+		check(t, s.BindChannelAlias(nativeWorkspaceOwnerContext(ctx, t, s, team), team, channel, "size", "resource-a"))
 		actual, found, err := s.LookupChannelAlias(ctx, team, channel, "size")
 		check(t, err)
 		if !found || actual != "resource-a" {
 			t.Fatalf("alias = %q, found=%v", actual, found)
 		}
-		check(t, s.UnbindChannelAlias(ctx, team, channel, "size"))
-		check(t, s.BindChannelAlias(ctx, team, channel, "ttl", "resource-a"))
+		check(t, s.UnbindChannelAlias(nativeWorkspaceOwnerContext(ctx, t, s, team), team, channel, "size"))
+		check(t, s.BindChannelAlias(nativeWorkspaceOwnerContext(ctx, t, s, team), team, channel, "ttl", "resource-a"))
 		channels, err := s.ChannelsForResource(ctx, team, "resource-a")
 		check(t, err)
 		if len(channels) != 1 || channels[0] != channel {
 			t.Fatalf("channels = %v", channels)
 		}
-		aliases, err := s.PurgeResourceFromChannel(ctx, team, channel, "resource-a")
+		aliases, err := s.PurgeResourceFromChannel(nativeWorkspaceOwnerContext(ctx, t, s, team), team, channel, "resource-a")
 		check(t, err)
 		if len(aliases) != 1 || aliases[0] != "ttl" {
 			t.Fatalf("purged aliases = %v", aliases)
 		}
-		check(t, s.ExposeResourceToChannel(ctx, team, channel, "resource-b"))
+		check(t, s.ExposeResourceToChannel(nativeWorkspaceOwnerContext(ctx, t, s, team), team, channel, "resource-b"))
 		check(t, s.PurgeTeamChannelPoliciesBefore(ctx, team, now.Add(-time.Second)))
 		assertRows(t, s.ChannelPoliciesName, attrSlackTeamID, 1)
-		check(t, s.RevokeResourceFromChannel(ctx, team, channel, "resource-b"))
+		check(t, s.RevokeResourceFromChannel(nativeWorkspaceOwnerContext(ctx, t, s, team), team, channel, "resource-b"))
+		check(t, s.PurgeTeamChannelPoliciesBefore(ctx, team, now.Add(time.Minute)))
+		assertRows(t, s.ChannelPoliciesName, attrSlackTeamID, 1)
+		check(t, s.DeleteWorkspaceMappingBefore(ctx, team, now.Add(time.Minute)))
 		check(t, s.PurgeTeamChannelPoliciesBefore(ctx, team, now.Add(time.Minute)))
 		assertRows(t, s.ChannelPoliciesName, attrSlackTeamID, 0)
 	})

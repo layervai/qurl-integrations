@@ -1489,7 +1489,7 @@ func TestConfirm_RecordsStructuredAuditResults(t *testing.T) {
 			pa:   &pendingAction{Action: agent.ActionProtectURL, URL: "https://docs.example.com/handbook", Alias: "docs", ChannelID: "C1"},
 			before: func(t *testing.T, hc *confirmHarness) {
 				t.Helper()
-				if err := hc.h.cfg.AdminStore.BindChannelAlias(context.Background(), "T1", "C1", "docs", "r_existing"); err != nil {
+				if err := hc.h.cfg.AdminStore.BindChannelAlias(testPolicyFixtureContext(t, hc.h.cfg.AdminStore, "T1"), "T1", "C1", "docs", "r_existing"); err != nil {
 					t.Fatalf("seed bound alias: %v", err)
 				}
 			},
@@ -2123,7 +2123,7 @@ func TestPostAgentConfirm_BlankSummaryFallsBack(t *testing.T) {
 
 func TestConfirm_SetAliasExistingSkipsLookup(t *testing.T) {
 	hc := newConfirmHarness(t, "Uadmin")
-	if err := hc.h.aliasStore.BindChannelAlias(context.Background(), "T1", "C1", "oncall", "r_private"); err != nil {
+	if err := hc.h.aliasStore.BindChannelAlias(testPolicyFixtureContext(t, hc.h.cfg.AdminStore, "T1"), "T1", "C1", "oncall", "r_private"); err != nil {
 		t.Fatal(err)
 	}
 	var clients atomic.Int32
@@ -2239,7 +2239,7 @@ func TestConfirm_RuleSelectionRechecksAdminBeforeClaim(t *testing.T) {
 			hc := newConfirmHarness(t, admin)
 			id := hc.seedPending(t, &pendingAction{Action: agent.ActionGet, Token: "staging", Rule: "once", Asker: testAskerUserID, ChannelID: "C1"})
 			if mode == "removed admin" {
-				if err := hc.h.cfg.AdminStore.RemoveAdmin(context.Background(), "T1", testAskerUserID); err != nil {
+				if err := hc.h.cfg.AdminStore.RemoveAdmin(testPolicyFixtureContext(t, hc.h.cfg.AdminStore, "T1"), "T1", testAskerUserID); err != nil {
 					t.Fatal(err)
 				}
 			}
