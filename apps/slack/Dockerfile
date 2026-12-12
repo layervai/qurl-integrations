@@ -4,12 +4,12 @@
 # ignore list (default frontend reads only `<context>/.dockerignore`,
 # which is the wrong place for a multi-app monorepo).
 
-# Bumped 1.26.10 → 1.26.11 for the standard-library fixes caught by govulncheck;
-# go.mod requires go 1.26.11. SHA-pinned to the multi-arch index digest, same as
+# Match go.mod and include the standard-library security fixes.
+# SHA-pinned to the multi-arch index digest, same as
 # the rest of the repo's base images — GOTOOLCHAIN stays the image default
 # `local`, so there's no unpinned build-time toolchain fetch.
 # Compile on the builder CPU; TARGETOS/TARGETARCH select the runtime output.
-FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS build
 
 WORKDIR /src
 
