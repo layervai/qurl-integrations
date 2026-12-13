@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"math/rand/v2"
 	"net/http"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -141,18 +139,13 @@ func policyTransactionConflict(err error) bool {
 func readPolicySnapshot(ctx context.Context, client policyReadTransactionClient, request *dynamodb.TransactGetItemsInput) (*dynamodb.TransactGetItemsOutput, error) {
 	var out *dynamodb.TransactGetItemsOutput
 	var err error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < policyTransactionAttempts; attempt++ {
 		out, err = client.TransactGetItems(ctx, request)
-		if attempt == 2 || !policyTransactionConflict(err) {
+		if attempt == policyTransactionAttempts-1 || !policyTransactionConflict(err) {
 			break
 		}
-		//nolint:gosec // Jitter schedules retries; it is not an authentication value.
-		timer := time.NewTimer(time.Duration(10+rand.IntN(11)) * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
+		if err := waitPolicyConflictRetry(ctx, attempt); err != nil {
+			return nil, err
 		}
 	}
 	return out, err

@@ -153,8 +153,13 @@ operator GetItem permissions on both tables, the native paired-read result,
 and deployed read capacity, conflict rate and customer latency before rollout.
 Local emulator success does not establish AWS IAM or production capacity.
 
-Policy reads retry only explicit two-item transaction conflicts, at most twice,
-with 10–20 ms jitter between calls and the caller's deadline. Unknown reasons,
+Policy reads and writes retry only explicit two-item transaction conflicts, at
+most five times, with exponential jitter and the caller's deadline. Wait ranges
+are 10–20, 20–40, 40–80, 80–160 and 160–320 ms, at most 620 ms in total. A
+regional eight-client burst exhausted the earlier three-attempt fixed-delay
+budget, including workspace-binding conflicts between different channels.
+The retry preserves the original authority, conditions and write token; it does
+not add a lock or a cache. Unknown reasons,
 validation errors and throttling are not retried by this read loop. Persistent
 conflicts still fail closed. Measure workspace-wide conflict rates and latency;
 this bounded retry does not replace the rollout capacity gate.

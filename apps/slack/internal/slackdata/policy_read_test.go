@@ -96,7 +96,8 @@ func TestPolicyAtomicReadConflictRetry(t *testing.T) {
 	}{
 		{"one conflict", []string{"TransactionConflict", "None"}, 1, 2, false},
 		{"both conflict", []string{"TransactionConflict", "TransactionConflict"}, 2, 3, false},
-		{"exhausted", []string{"None", "TransactionConflict"}, 4, 3, false},
+		{"burst clears after old budget", []string{"None", "TransactionConflict"}, 4, 5, false},
+		{"exhausted", []string{"None", "TransactionConflict"}, 8, 6, false},
 		{"mixed failure", []string{"TransactionConflict", "ValidationError"}, 1, 1, false},
 		{"missing reason", []string{"TransactionConflict"}, 1, 1, false},
 		{"empty reasons", nil, 1, 1, false},

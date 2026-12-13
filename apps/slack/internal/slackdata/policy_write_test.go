@@ -21,15 +21,17 @@ func TestWritePolicySnapshotConflictRetry(t *testing.T) {
 		return &ddbtypes.TransactionCanceledException{CancellationReasons: reasons}
 	}
 	for _, tc := range []struct {
-		name    string
-		failure error
-		recover bool
-		cancel  bool
-		calls   int
+		name     string
+		failure  error
+		recover  bool
+		failures int
+		cancel   bool
+		calls    int
 	}{
 		{name: "workspace conflict then success", failure: conflict("TransactionConflict", "None"), recover: true, calls: 2},
 		{name: "policy conflict then success", failure: conflict("None", "TransactionConflict"), recover: true, calls: 2},
-		{name: "both conflict exhaustion", failure: conflict("TransactionConflict", "TransactionConflict"), calls: 3},
+		{name: "burst clears after old budget", failure: conflict("TransactionConflict", "None"), recover: true, failures: 4, calls: 5},
+		{name: "both conflict exhaustion", failure: conflict("TransactionConflict", "TransactionConflict"), calls: 6},
 		{name: "condition and conflict", failure: conflict("ConditionalCheckFailed", "TransactionConflict"), calls: 1},
 		{name: "throttle and conflict", failure: conflict("TransactionConflict", "ThrottlingError"), calls: 1},
 		{name: "unknown reason", failure: conflict("TransactionConflict", ""), calls: 1},
@@ -61,7 +63,7 @@ func TestWritePolicySnapshotConflictRetry(t *testing.T) {
 				if tc.cancel {
 					cancel()
 				}
-				if tc.recover && calls > 1 {
+				if tc.recover && calls > max(1, tc.failures) {
 					return nil
 				}
 				return tc.failure
