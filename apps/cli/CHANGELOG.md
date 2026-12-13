@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.9.1](https://github.com/layervai/qurl-integrations/compare/v4.9.0...v4.9.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **cli:** report and verify hybrid Connector tunnel TLS ([#2149](https://github.com/layervai/qurl-integrations/issues/2149)) ([d9ed1d8](https://github.com/layervai/qurl-integrations/commit/d9ed1d87ea5b18caea4f6edd0eed96ac4740319d))
+* **deps:** update Go and net security patches ([face396](https://github.com/layervai/qurl-integrations/commit/face39675076e79e7ddc316922366d68bd62795a))
+
 ## [4.9.0](https://github.com/layervai/qurl-integrations/compare/v4.8.0...v4.9.0) (2026-12-04)
 
 
