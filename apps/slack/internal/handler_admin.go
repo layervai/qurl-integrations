@@ -517,7 +517,7 @@ func (h *Handler) handleAdminTransferOwnership(requestCtx context.Context, w htt
 	defer cancel()
 	if err := h.cfg.AdminStore.TransferOwnership(authorization.Context(ctx), teamID, callerUserID, target); err != nil {
 		if reply := policyMutationReply(err); reply != "" {
-			slog.Warn("workspace policy scope changed", "error", err, "team_id", teamID)
+			slog.Warn("workspace policy scope changed", "error", err, "team_id", slacklog.ID(teamID))
 			respondSlack(w, reply)
 			return
 		}

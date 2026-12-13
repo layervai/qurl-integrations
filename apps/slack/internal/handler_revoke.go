@@ -212,8 +212,8 @@ func (h *Handler) revokeResourceResult(ctx context.Context, log *slog.Logger, te
 			switch apiErr.StatusCode {
 			case http.StatusNotFound, http.StatusGone:
 				log.Info("revoke: resource not found before lifecycle teardown")
-				h.purgeResourceBindings(ctx, log, teamID, resourceID)
-				return newActionCoreResult(false, fmt.Sprintf("`$%s` not found — already revoked, or check the id.", escapeMrkdwnCode(displayToken)), "Resource was not found or was already revoked.")
+				cleanupNote := h.purgeResourceBindings(ctx, log, teamID, resourceID)
+				return newActionCoreResult(false, fmt.Sprintf("`$%s` not found — already revoked, or check the id.", escapeMrkdwnCode(displayToken))+cleanupNote, "Resource was not found or was already revoked.")
 			case http.StatusUnauthorized, http.StatusForbidden:
 				log.Warn("revoke: upstream auth rejected", "status", apiErr.StatusCode)
 				return newActionCoreResult(false, "This workspace's API key was rejected by the qURL service — re-run `/qurl setup <email>` to reconnect.", "Workspace API key was rejected.")
@@ -317,8 +317,8 @@ func (h *Handler) revokeResourceResult(ctx context.Context, log *slog.Logger, te
 // `/qurl-admin unset-alias`.
 //
 // Best-effort: an AdminStore-nil deployment has no channel policies to sweep, and
-// any read/write failure is logged and skipped rather than surfaced — the revoke
-// already succeeded upstream, and a missed binding is recoverable.
+// any read/write failure is logged and returned as a cleanup warning. The
+// resource is already gone upstream, and a missed binding is recoverable.
 // The caller supplies the escaped workspace/resource log context.
 func (h *Handler) purgeResourceBindings(ctx context.Context, log *slog.Logger, teamID, resourceID string) string {
 	if h.cfg.AdminStore == nil {
@@ -334,6 +334,8 @@ func (h *Handler) purgeResourceBindings(ctx context.Context, log *slog.Logger, t
 	for _, channelID := range channels {
 		unbound, err := h.cfg.AdminStore.PurgeResourceFromChannel(ctx, teamID, channelID, resourceID)
 		var conflict *ddbtypes.ConditionalCheckFailedException
+		// The store maps a row-level transaction condition failure to CCFE.
+		// Retry that row race once; workspace authorization failures stay errors.
 		if errors.As(err, &conflict) {
 			unbound, err = h.cfg.AdminStore.PurgeResourceFromChannel(ctx, teamID, channelID, resourceID)
 		}

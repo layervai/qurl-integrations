@@ -30,7 +30,7 @@ func (d *revokePolicyBoundaryDDB) TransactWriteItems(ctx context.Context, in *dy
 }
 
 func TestPolicyRevokeHandlerDynamoDBLocal(t *testing.T) {
-	for _, mode := range []string{"one rebind", "two rebinds", "binding removed"} {
+	for _, mode := range []string{"one rebind", "two rebinds", "binding removed", "resource not found", "resource gone"} {
 		t.Run(mode, func(t *testing.T) {
 			client, workspace, policies := testddb.New(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -58,7 +58,7 @@ func TestPolicyRevokeHandlerDynamoDBLocal(t *testing.T) {
 			}
 			db := &revokePolicyBoundaryDDB{Client: client}
 			db.before = func(attempt int) {
-				if mode == "binding removed" {
+				if mode == "binding removed" || strings.HasPrefix(mode, "resource ") {
 					if err := store.DeleteWorkspaceMapping(ctx, team); err != nil {
 						t.Fatal(err)
 					}
@@ -84,6 +84,15 @@ func TestPolicyRevokeHandlerDynamoDBLocal(t *testing.T) {
 					return
 				}
 				if r.Method == http.MethodGet {
+					if strings.HasPrefix(mode, "resource ") {
+						status := http.StatusNotFound
+						if mode == "resource gone" {
+							status = http.StatusGone
+						}
+						w.WriteHeader(status)
+						_, _ = w.Write([]byte(revokeNotFoundBody))
+						return
+					}
 					respondQURLEnvelope(t, w, map[string]any{"resource": map[string]any{testKeyResourceID: "r_dead", testKeyType: "url", testKeyStatus: "active"}})
 					return
 				}
@@ -99,14 +108,18 @@ func TestPolicyRevokeHandlerDynamoDBLocal(t *testing.T) {
 			h.cfg.AdminStore = store
 			h.cfg.AuthProvider = &recordingAuthProvider{apiKey: "local-test-key"}
 			reply := h.revokeResource(ctx, slog.Default(), team, testAdminOwnerID, "r_dead", "dead")
-			if deletes != 1 || !strings.Contains(reply, "Revoked") {
+			wantDeletes, wantReply := 1, "Revoked"
+			if strings.HasPrefix(mode, "resource ") {
+				wantDeletes, wantReply = 0, "not found"
+			}
+			if deletes != wantDeletes || !strings.Contains(reply, wantReply) {
 				t.Fatalf("upstream revoke not completed: %q", reply)
 			}
 			if strings.Contains(reply, "Channel bindings may remain") != (mode != "one rebind") {
 				t.Fatalf("cleanup residue was misreported: %q", reply)
 			}
 			wantCalls := 2
-			if mode == "binding removed" {
+			if mode == "binding removed" || strings.HasPrefix(mode, "resource ") {
 				wantCalls = 1
 			}
 			if db.calls != wantCalls {
@@ -117,7 +130,7 @@ func TestPolicyRevokeHandlerDynamoDBLocal(t *testing.T) {
 			if dead != (mode != "one rebind") {
 				t.Fatalf("dead grant retained=%v", dead)
 			}
-			if mode != "binding removed" {
+			if mode != "binding removed" && !strings.HasPrefix(mode, "resource ") {
 				if _, live := allowed["r_live"]; !live {
 					t.Fatal("live rebound alias lost")
 				}
