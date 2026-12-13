@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.4](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.3...slack-v0.6.4) (2026-12-13)
+
+
+### Bug Fixes
+
+* **slack:** fence policy access and cleanup by installation ([#1949](https://github.com/layervai/qurl-integrations/issues/1949)) ([cc0d23f](https://github.com/layervai/qurl-integrations/commit/cc0d23f3b33ea90668725c3dbf8f628252a282fe))
+
 ## [0.6.3](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.2...slack-v0.6.3) (2026-12-12)
 
 
