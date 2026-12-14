@@ -48,6 +48,9 @@ const (
 	forwardNotFoundLimit    = 5
 	forwardRequestTimeout   = time.Minute
 	forwardShutdownTimeout  = 10 * time.Second
+	// forwardMinHold is the least time a session serves before a planned
+	// refresh; sooner (a clock ahead of the service's) backs off instead.
+	forwardMinHold = 30 * time.Second
 )
 
 // forwardSession is the part of *qurl.PortalOpener the forwarder uses; tests
@@ -157,7 +160,9 @@ func runForward(ctx context.Context, opts *globalOpts, operand, addr string) err
 		notef: printer.Notef,
 		ready: func() { printer.Notef(msgForwardReady, addr, resourceCRID) },
 	}
-	server := &http.Server{Handler: f, ReadHeaderTimeout: 10 * time.Second}
+	// WriteTimeout bounds a client that stops reading, so a session swap
+	// and shutdown never wait on it for long.
+	server := &http.Server{Handler: f, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: forwardRequestTimeout + 10*time.Second}
 	runCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	go func() {
@@ -173,7 +178,9 @@ func runForward(ctx context.Context, opts *globalOpts, operand, addr string) err
 	}
 	shutdownCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), forwardShutdownTimeout)
 	defer stop()
-	_ = server.Shutdown(shutdownCtx)
+	if server.Shutdown(shutdownCtx) != nil {
+		_ = server.Close()
+	}
 	f.install(nil)
 	return runErr
 }
@@ -248,16 +255,8 @@ func (f *forwarder) run(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if err != nil {
-			if forwardFatal(err) {
-				return err
-			}
-			if errors.Is(err, consume.ErrCRIDNotFound) {
-				notFound++
-				if notFound >= forwardNotFoundLimit {
-					return err
-				}
-			} else {
-				notFound = 0
+			if final := forwardFinal(err, &notFound); final != nil {
+				return final
 			}
 			delay = forwardBackoff(delay, errors.Is(err, consume.ErrCRIDLinkRateLimited))
 			wait := forwardJitter(delay)
@@ -270,18 +269,24 @@ func (f *forwarder) run(ctx context.Context) error {
 		notFound = 0
 		f.install(session)
 		f.ready()
+		installedAt := f.now()
 		degraded, err := f.hold(ctx, session, expiresAt)
 		if err != nil {
 			return err
 		}
-		if !degraded {
+		lived := f.now().Sub(installedAt)
+		if lived >= forwardBackoffMax {
 			delay = 0
+		}
+		if !degraded && lived >= forwardMinHold {
 			continue
 		}
-		// A session that lost access is retried with back-off too, so a
-		// resource that keeps failing never turns into a stream of link
-		// requests.
-		f.notef(msgForwardRenew)
+		// A session that lost access, or is due for refresh too soon, is
+		// replaced with back-off too, so it never turns into a stream of
+		// link requests. A healthy one keeps serving meanwhile.
+		if degraded {
+			f.notef(msgForwardRenew)
+		}
 		delay = forwardBackoff(delay, false)
 		if err := f.wait(ctx, forwardJitter(delay)); err != nil {
 			return err
@@ -320,10 +325,28 @@ func (f *forwarder) install(session forwardSession) {
 	}
 }
 
+// forwardFinal returns err when forward must stop on it: an answer that
+// will not change, or "not found" forwardNotFoundLimit times in a row.
+func forwardFinal(err error, notFound *int) error {
+	if forwardFatal(err) {
+		return err
+	}
+	if !errors.Is(err, consume.ErrCRIDNotFound) {
+		*notFound = 0
+		return nil
+	}
+	*notFound++
+	if *notFound >= forwardNotFoundLimit {
+		return err
+	}
+	return nil
+}
+
 func forwardFatal(err error) bool {
 	return errors.Is(err, consume.ErrCRIDResourceClosed) ||
 		errors.Is(err, consume.ErrCRIDLinkRequestRejected) ||
 		errors.Is(err, errCRIDNotRequestable) ||
+		errors.Is(err, errDeviceKeyRefused) ||
 		errors.Is(err, consume.ErrAccessNotConfigured)
 }
 
@@ -369,12 +392,19 @@ func (f *forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
-	conn := f.current.Load()
-	if conn == nil {
-		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
-		return
+	var conn *forwardConn
+	for {
+		if conn = f.current.Load(); conn == nil {
+			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+			return
+		}
+		conn.inFlight.RLock()
+		if f.current.Load() == conn {
+			break
+		}
+		// Replaced while waiting for the lock: use the new session.
+		conn.inFlight.RUnlock()
 	}
-	conn.inFlight.RLock()
 	defer conn.inFlight.RUnlock()
 
 	ctx, cancel := context.WithTimeout(r.Context(), forwardRequestTimeout)

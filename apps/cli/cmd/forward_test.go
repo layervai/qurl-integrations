@@ -329,3 +329,114 @@ func TestForwardRefreshAt(t *testing.T) {
 		t.Error("unknown expiry must not schedule a refresh")
 	}
 }
+
+func TestForwardBacksOffWhenRefreshIsDueAtOnce(t *testing.T) {
+	// A local clock ahead of the service's makes every link look expired.
+	clock := &forwardClock{now: time.Unix(1_000_000, 0)}
+	connects := 0
+	f := &forwarder{
+		addr: forwardTestAddr,
+		connect: func(context.Context) (forwardSession, time.Time, error) {
+			connects++
+			return &fakeSession{ready: true}, clock.now.Add(-time.Hour), nil
+		},
+		wait:  clock.wait,
+		now:   func() time.Time { return clock.now },
+		notef: func(string, ...any) {},
+		ready: func() {},
+	}
+	clock.stop = func() bool { return connects == 4 }
+	if err := f.run(context.Background()); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if len(clock.waits) < 3 || clock.waits[2] < 2*forwardBackoffInitial {
+		t.Errorf("waits = %v, want growing back-off between connects", clock.waits)
+	}
+}
+
+func TestForwardResetsBackoffAfterALongHealthySession(t *testing.T) {
+	clock := &forwardClock{now: time.Unix(1_000_000, 0)}
+	connects := 0
+	session := &fakeSession{ready: true}
+	f := &forwarder{
+		addr: forwardTestAddr,
+		connect: func(context.Context) (forwardSession, time.Time, error) {
+			connects++
+			if connects <= 4 {
+				return nil, time.Time{}, consume.ErrCRIDLinkUnavailable
+			}
+			return session, time.Time{}, nil
+		},
+		wait:  clock.wait,
+		now:   func() time.Time { return clock.now },
+		notef: func(string, ...any) {},
+		ready: func() {},
+	}
+	polls := 0
+	clock.stop = func() bool {
+		if connects == 5 {
+			polls++
+			if polls == 100 { // healthy for 100 polls, then lost
+				session.mu.Lock()
+				session.ready = false
+				session.mu.Unlock()
+			}
+		}
+		return connects == 6
+	}
+	if err := f.run(context.Background()); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	// The wait before the sixth connect; the last one follows it.
+	if last := clock.waits[len(clock.waits)-2]; last >= forwardBackoffInitial {
+		t.Errorf("wait after a long healthy session = %s, want the first back-off step", last)
+	}
+}
+
+// blockingSession holds each request until release is closed.
+type blockingSession struct {
+	fakeSession
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *blockingSession) DoDescendant(ctx context.Context, segments []string, build qurl.PortalRequestBuilder, options ...qurl.PortalRequestOption) (*http.Response, error) {
+	close(s.started)
+	<-s.release
+	if s.isClosed() {
+		return nil, qurl.ErrPortalOpenerClosed
+	}
+	return s.fakeSession.DoDescendant(ctx, segments, build, options...)
+}
+
+func TestForwardSwapWaitsForInFlightRequests(t *testing.T) {
+	old := &blockingSession{
+		fakeSession: fakeSession{target: "https://granted.example/", ready: true},
+		started:     make(chan struct{}), release: make(chan struct{}),
+	}
+	f := &forwarder{addr: forwardTestAddr}
+	f.install(old)
+	done := make(chan int)
+	go func() {
+		done <- serveForward(f, httptest.NewRequest(http.MethodPost, "http://"+forwardTestAddr+"/v1/logs", strings.NewReader("x"))).Code
+	}()
+	<-old.started
+	swapped := make(chan struct{})
+	go func() {
+		f.install(&fakeSession{target: "https://granted.example/", ready: true})
+		close(swapped)
+	}()
+	select {
+	case <-swapped:
+		t.Fatal("old session closed while a request was in flight")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(old.release)
+	if code := <-done; code != http.StatusAccepted {
+		t.Errorf("in-flight request = %d", code)
+	}
+	<-swapped
+	if !old.isClosed() {
+		t.Error("old session not closed after the swap")
+	}
+}
