@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.9.2](https://github.com/layervai/qurl-integrations/compare/v4.9.1...v4.9.2) (2026-12-14)
+
+
+### Dependencies
+
+* **deps:** update AWS SDK and Go support modules ([#2178](https://github.com/layervai/qurl-integrations/pull/2178)) ([df48c3f](https://github.com/layervai/qurl-integrations/commit/df48c3f22e08e3e1a500bf941f0ace32141b7afc))
+
 ## [4.9.1](https://github.com/layervai/qurl-integrations/compare/v4.9.0...v4.9.1) (2026-12-12)
 
 
