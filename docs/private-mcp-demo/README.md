@@ -4,8 +4,8 @@ Use qURL™ to give a remote MCP client access to a Streamable HTTP server
 on localhost. The server stays on loopback. Run the Go bridge on the same
 machine as the MCP client. The client connects to the bridge over local HTTP.
 
-This fixture has one tool, `ping`, which returns `pong`. It serves no private
-data. For real tools, keep your MCP server's authorization enabled. Use a
+This fixture has one tool, `ping`, which returns `pong`. It returns JSON over
+Streamable HTTP and serves no private data. For real tools, keep your MCP server's authorization enabled. Use a
 trusted client device and network. A non-browser qURL session grants access
 by network address. This example needs a client that can reach its local
 bridge, such as Claude Code or Cursor. A hosted client that only accepts a
@@ -27,7 +27,7 @@ qurl publish http://127.0.0.1:8768 --id "private-mcp-demo-$(date +%s)" --name "P
 ```
 
 Check `private: true` and `found_existing: false`. Keep both processes running.
-Publish the origin. The client adds the `/mcp` path.
+Publish the origin without a path. The client appends `/mcp`.
 
 In a third terminal, use the returned CRID to issue a link:
 
@@ -40,7 +40,8 @@ Send the unopened link only to the intended recipient.
 ## Connect and call the tool
 
 On the recipient machine, [build and run the Go bridge](https://layerv.ai/data/qurl-mcp-bridge/README.md)
-using Go 1.26.6 or later. Paste the link into the bridge's hidden prompt.
+using Go 1.26.6 or later. This example was verified with the bridge built
+against qURL Go SDK v0.31.0. Paste the link into the bridge's hidden prompt.
 The bridge listens on `127.0.0.1:8808`.
 
 In Claude Code, add the server as Streamable HTTP:
@@ -58,4 +59,4 @@ covers setup and troubleshooting.
 
 Stop the bridge and remove the demo server from the client. On the publisher,
 run `qurl stop 'CRID'` and stop the Python server. A new test needs a fresh
-one-time link. The fixture accepts JSON responses over Streamable HTTP.
+one-time link.

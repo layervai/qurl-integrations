@@ -4,6 +4,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PROTOCOL = "2025-11-25"
+SUPPORTED_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 MAX_REQUEST = 65536
 TOOL = {
     "name": "ping",
@@ -28,6 +29,7 @@ class Handler(BaseHTTPRequestHandler):
                 if size < 0 or size > MAX_REQUEST - len(body):
                     raise ValueError
                 if size == 0:
+                    # HTTP/1.0 closes this connection after the response.
                     return json.loads(body)
                 body.extend(self.rfile.read(size))
                 if self.rfile.read(2) != b"\r\n":
@@ -51,7 +53,7 @@ class Handler(BaseHTTPRequestHandler):
             request = self.read_request()
             if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
                 raise ValueError
-        except ValueError:
+        except (ValueError, RecursionError):
             self.send_error(400)
             return
 
@@ -59,24 +61,29 @@ class Handler(BaseHTTPRequestHandler):
         params = request.get("params")
         if not isinstance(params, dict):
             params = {}
-        if "id" not in request:
+        if "id" not in request or "method" not in request:
             self.send_response(202)
             self.end_headers()
             return
 
         response = {"jsonrpc": "2.0", "id": request["id"]}
         if method == "initialize":
+            version = params.get("protocolVersion")
             response["result"] = {
-                "protocolVersion": PROTOCOL,
+                "protocolVersion": version if version in SUPPORTED_PROTOCOLS else PROTOCOL,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "private-mcp-demo", "version": "1.0.0"},
             }
+        elif method == "ping":
+            response["result"] = {}
         elif method == "tools/list":
             response["result"] = {"tools": [TOOL]}
         elif method == "tools/call" and params.get("name") == "ping":
             response["result"] = {"content": [{"type": "text", "text": "pong"}]}
+        elif method == "tools/call":
+            response["error"] = {"code": -32602, "message": "Unknown tool"}
         else:
-            response["error"] = {"code": -32601, "message": "Method or tool not found"}
+            response["error"] = {"code": -32601, "message": "Method not found"}
 
         body = json.dumps(response).encode()
         self.send_response(200)
