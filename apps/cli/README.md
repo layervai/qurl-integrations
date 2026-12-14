@@ -585,6 +585,7 @@ than switching in place.
 | `qurl approve <CRID> <code>` | Approve one person's request for access to a private resource |
 | `qurl deny <CRID> <device id>` | Refuse one person's request for access to a private resource |
 | `qurl get <CRID>` | Fetch what a CRID points to: browser on a terminal, or download with `--file` |
+| `qurl forward <CRID> --listen 127.0.0.1:<port>` | Serve a resource this device may open on a local address, for local HTTP clients |
 | `qurl list` | List your active published resources |
 | `qurl start <CRID>` | Turn on a previously published local share |
 | `qurl stop <CRID>` | Turn off a local share without deleting it |
@@ -1708,6 +1709,38 @@ fails with exit code 3 before printing a link, opening a browser, or downloading
 Direct or pre-signed URLs in share responses are rejected because they cannot
 be checked against the advertised CRID.
 
+### qurl forward
+
+`qurl forward <CRID> --listen 127.0.0.1:<port>` serves a resource this
+device may open on a local address, so a local program can send it HTTP
+requests. A typical use is an OpenTelemetry Collector whose `otlphttp`
+exporter has `endpoint: http://127.0.0.1:4320` and sends to a private
+resource whose publisher allowed this device's public key.
+
+- `--listen` is required and must be `127.0.0.1:<port>` or `[::1]:<port>`.
+  Requests must address that listener (`Host` of the listen address or
+  `localhost:<port>`) and carry no `Origin` header; others get 403.
+- forward uses this device's registered identity, under the same
+  supervision mode as other commands, and never creates one. With no usable
+  identity it exits with code 4 before it sends anything.
+- Each request keeps its method, path, body, `Content-Type` and
+  `Content-Encoding`; the response status, body, `Content-Type`,
+  `Content-Encoding` and `Retry-After` come back. Other headers are not
+  forwarded. A request with a query string gets 400.
+- While there is no access, requests get 503, so a client with a retry
+  queue keeps its data. Access renews on its own, and forward asks for a new
+  link before the current one expires, or when access is lost. Failed
+  attempts wait longer each time (2 seconds up to 5 minutes, with jitter;
+  at least a minute after "too many requests"), so many hosts behind one
+  address stay inside the service's limit. Each link costs up to two link
+  requests, as for `get`.
+- It exits with code 5 after five "not found" answers in a row: the
+  resource was removed or this device is no longer allowed. A closed
+  resource exits at once. SIGTERM or Ctrl-C stops it with code 130; under
+  systemd, set `SuccessExitStatus=130` and `Restart=on-failure`.
+- It writes nothing on stdout. Status lines go to stderr; they never carry
+  the link or session values.
+
 ### qurl list
 
 `qurl list` prints one row per active resource published under your account.
@@ -2060,6 +2093,8 @@ in every archive.
   argument, the device id or the code you gave for `deny`, the CRID for
   `requests --on` and `--off`, and the device id for `approve`. A listing
   that may be incomplete says so on stderr.
+- **`qurl forward` writes nothing on stdout**; its status lines are on
+  stderr.
 - **Verification is built in:** before printing anything, `qurl share`
   and `qurl get` check the service's answer against the CRID you asked
   for and discard mismatches (exit 12).

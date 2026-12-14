@@ -296,6 +296,8 @@ func customerMessages() []string {
 		msgPublisherClearRefused,
 		msgPublisherUnsupported,
 		msgOriginHeaderPrompt, msgNoOriginHeaderValue, msgOriginHeaderLocal,
+		msgForwardListenRequired, msgForwardListenLoopback, msgForwardNoIdentity, msgForwardNotOffered,
+		msgForwardReady, msgForwardRetry, msgForwardOpenFailed, msgForwardLinkUnusable, msgForwardRenew,
 	}
 }
 

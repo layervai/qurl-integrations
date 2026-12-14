@@ -154,6 +154,28 @@ func (o *AccessOpener) Verify(ctx context.Context, link, expectedCRID string) er
 	return classifyAccessError(qurl.VerifyPortalLink(ctx, link, expectedCRID))
 }
 
+// PortalOpener returns a long-lived, self-renewing opener for a verified link
+// to resourceCRID, with the same deployment settings precedence as Grant.
+// With a settings file the opener also checks the link against the CRID on
+// every open. With the SDK's own resolution it cannot be given the CRID, and
+// the caller's verification of the link is the binding, exactly as for Grant.
+// Nothing is sent until the caller starts it.
+func (o *AccessOpener) PortalOpener(link, resourceCRID string) (*qurl.PortalOpener, error) {
+	d, configured, err := o.loadDeployment()
+	if err != nil {
+		return nil, err
+	}
+	if !configured {
+		return qurl.NewPortalOpener(link)
+	}
+	cfg, err := openerConfig(&d)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ExpectedCRID = resourceCRID
+	return qurl.NewPortalOpener(link, qurl.WithPortalOpenerConfig(cfg))
+}
+
 // loadDeployment preserves file diagnostics for both verification and access.
 // False means the caller must use the SDK's default deployment resolution.
 func (o *AccessOpener) loadDeployment() (qurl.Deployment, bool, error) {
