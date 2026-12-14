@@ -75,6 +75,8 @@ protected resources. Start with the guide for the task you want to complete:
 | Share a Vite frontend and its local API at one origin | [Vite proxy example](docs/vite-api-demo/README.md) |
 | Review an interactive Streamlit dashboard | [Streamlit widget example](docs/streamlit-demo/README.md) |
 | Test localhost from a remote Chromium session | [Cloud browser example](docs/cloud-browser-demo/README.md) |
+| Let a hosted agent fetch a private localhost API | [Private localhost API example](docs/private-localhost-api/README.md) |
+| Call a tool on a private Streamable HTTP MCP server | [Private MCP example](docs/private-mcp-demo/README.md) |
 | Share internal resources from a Slack channel | [qURL for Slack](apps/slack/README.md) |
 | Send one-time file or location links in Discord | [qURL Discord bot](apps/discord/README.md) |
 | Share files in Gmail through expiring links | [Browser extension for Gmail](apps/chrome-extension/README.md) |
