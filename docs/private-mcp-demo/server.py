@@ -4,6 +4,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PROTOCOL = "2025-11-25"
+MAX_REQUEST = 65536
 TOOL = {
     "name": "ping",
     "description": "Return pong from the private demo server.",
@@ -14,6 +15,27 @@ TOOL = {
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_error(405 if self.path == "/mcp" else 404)
+
+    def read_request(self):
+        # The Go bridge forwards the request body as a stream.
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            body = bytearray()
+            while True:
+                line = self.rfile.readline(128)
+                if not line.endswith(b"\r\n"):
+                    raise ValueError
+                size = int(line.split(b";", 1)[0], 16)
+                if size < 0 or size > MAX_REQUEST - len(body):
+                    raise ValueError
+                if size == 0:
+                    return json.loads(body)
+                body.extend(self.rfile.read(size))
+                if self.rfile.read(2) != b"\r\n":
+                    raise ValueError
+        size = int(self.headers.get("Content-Length", "0"))
+        if not 0 < size <= MAX_REQUEST:
+            raise ValueError
+        return json.loads(self.rfile.read(size))
 
     def do_POST(self):
         if self.path != "/mcp":
@@ -26,10 +48,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         try:
-            size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 65536:
-                raise ValueError
-            request = json.loads(self.rfile.read(size))
+            request = self.read_request()
             if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
                 raise ValueError
         except ValueError:
