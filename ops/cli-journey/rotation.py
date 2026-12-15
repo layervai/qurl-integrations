@@ -91,8 +91,28 @@ def issue(operation, started):
                 ),
                 "unclassified",
             )
+            # Report only known operation/table names. Never forward raw CLI output.
+            context = [
+                name
+                for name in (
+                    "GetCallerIdentity",
+                    "GetItem",
+                    "TransactWriteItems",
+                    "PutItem",
+                    "ConditionCheckItem",
+                    "UpdateItem",
+                    "Query",
+                    "qurl-customers",
+                    "qurl-api-keys",
+                    "qurl-apikey-idempotency",
+                    "kms:Decrypt",
+                    "kms:GenerateDataKey",
+                    "explicit deny",
+                )
+                if name.encode() in result.stderr
+            ]
             raise RuntimeError(
-                f"Owner-admin provisioning failed ({result.returncode}, {reason})"
+                f"Owner-admin provisioning failed ({result.returncode}, {reason}, {context})"
             )
         key = json.loads(output.read_bytes())
     return dict(

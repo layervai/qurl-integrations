@@ -4,6 +4,9 @@ Parameters:
   Owner:
     Type: String
     NoEcho: true
+  ControlKey:
+    Type: String
+    AllowedPattern: 'arn:aws:kms:us-east-2:[0-9]{12}:key/[a-f0-9-]{36}'
   PreviousKeyId:
     Type: String
     AllowedPattern: 'key_[A-Za-z0-9_-]+'
@@ -41,6 +44,17 @@ Resources:
               - Effect: Allow
                 Action: [secretsmanager:DescribeSecret, secretsmanager:GetSecretValue, secretsmanager:PutSecretValue, secretsmanager:UpdateSecretVersionStage]
                 Resource: !Ref Credential
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Ref ControlKey
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.${AWS::URLSuffix}
+                    kms:EncryptionContext:aws:dynamodb:subscriberId: !Ref AWS::AccountId
+                    kms:EncryptionContext:aws:dynamodb:tableName:
+                      - layerv-nhp-prod-control-qurl-customers
+                      - layerv-nhp-prod-control-qurl-apikey-idempotency
+                      - layerv-nhp-prod-control-qurl-api-keys
               - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
                 Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/layerv-nhp-prod-control-qurl-customers
