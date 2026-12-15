@@ -1541,12 +1541,12 @@ func (h *Handler) dispatchUserCommand(requestCtx context.Context, w http.Respons
 		// correction is copy-pasteable without a stray backtick unbalancing
 		// the inline-code span in the ephemeral reply.
 		adminCmd := adminCommandName(command)
-		respondSlack(w, fmt.Sprintf("`%s` is an admin command. Use `%s %s` instead, or run `%s help`.", echoText(firstWord(text)), adminCmd, echoText(text), adminCmd))
+		respondSlack(w, fmt.Sprintf("%s is an admin command. Use `%s %s` instead, or run `%s help`.", inlineCode(echoText(firstWord(text))), adminCmd, echoText(text), adminCmd))
 	default:
 		// Surfaced to telemetry so a workspace using a stale slash-command
 		// spec is visible in dashboards (rather than only via user reports).
 		slog.Info("unknown slash subcommand", "command", command, "text", text)
-		respondSlack(w, fmt.Sprintf("Unknown subcommand: `%s`. Try `%s help`.", echoText(text), command))
+		respondSlack(w, fmt.Sprintf("Unknown subcommand: %s. Try `%s help`.", inlineCode(echoText(text)), command))
 	}
 }
 
@@ -1640,10 +1640,10 @@ func (h *Handler) dispatchAdminCommand(requestCtx context.Context, w http.Respon
 		if text == setupVerb {
 			suggestedText = setupVerb + " <email>"
 		}
-		respondSlack(w, fmt.Sprintf("`%s` belongs on `%s`. Use `%s %s` instead, or run `%s help`.", echoText(firstWord(text)), userCmd, userCmd, suggestedText, userCmd))
+		respondSlack(w, fmt.Sprintf("%s belongs on %s. Use `%s %s` instead, or run `%s help`.", inlineCode(echoText(firstWord(text))), inlineCode(userCmd), userCmd, suggestedText, userCmd))
 	default:
 		slog.Info("unknown admin slash subcommand", "command", command, "text", text)
-		respondSlack(w, fmt.Sprintf("Unknown admin subcommand: `%s`. Try `%s help`.", echoText(text), command))
+		respondSlack(w, fmt.Sprintf("Unknown admin subcommand: %s. Try `%s help`.", inlineCode(echoText(text)), command))
 	}
 }
 
@@ -1781,7 +1781,7 @@ func (h *Handler) handleSetup(requestCtx context.Context, w http.ResponseWriter,
 		return
 	}
 	if setupCmd.mode.Explicit() && h.cfg.AdminStore == nil {
-		respondSlack(w, fmt.Sprintf("qURL workspace %s is not available on this Secure Access Agent deployment. Run `/qurl setup <email>` without `%s`, or contact the operator.", setupModeAction(setupCmd.mode), setupModeFlag(setupCmd.mode)))
+		respondSlack(w, fmt.Sprintf("qURL workspace %s is not available on this Secure Access Agent deployment. Run `/qurl setup <email>` without %s, or contact the operator.", setupModeAction(setupCmd.mode), inlineCode(setupModeFlag(setupCmd.mode))))
 		return
 	}
 	// Owner gate. AdminStore==nil only reaches here for first-time/reuse setup
@@ -1853,7 +1853,7 @@ func (h *Handler) handleSetup(requestCtx context.Context, w http.ResponseWriter,
 			if setupCmd.mode.Explicit() {
 				flag := setupModeFlag(setupCmd.mode)
 				slog.Warn("/qurl setup: explicit mode refused for shape-bad legacy owner_id — require plain setup reclaim first", "team_id", slacklog.ID(teamID), "caller_user_id", slacklog.ID(userID), "mode", string(setupCmd.mode), "legacy_owner_prefix", slackdata.LegacyOwnerPrefix(ownerID), "owner_id_len", len(ownerID))
-				respondSlack(w, fmt.Sprintf("`/qurl setup <email> %s` cannot run until this legacy workspace ownership record is reclaimed. Run `/qurl setup <email>` without `%s` first, then the recorded workspace owner can re-run it.", flag, flag))
+				respondSlack(w, fmt.Sprintf("`/qurl setup <email> %s` cannot run until this legacy workspace ownership record is reclaimed. Run `/qurl setup <email>` without %s first, then the recorded workspace owner can re-run it.", flag, inlineCode(flag)))
 				return
 			}
 			slog.Warn("/qurl setup: stored owner_id is shape-bad (likely a pre-pivot Auth0 sub) — allowing setup to reclaim the legacy row", "team_id", slacklog.ID(teamID), "caller_user_id", slacklog.ID(userID), "legacy_owner_prefix", slackdata.LegacyOwnerPrefix(ownerID), "owner_id_len", len(ownerID))

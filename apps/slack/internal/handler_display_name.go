@@ -274,7 +274,7 @@ func (h *Handler) resolveAndSetTunnelDisplayName(ctx context.Context, log *slog.
 		return sanitizeAPIError(err, "Failed to update the Display Name")
 	}
 	slog.Info("tunnel display name set", "team_id", teamID, "id", id, "resource_id", resource.ResourceID)
-	return fmt.Sprintf("✅ Display Name updated for `%s`: %s", id, escapeMrkdwnText(name))
+	return fmt.Sprintf("✅ Display Name updated for %s: %s", inlineCode(id), escapeMrkdwnText(name))
 }
 
 // resolveAndResetTunnelDisplayName resolves the tunnel by id, then PATCHes
@@ -298,7 +298,7 @@ func (h *Handler) resolveAndResetTunnelDisplayName(ctx context.Context, log *slo
 		return sanitizeAPIError(err, "Failed to reset the Display Name")
 	}
 	slog.Info("tunnel display name reset", "team_id", teamID, "id", id, "resource_id", resource.ResourceID)
-	return fmt.Sprintf("✅ Display Name reset for `%s`.", id)
+	return fmt.Sprintf("✅ Display Name reset for %s.", inlineCode(id))
 }
 
 // resolveTunnelByID resolves the active tunnel the admin referenced by `id`,
@@ -378,7 +378,7 @@ func (h *Handler) resolveTunnelByID(ctx context.Context, log *slog.Logger, teamI
 	}
 
 	log.Info("display-name: no active tunnel for id", "team_id", teamID, "id", id)
-	return nil, nil, fmt.Sprintf("No qURL Connector with id `%s` was found. Run `/qurl list` to see your qURL Connector ids.", id)
+	return nil, nil, fmt.Sprintf("No qURL Connector with id %s was found. Run `/qurl list` to see your qURL Connector ids.", inlineCode(id))
 }
 
 // resolveActiveTunnelByResourceID recovers the full resource a channel alias
@@ -413,7 +413,7 @@ func (h *Handler) resolveActiveTunnelByResourceID(ctx context.Context, log *slog
 		seen = true
 		if r.Type != client.ResourceTypeTunnel {
 			log.Info("display-name: channel alias points at non-tunnel resource", "team_id", teamID, "id", id, "resource_id", resourceID, "resource_type", r.Type)
-			return nil, fmt.Sprintf("`%s` is an alias in this channel, but Display Names apply only to qURL Connectors, not URL resources. Run `/qurl list` to see active connectors.", id)
+			return nil, fmt.Sprintf("%s is an alias in this channel, but Display Names apply only to qURL Connectors, not URL resources. Run `/qurl list` to see active connectors.", inlineCode(id))
 		}
 		if r.Status == client.StatusActive {
 			return r, ""
@@ -426,11 +426,11 @@ func (h *Handler) resolveActiveTunnelByResourceID(ctx context.Context, log *slog
 		// listResourcesScanLimit bound `/qurl list` carries (tracked by #590); the
 		// difference is this is a mutation verb, so the copy stays non-destructive.
 		log.Info("display-name: channel alias target not on first resource page; more pages exist", "team_id", teamID, "id", id, "resource_id", resourceID, "scan_limit", listResourcesScanLimit)
-		return nil, fmt.Sprintf("Couldn't locate the qURL Connector bound to `%s` among the first %d resources, and your workspace has more — this is a lookup limit, not necessarily a stale alias.", id, listResourcesScanLimit)
+		return nil, fmt.Sprintf("Couldn't locate the qURL Connector bound to %s among the first %d resources, and your workspace has more — this is a lookup limit, not necessarily a stale alias.", inlineCode(id), listResourcesScanLimit)
 	}
 	// Either a seen-but-inactive tunnel, or a complete scan (no more pages) without
 	// a match — both definitively mean the alias no longer resolves to an active
 	// connector, so the unset-alias hint is correct.
 	log.Info("display-name: channel alias points at no active tunnel", "team_id", teamID, "id", id, "resource_id", resourceID, "seen_on_first_page", seen)
-	return nil, fmt.Sprintf("`%s` is an alias in this channel but no longer points at an active qURL Connector. Run `/qurl list` to see active connectors, or `/qurl-admin unset-alias $%s` to clear the alias.", id, id)
+	return nil, fmt.Sprintf("%s is an alias in this channel but no longer points at an active qURL Connector. Run `/qurl list` to see active connectors, or `/qurl-admin unset-alias $%s` to clear the alias.", inlineCode(id), id)
 }

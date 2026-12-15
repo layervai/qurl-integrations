@@ -296,7 +296,7 @@ func (h *Handler) handleGet(w http.ResponseWriter, values url.Values) {
 	if cmd.Subcommand != SubcmdGet {
 		// Defensive: dispatcher routed `get*` here but the parser
 		// disagreed. Fall through to the unknown-subcommand reply.
-		respondSlack(w, fmt.Sprintf("Unknown subcommand: `%s`. Try `%s help`.", echoText(text), userCommandName(values.Get(fieldCommand))))
+		respondSlack(w, fmt.Sprintf("Unknown subcommand: %s. Try `%s help`.", inlineCode(echoText(text)), userCommandName(values.Get(fieldCommand))))
 		return
 	}
 	// Defensive: a successful parseGet always sets cmd.Alias (the tunnel

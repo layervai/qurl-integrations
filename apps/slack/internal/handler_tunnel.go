@@ -1325,7 +1325,7 @@ func (h *Handler) prepareTunnelInstallMessage(args *tunnelInstallArgs) (prepared
 	}
 	return preparedTunnelInstallMessage{
 		imageNote:        imageNote,
-		imageLine:        fmt.Sprintf("Sidecar image: `%s`.", image),
+		imageLine:        fmt.Sprintf("Sidecar image: %s.", inlineCode(image)),
 		environmentLabel: environmentLabel,
 		instructions:     instructions,
 	}, nil

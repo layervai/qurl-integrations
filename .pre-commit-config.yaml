@@ -102,7 +102,7 @@ repos:
         files: '(\.go|go\.mod|go\.sum)$'
 
   - repo: https://github.com/golangci/golangci-lint
-    rev: v2.12.2
+    rev: v2.14.0
     hooks:
       - id: golangci-lint
         args: ['--timeout=5m']
