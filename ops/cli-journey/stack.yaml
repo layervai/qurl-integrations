@@ -14,6 +14,7 @@ Resources:
     UpdateReplacePolicy: Retain
     Properties:
       Name: qurl/cli-production/QURL_JOURNEY_API_KEY
+      # Bootstrap only. The deployment stack policy prevents resets after creation.
       SecretString: !Sub '{"key_id":"${PreviousKeyId}"}'
   Logs:
     Type: AWS::Logs::LogGroup

@@ -17,3 +17,4 @@ git -C "$SERVICE" archive c9f2ea33cf6a44396588f597bb460c271e2b3267 | tar -xf - -
   aws cloudformation package --template-file stack.yaml --s3-bucket "$BUCKET" --s3-prefix cli-journey --output-template-file packaged.yaml
   aws cloudformation deploy --template-file packaged.yaml --stack-name qurl-cli-journey --capabilities CAPABILITY_IAM --parameter-overrides "file://$PARAMETERS" --no-fail-on-empty-changeset
 )
+aws cloudformation set-stack-policy --stack-name qurl-cli-journey --stack-policy-body file://protect.json

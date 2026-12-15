@@ -223,3 +223,39 @@ func TestWindowsPublicProofSelectionPreservesNormalThreePlatforms(t *testing.T) 
 		t.Fatal("public proof must default to all platforms")
 	}
 }
+
+func TestCLIRenewalRequiresPublicProof(t *testing.T) {
+	const name = "cli-key-rotation.yml"
+	renew := readWorkflow(t, name).Jobs["renew"]
+	if renew == nil || !strings.Contains(renew.If, "github.ref == 'refs/heads/main'") {
+		t.Fatal("renewal must run only on main")
+	}
+	assertJobPermissions(t, "renew", renew.Permissions, map[string]string{"contents": "read", "id-token": "write", "actions": "write"})
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "environment: cli-key-rotation") {
+		t.Fatal("missing protected rotation environment")
+	}
+	proved, committed := false, false
+	for _, s := range renew.Steps {
+		if strings.Contains(s.Run, "gh workflow run") {
+			for _, required := range []string{"production_proof_only=true", "production_proof_platform=all", "rotation_version=", "gh run watch", "--exit-status", "Verify production fixture cleanup", "linux", "macos", "windows"} {
+				if !strings.Contains(s.Run, required) {
+					t.Fatalf("renewal proof missing %s", required)
+				}
+			}
+			proved = s.ContinueOnError == nil && s.If == "steps.prepare.outputs.version != ''"
+		}
+		if strings.Contains(s.Run, "cli-journey-key.py commit") {
+			if !proved || s.If != "success() && steps.prepare.outputs.version != ''" {
+				t.Fatal("promotion requires the successful candidate proof")
+			}
+			committed = true
+		}
+	}
+	if !committed {
+		t.Fatal("renewal must promote the verified credential")
+	}
+}

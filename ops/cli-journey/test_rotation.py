@@ -141,7 +141,29 @@ class Tests(unittest.TestCase):
 
     def test_scope_and_expiry(self):
         for k in ["scopes", "expires_at", "key_id", "kind"]:
-            with patch.dict(self.info["api_key"], {k: "bad"}):
+            with patch.dict(
+                self.info["api_key"],
+                {k: "2031-01-01T00:00:00Z" if k == "expires_at" else "bad"},
+            ):
                 with self.assertRaises(RuntimeError):
                     self.prepare()
         self.assertEqual(self.store.labels["AWSCURRENT"], "old")
+
+    def test_expired_predecessor_is_already_retired(self):
+        self.old["status"] = "expired"
+        self.commit(self.prepare()["version"])
+        self.assertNotIn(("DELETE", "/v1/api-keys/key_old"), self.calls)
+        self.assertEqual(self.prepare()["status"], "healthy")
+
+    def test_unexpected_predecessor_blocks_before_promotion(self):
+        self.old["name"] = "different key"
+        with self.assertRaisesRegex(RuntimeError, "identity"):
+            self.commit(self.prepare()["version"])
+        self.assertEqual(self.store.labels["AWSCURRENT"], "old")
+
+    def test_stale_candidate_is_not_reused(self):
+        self.prepare()
+        self.now += 21 * r.DAY
+        with self.assertRaisesRegex(RuntimeError, "Stale candidate"):
+            self.prepare()
+        self.assertEqual(self.mint.call_count, 1)

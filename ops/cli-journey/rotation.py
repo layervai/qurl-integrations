@@ -45,7 +45,8 @@ def verify(key):
         and info["kind"] == data["auth_type"] == "api_key"
         and info["key_id"] == key["key_id"]
         and sorted(info["scopes"]) == SCOPES
-        and info["expires_at"] == key["expires_at"],
+        and dt.datetime.fromisoformat(info["expires_at"])
+        == dt.datetime.fromisoformat(key["expires_at"]),
         "CI identity mismatch",
     )
 
@@ -72,13 +73,32 @@ def issue(operation, started):
             ["/var/task/provision"],
             input=json.dumps(request).encode(),
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             timeout=65,
         )
-        require(result.returncode == 0, "Owner-admin provisioning failed")
+        if result.returncode:
+            reason = next(
+                (
+                    item
+                    for item in [
+                        "AccessDenied",
+                        "TransactionCanceled",
+                        "ResourceNotFound",
+                        "canonical owner mismatch",
+                        "custom AWS endpoints",
+                    ]
+                    if item.encode() in result.stderr
+                ),
+                "unclassified",
+            )
+            raise RuntimeError(
+                f"Owner-admin provisioning failed ({result.returncode}, {reason})"
+            )
         key = json.loads(output.read_bytes())
-    key["expires_at"] = expiry
-    return key
+    return dict(
+        expires_at=expiry,
+        **{name: key[name] for name in ("key_id", "owner", "api_key")},
+    )
 
 
 class Rotation:
@@ -108,8 +128,8 @@ class Rotation:
                 RemoveFromVersionId=self.stages[stage],
             )
 
-    def retire(self, current):
-        previous = self.read("AWSPREVIOUS")
+    @staticmethod
+    def predecessor(current, previous):
         old_id = previous["key_id"]
         require(
             re.fullmatch(r"key_[a-zA-Z0-9_-]+", old_id) and old_id != current["key_id"],
@@ -123,11 +143,20 @@ class Rotation:
             and old["name"].startswith("CLI production journey "),
             "Unexpected predecessor identity",
         )
-        if old["status"] == "active":
-            api(token, "DELETE", path, 204)
         require(
-            api(token, "GET", path)["status"] == "revoked", "Retirement not confirmed"
+            old["status"] in {"active", "expired", "revoked"}, "Unexpected key status"
         )
+        return path, old["status"]
+
+    def retire(self, current):
+        path, status = self.predecessor(current, self.read("AWSPREVIOUS"))
+        if status == "active":
+            token = current["api_key"]
+            api(token, "DELETE", path, 204)
+            require(
+                api(token, "GET", path)["status"] in {"revoked", "expired"},
+                "Retirement not confirmed",
+            )
 
     def handle(self, event):
         live = self.stages["AWSCURRENT"]
@@ -144,6 +173,7 @@ class Rotation:
             require(pending and event.get("version") == pending, "Candidate changed")
             candidate = self.read("AWSPENDING")
             verify(candidate)
+            self.predecessor(candidate, current)
             self.store.update_secret_version_stage(
                 SecretId=self.secret,
                 VersionStage="AWSCURRENT",
@@ -185,7 +215,7 @@ class Rotation:
                 SecretId=self.secret,
                 ClientRequestToken=operation,
                 VersionStages=["AWSPENDING"],
-                SecretString=json.dumps(key),
+                SecretString=json.dumps(key, sort_keys=True),
             )
             pending = operation
         candidate = self.read("AWSPENDING")
