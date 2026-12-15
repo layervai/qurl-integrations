@@ -290,6 +290,8 @@ func openerConfig(d *qurl.Deployment) (qurl.Config, error) {
 func classifyAccessError(err error) error {
 	var deny *qurl.ServerDenyError
 	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err
 	case errors.Is(err, ErrAccessNotConfigured):
 		// Already classified by enter/openerConfig.
 		return err
@@ -302,6 +304,7 @@ func classifyAccessError(err error) error {
 	case errors.Is(err, qurl.ErrCRIDMismatch), errors.Is(err, qurl.ErrNoCRID),
 		errors.Is(err, qurl.ErrSignature),
 		errors.Is(err, qurl.ErrStrictParse),
+		errors.Is(err, qurl.ErrShortLink),
 		errors.Is(err, qurl.ErrFragment),
 		errors.Is(err, qurl.ErrEncoding),
 		errors.Is(err, qurl.ErrKeyLength):
