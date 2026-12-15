@@ -14,7 +14,7 @@ import { loadEnv } from '../helpers/env';
 import * as qurl from '../helpers/qurl-api';
 
 const env = loadEnv();
-const tracked = trackedQurlResources(env, process.env.QURL_VIEWER_CLEANUP_KEY);
+const tracked = trackedQurlResources(env);
 
 describe('Smoke: /qurl send with viewer_ttl_seconds (Snapchat path)', () => {
   // Per-test unique fixture content to avoid the connector's md5

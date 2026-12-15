@@ -86,7 +86,7 @@ export interface QurlResourceTracker {
 export function trackedQurlResources(env: {
   MINT_API_URL: string;
   QURL_API_KEY: string;
-}, childOwnerKey = env.QURL_API_KEY): QurlResourceTracker {
+}): QurlResourceTracker {
   // A Set, not an array: qurl-service may dedup two mints of the same
   // target_url to one resource_id (link-lifecycle's same-target test),
   // and one revoke per resource is enough.
@@ -119,8 +119,7 @@ export function trackedQurlResources(env: {
       const failedSources: string[] = [];
       for (const id of children) {
         try {
-          // The connector owns viewer children. Uploads still belong to the caller.
-          await qurl.revokeChild(env.MINT_API_URL, childOwnerKey, id, undefined, cleanupRetryBudget);
+          await qurl.revokeChild(env.MINT_API_URL, env.QURL_API_KEY, id, undefined, cleanupRetryBudget);
           children.delete(id);
         } catch (error) {
           const status = (error as { status?: unknown } | null)?.status;
