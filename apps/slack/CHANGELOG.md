@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.5](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.4...slack-v0.6.5) (2026-12-15)
+
+
+### Bug Fixes
+
+* **slack:** verify Grid ownership-transfer membership ([#1969](https://github.com/layervai/qurl-integrations/issues/1969)) ([934143f](https://github.com/layervai/qurl-integrations/commit/934143fda9b0aeb0cb22f5e9782a8a3a9aa643e4))
+
 ## [0.6.4](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.3...slack-v0.6.4) (2026-12-13)
 
 
