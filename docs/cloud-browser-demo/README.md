@@ -23,6 +23,13 @@ repository's [two-page review fixture](../approval-first-demo/site/).
    manager. It grants control of the browser. The browser provider can see the
    test session, so use the sample app or a dedicated test account.
 
+   With a [Cloudbrowser virtual browser](https://cloudbrowser.tv/virtual-browser),
+   start a dedicated Chrome browser and create a CDP URL in its Settings →
+   CDP links. Set `BROWSER_CDP_URL` to the full URL. Keep using that browser’s
+   default profile for the review. If your CDP client disconnects, you can
+   reconnect to the same browser and reload the review page while the qURL
+   session is valid. A fresh browser context needs its own opener link.
+
 ## Exercise the app
 
 In the second terminal, from the repository root:
