@@ -1,0 +1,135 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private qURL production CLI journey credential and fixed-owner issuer
+Parameters:
+  Owner:
+    Type: String
+    NoEcho: true
+  PreviousKeyId:
+    Type: String
+    AllowedPattern: 'key_[A-Za-z0-9_-]+'
+Resources:
+  Credential:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: qurl/cli-production/QURL_JOURNEY_API_KEY
+      SecretString: !Sub '{"key_id":"${PreviousKeyId}"}'
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/qurl-cli-journey-issuer
+      RetentionInDays: 30
+  Execution:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ProvisionOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt Logs.Arn
+              - Effect: Allow
+                Action: [secretsmanager:DescribeSecret, secretsmanager:GetSecretValue, secretsmanager:PutSecretValue, secretsmanager:UpdateSecretVersionStage]
+                Resource: !Ref Credential
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/layerv-nhp-prod-control-qurl-customers
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [!Ref Owner]
+                  'Null':
+                    dynamodb:LeadingKeys: 'false'
+              - Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/layerv-nhp-prod-control-qurl-apikey-idempotency
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource:
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/layerv-nhp-prod-control-qurl-apikey-idempotency
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/layerv-nhp-prod-control-qurl-api-keys
+                Condition:
+                  StringEquals:
+                    dynamodb:EnclosingOperation: TransactWriteItems
+  Issuer:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: qurl-cli-journey-issuer
+      Runtime: python3.13
+      Handler: rotation.handler
+      Code: package.zip
+      MemorySize: 512
+      ReservedConcurrentExecutions: 1
+      Timeout: 150
+      Role: !GetAtt Execution.Arn
+      Environment:
+        Variables:
+          OWNER: !Ref Owner
+          ACCOUNT: !Ref AWS::AccountId
+          SECRET: !Ref Credential
+  RotationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: repo:layervai/qurl-integrations:environment:cli-key-rotation
+                token.actions.githubusercontent.com:repository_id: '1173855490'
+                token.actions.githubusercontent.com:ref: refs/heads/main
+                token.actions.githubusercontent.com:workflow: Renew production CLI journey key
+      Policies:
+        - PolicyName: InvokeOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Issuer.Arn
+  ReaderRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: repo:layervai/qurl-integrations:environment:cli-production
+                token.actions.githubusercontent.com:repository_id: '1173855490'
+                token.actions.githubusercontent.com:ref: refs/heads/main
+                token.actions.githubusercontent.com:workflow: [Release Please, CLI production proof cleanup]
+      Policies:
+        - PolicyName: ReadOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref Credential
+                Condition:
+                  ForAnyValue:StringEquals:
+                    secretsmanager:VersionStage: [AWSCURRENT, AWSPENDING]
+Outputs:
+  Reader:
+    Value: !GetAtt ReaderRole.Arn
+  Rotator:
+    Value: !GetAtt RotationRole.Arn

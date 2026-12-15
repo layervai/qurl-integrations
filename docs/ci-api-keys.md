@@ -1,5 +1,7 @@
 # CLI automation credentials
 
+For production CLI releases, use [hosted key renewal](../ops/cli-journey/README.md). The GitHub API key secret below remains in use for Sandbox.
+
 CLI CI uses one dedicated qURL™ API key for trusted setup and cleanup. It never
 requests an Auth0 client-credentials token. The customer processes receive only
 the two run-specific child keys, which expire within 24 hours.

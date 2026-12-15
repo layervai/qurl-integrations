@@ -87,6 +87,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      rotation_version:
+        description: "Pending CI credential version for a public proof only"
+        type: string
+        required: false
       production_proof_only:
         description: "Test signed public CLI archives against production without building or publishing"
         required: false
@@ -1152,6 +1156,7 @@ jobs:
       run:
         shell: bash
     permissions:
+      id-token: write
       contents: read
     env:
       CLI_TAG: ${{ needs.cli-release-gate.outputs.cli_tag }}
@@ -1199,10 +1204,19 @@ jobs:
       - name: Verify the Windows production credential reader
         if: runner.os == 'Windows'
         run: '"$RUNNER_TEMP/production-journey.test.exe" -test.run "^TestProductionProofWindowsCredentialFile$" -test.count=1'
+      - name: Read the production CI credential
+        id: authority
+        env:
+          JOURNEY_ROLE: ${{ vars.CLI_JOURNEY_READER }}
+          EXPECTED_OWNER: ${{ secrets.QURL_JOURNEY_OWNER_ID }}
+          BOOTSTRAP_KEY: ${{ secrets.QURL_JOURNEY_API_KEY }}
+          ROTATION_VERSION: ${{ inputs.production_proof_only && inputs.rotation_version || '' }}
+        run: |
+          "$PRODUCTION_PYTHON" scripts/cli-journey-key.py read
       - name: Mint disposable production credentials
         if: runner.os != 'Windows'
         env:
-          AUTOMATION_API_KEY: ${{ secrets.QURL_JOURNEY_API_KEY }}
+          AUTOMATION_API_KEY: ${{ steps.authority.outputs.key }}
         run: |
           set -euo pipefail
           [[ -n "$AUTOMATION_API_KEY" && -n "$QURL_PRODUCTION_OWNER_ID" ]]
@@ -1223,7 +1237,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          AUTOMATION_API_KEY: ${{ secrets.QURL_JOURNEY_API_KEY }}
+          AUTOMATION_API_KEY: ${{ steps.authority.outputs.key }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:AUTOMATION_API_KEY) -or [string]::IsNullOrWhiteSpace($env:QURL_PRODUCTION_OWNER_ID)) { throw 'production credential authority is missing' }
           $authority = Join-Path $env:RUNNER_TEMP 'production-authority'
@@ -1306,15 +1320,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      id-token: write
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Read the production CI credential
+        id: authority
+        env:
+          JOURNEY_ROLE: ${{ vars.CLI_JOURNEY_READER }}
+          EXPECTED_OWNER: ${{ secrets.QURL_JOURNEY_OWNER_ID }}
+          BOOTSTRAP_KEY: ${{ secrets.QURL_JOURNEY_API_KEY }}
+          ROTATION_VERSION: ${{ inputs.production_proof_only && inputs.rotation_version || '' }}
+        run: |
+          python3 scripts/cli-journey-key.py read
       - name: Reconcile every production fixture and credential
         env:
-          AUTOMATION_API_KEY: ${{ secrets.QURL_JOURNEY_API_KEY }}
+          AUTOMATION_API_KEY: ${{ steps.authority.outputs.key }}
           QURL_PRODUCTION_OWNER_ID: ${{ secrets.QURL_JOURNEY_OWNER_ID }}
         run: scripts/cleanup-cli-production-proof.sh '${{ github.run_id }}' '${{ github.run_attempt }}'
 

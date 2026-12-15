@@ -48,7 +48,7 @@ func TestCLIPublicationRequiresExactProductionProof(t *testing.T) {
 		t.Fatal("publication does not verify exact archive and evidence bytes")
 	}
 	proof := workflow.Jobs["production-proof"]
-	assertJobPermissions(t, "production-proof", proof.Permissions, map[string]string{"contents": "read"})
+	assertJobPermissions(t, "production-proof", proof.Permissions, map[string]string{"contents": "read", "id-token": "write"})
 	steps := map[string]step{}
 	for _, current := range proof.Steps {
 		steps[current.Name] = current
