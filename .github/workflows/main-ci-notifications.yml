@@ -25,6 +25,7 @@ on:
       - "CodeQL"
       - "Secrets Scan"
       - "Release Please"
+      - "Renew production CLI journey key"
       - "Validate issue templates"
       - "qURL CLI Soak Freshness Watchdog"
     types: [completed]
@@ -211,6 +212,9 @@ jobs:
               ;;
             "CodeQL"|"Secrets Scan")
               impact="Security CI did not complete successfully on main. Review the run before trusting this SHA for deploy or promotion."
+              ;;
+            "Renew production CLI journey key")
+              impact="Production CLI credential renewal failed. Check the issuer and the linked proof before the current key expires. An expired key blocks releases."
               ;;
             "Release Please")
               # Keep in sync with the recovery notes in release-please.yml's header.

@@ -1,0 +1,56 @@
+name: Renew production CLI journey key
+on:
+  schedule:
+    - cron: '17 3,15 * * *'
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: cli-production-key-renewal
+  cancel-in-progress: false
+
+jobs:
+  renew:
+    if: github.repository == 'layervai/qurl-integrations' && github.ref == 'refs/heads/main'
+    environment: cli-key-rotation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      actions: write
+    env:
+      JOURNEY_ROLE: ${{ vars.CLI_JOURNEY_ROTATOR }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: prepare
+        name: Check expiry and stage a replacement if due
+        run: python3 scripts/cli-journey-key.py prepare
+      - name: Test the pending version with signed public binaries
+        if: steps.prepare.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Keep this reference independent of any draft release under test.
+          url=$(gh workflow run release-please.yml --ref main \
+            -f production_proof_only=true -f production_proof_platform=all \
+            -f cli_tag=v4.9.3 -f source_sha=1084bf1286840365461dcc5ea7707ca1b1979772 \
+            -f cli_run_id=49628606602 -f cli_run_attempt=1 -f rotation_version="$VERSION")
+          run=${url##*/}
+          [[ "$url" == "https://github.com/$GITHUB_REPOSITORY/actions/runs/$run" && "$run" =~ ^[0-9]+$ ]]
+          echo "Production proof: $url"
+          gh run watch "$run" --exit-status --interval 30
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" |
+            jq -e '[.jobs[] | select(.conclusion=="success") | .name] as $passed |
+              ($passed | index("Verify production fixture cleanup") != null) and
+              all(["linux","macos","windows"][]; . as $lane |
+                any($passed[]; startswith("Prove the packaged CLI against production ("+$lane+",")))'
+      - name: Promote the tested key and retire its predecessor
+        if: success() && steps.prepare.outputs.version != ''
+        env:
+          ROTATION_VERSION: ${{ steps.prepare.outputs.version }}
+        run: python3 scripts/cli-journey-key.py commit

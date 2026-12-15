@@ -5,8 +5,7 @@ on:
     workflows: [Release Please]
     types: [completed]
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   cleanup:
@@ -18,6 +17,9 @@ jobs:
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.repository.full_name == github.repository &&
       github.event.workflow_run.head_repository.full_name == github.repository
+    permissions:
+      contents: read
+      id-token: write
     environment: cli-production
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -26,9 +28,17 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Read the production CI credential
+        id: authority
+        env:
+          JOURNEY_ROLE: ${{ vars.CLI_JOURNEY_READER }}
+          EXPECTED_OWNER: ${{ secrets.QURL_JOURNEY_OWNER_ID }}
+          BOOTSTRAP_KEY: ${{ secrets.QURL_JOURNEY_API_KEY }}
+        run: |
+          python3 scripts/cli-journey-key.py read
       - name: Reconcile interrupted production fixtures
         env:
-          AUTOMATION_API_KEY: ${{ secrets.QURL_JOURNEY_API_KEY }}
+          AUTOMATION_API_KEY: ${{ steps.authority.outputs.key }}
           QURL_PRODUCTION_OWNER_ID: ${{ secrets.QURL_JOURNEY_OWNER_ID }}
           SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
           SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
