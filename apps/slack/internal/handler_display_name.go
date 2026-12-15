@@ -50,7 +50,7 @@ func parseDisplayNameID(tok string) (id, userMsg string) {
 		return "", "Missing qURL Connector id.\n\n" + displayNameUsage
 	}
 	if !tunnelSlugPattern.MatchString(id) {
-		return "", fmt.Sprintf("`%s` isn't a valid qURL Connector id. Run `/qurl list` to see your qURL Connector ids, then retry.\n\n%s", echoText(id), displayNameUsage)
+		return "", fmt.Sprintf("%s isn't a valid qURL Connector id. Run `/qurl list` to see your qURL Connector ids, then retry.\n\n%s", inlineCode(echoText(id)), displayNameUsage)
 	}
 	return id, ""
 }
@@ -413,7 +413,7 @@ func (h *Handler) resolveActiveTunnelByResourceID(ctx context.Context, log *slog
 		seen = true
 		if r.Type != client.ResourceTypeTunnel {
 			log.Info("display-name: channel alias points at non-tunnel resource", "team_id", teamID, "id", id, "resource_id", resourceID, "resource_type", r.Type)
-			return nil, fmt.Sprintf("%s is an alias in this channel, but Display Names apply only to qURL Connectors, not URL resources. Run `/qurl list` to see active connectors.", inlineCode(id))
+			return nil, inlineCode(id) + " is an alias in this channel, but Display Names apply only to qURL Connectors, not URL resources. Run `/qurl list` to see active connectors."
 		}
 		if r.Status == client.StatusActive {
 			return r, ""

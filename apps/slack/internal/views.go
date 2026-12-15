@@ -201,8 +201,8 @@ func SetAliasRebindModal(aliasName, oldTarget, newTarget string) ([]byte, error)
 		blockKitFieldPrivateMetadata: string(meta),
 		blockKitFieldBlocks: []any{
 			sectionBlock(fmt.Sprintf("Alias `$%s` is already bound.", escapeMrkdwnCode(aliasName))),
-			sectionBlock(fmt.Sprintf("*Current target:* %s", inlineCode(escapeMrkdwnCode(oldTarget)))),
-			sectionBlock(fmt.Sprintf("*New target:* %s", inlineCode(escapeMrkdwnCode(newTarget)))),
+			sectionBlock("*Current target:* " + inlineCode(escapeMrkdwnCode(oldTarget))),
+			sectionBlock("*New target:* " + inlineCode(escapeMrkdwnCode(newTarget))),
 			contextBlock("This action overwrites the existing binding for everyone in the workspace."),
 		},
 	}
