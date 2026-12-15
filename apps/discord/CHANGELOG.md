@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.10](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.9...discord-v0.2.10) (2026-12-15)
+
+
+### Bug Fixes
+
+* **discord:** select the tunnel owner for detect mints and receipts ([#2191](https://github.com/layervai/qurl-integrations/issues/2191)) ([03b63e4](https://github.com/layervai/qurl-integrations/commit/03b63e42101813d9c3fedc50073e22872a623c3a))
+
 ## [0.2.9](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.8...discord-v0.2.9) (2026-12-15)
 
 
