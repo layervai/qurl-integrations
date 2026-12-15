@@ -290,8 +290,11 @@ func openerConfig(d *qurl.Deployment) (qurl.Config, error) {
 func classifyAccessError(err error) error {
 	var deny *qurl.ServerDenyError
 	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return err
+	// Keep SDK diagnostics out of the CLI when resolution was interrupted.
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
 	case errors.Is(err, ErrAccessNotConfigured):
 		// Already classified by enter/openerConfig.
 		return err

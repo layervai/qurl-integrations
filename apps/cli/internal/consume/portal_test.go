@@ -306,6 +306,9 @@ func TestClassifyAccessError(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			got := classifyAccessError(tc.in)
+			if errors.Is(got, qurl.ErrShortLink) {
+				t.Fatal("SDK short link diagnostics escaped classification")
+			}
 			if !errors.Is(got, tc.want) {
 				t.Errorf("classifyAccessError(%v) = %v, want %v", tc.in, got, tc.want)
 			}
