@@ -723,6 +723,9 @@ describe('invalidStateSecretValues', () => {
 });
 
 describe('missingDetectCommandKeys', () => {
+  it.each(['', 'PLACEHOLDER', ' padded '])('rejects an invalid owner override instead of using the bot key (%s)', value => {
+    expect(missingDetectCommandKeys({ ...ready, DETECT_QURL_API_KEY: value })).toEqual(['DETECT_QURL_API_KEY']);
+  });
   const ready = { DETECT_COMMAND_ENABLED: true, QURL_API_KEY: 'lv_live_synthetic_detect', DETECT_TUNNEL_SLUG: 'detect-fixture' };
   test('disabled detect adds no requirement', () => {
     expect(missingDetectCommandKeys({})).toEqual([]);

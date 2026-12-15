@@ -35,6 +35,14 @@ beforeEach(() => {
   mockOpen.mockReset().mockReturnValue(opener);
   detect = require('../src/connector').detectWatermark;
 });
+it('uses the tunnel owner for detection without changing the bot identity', async () => {
+  const config = require('../src/config');
+  config.DETECT_QURL_API_KEY = 'owner-key';
+  await detect(Buffer.from('image'), { guildId });
+  expect(require('@layervai/qurl').QURLClient).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'owner-key' }));
+  expect(config.QURL_API_KEY).toBe('bot-key');
+});
+
 it('mints the exact guild path and sends no API key or guild header', async () => {
   await expect(detect(Buffer.from('image'), { guildId, contentType: 'image/png' })).resolves.toEqual(result);
   expect(require('@layervai/qurl').QURLClient).toHaveBeenCalledWith(expect.objectContaining({
