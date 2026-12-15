@@ -42,8 +42,9 @@ name: Release Please
 #
 # Failure/recovery semantics: until every verification succeeds, the tag and a
 # draft GitHub Release exist but no new CLI release is public and the Homebrew
-# tap stays on its prior version. Recover with "Re-run failed jobs" on the
-# failed run. To repair an already-public release, first run cli.yml from main
+# tap stays on its prior version. Re-run all jobs to regenerate attempt-specific artifacts,
+# or dispatch a new continuation with the same exact inputs.
+# To repair an already-public release, first run cli.yml from main
 # for the exact tag, then dispatch this workflow with the tag and exact passing
 # run identity. Asset re-uploads are idempotent
 # (release.replace_existing_artifacts in .goreleaser.yml).
@@ -489,7 +490,7 @@ jobs:
       # is below its minimum version, and the note's command downloads the
       # served skill. This holds the ship order: skill first, then the CLI
       # that needs it. It runs before GoReleaser so a failure uploads
-      # nothing; serve the newer skill, then use "Re-run failed jobs". The
+      # nothing; serve the newer skill, then re-run all jobs. The
       # check asks a cache to revalidate its copy but does not depend on it:
       # if the run still reads the old skill, so do users, and it is right
       # to wait and run again.
@@ -871,7 +872,7 @@ jobs:
             echo ""
             echo "The artifact job did not finish. \`${CLI_TAG}\` remains a draft and the Homebrew tap stays on its prior version."
             echo ""
-            echo "Recovery: fix the cause and use **Re-run failed jobs**. For a new recovery run, first pass cli.yml for this exact tag, then dispatch this workflow from main with the tag and exact passing run ID and attempt. Re-uploads are idempotent."
+            echo "Recovery: fix the cause and use **Re-run all jobs** to regenerate attempt-specific artifacts. For a new recovery run, first pass cli.yml for this exact tag, then dispatch this workflow from main with the tag and exact passing run ID and attempt. Re-uploads are idempotent."
           } >> "$GITHUB_STEP_SUMMARY"
 
   validate-homebrew-cask:
