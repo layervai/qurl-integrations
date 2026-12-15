@@ -1,9 +1,10 @@
 
 const fs = require('fs');
 const path = require('path');
-const parser = require('@babel/parser');
+let parser;
 let traverse;
 beforeAll(async () => {
+  parser = await import('@babel/parser');
   ({ default: traverse } = await import('@babel/traverse'));
 });
 
