@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/layervai/qurl-go/qurl"
@@ -26,6 +27,8 @@ func TestNeedsAccessGrant(t *testing.T) {
 		link string
 		want bool
 	}{
+		"short credential":                     {"https://qurl.link/#s1." + strings.Repeat("A", 43), true},
+		"malformed short credential":           {"https://qurl.link/#s1.bad", true},
 		"fragment credential":                  {"https://qurl.link/#qv2t1.1.1.1.AQ.AQ.AQ", true},
 		"fragment credential with path":        {"https://qurl.link/portal#qv2t1.1.1.1.AQ.AQ.AQ", true},
 		"fragment credential on direct host":   {"https://downloads.example/file.bin#qv2t1.1.1.1.AQ.AQ.AQ", true},
@@ -276,30 +279,36 @@ func TestClassifyAccessError(t *testing.T) {
 		in   error
 		want error
 	}{
-		"already classified":     {ErrAccessNotConfigured, ErrAccessNotConfigured},
-		"sdk not configured":     {qurl.ErrNotConfigured, ErrAccessNotConfigured},
-		"unknown kid":            {qurl.ErrUnknownKID, ErrAccessSettingsMismatch},
-		"unsupported CRID":       {qurl.ErrUnsupportedCRIDVersion, ErrUnsupportedCRIDVersion},
-		"CRID mismatch":          {qurl.ErrCRIDMismatch, ErrLinkVerification},
-		"missing CRID":           {qurl.ErrNoCRID, ErrLinkVerification},
-		"disallowed endpoint":    {qurl.ErrRelayURL, ErrAccessSettingsMismatch},
-		"bad signature":          {qurl.ErrSignature, ErrLinkVerification},
-		"strict parse":           {qurl.ErrStrictParse, ErrLinkVerification},
-		"bad shape":              {qurl.ErrFragment, ErrLinkVerification},
-		"bad encoding":           {qurl.ErrEncoding, ErrLinkVerification},
-		"bad key length":         {qurl.ErrKeyLength, ErrLinkVerification},
-		"platform deny":          {&qurl.ServerDenyError{ErrCode: "7"}, ErrAccessDenied},
-		"platform busy":          {qurl.ErrServerOverloaded, ErrAccessBusy},
-		"temporary AC failure":   {&qurl.ServerDenyError{ErrCode: "52005"}, ErrAccessBusy},
-		"AC authority not ready": {&qurl.ServerDenyError{ErrCode: "52028"}, ErrAccessBusy},
-		"expired access session": {&qurl.ServerDenyError{ErrCode: "52024"}, ErrAccessDenied},
-		"context canceled":       {context.Canceled, context.Canceled},
-		"other":                  {passthrough, passthrough},
+		"already classified":      {ErrAccessNotConfigured, ErrAccessNotConfigured},
+		"sdk not configured":      {qurl.ErrNotConfigured, ErrAccessNotConfigured},
+		"unknown kid":             {qurl.ErrUnknownKID, ErrAccessSettingsMismatch},
+		"unsupported CRID":        {qurl.ErrUnsupportedCRIDVersion, ErrUnsupportedCRIDVersion},
+		"CRID mismatch":           {qurl.ErrCRIDMismatch, ErrLinkVerification},
+		"missing CRID":            {qurl.ErrNoCRID, ErrLinkVerification},
+		"disallowed endpoint":     {qurl.ErrRelayURL, ErrAccessSettingsMismatch},
+		"bad signature":           {qurl.ErrSignature, ErrLinkVerification},
+		"short link verification": {qurl.ErrShortLink, ErrLinkVerification},
+		"strict parse":            {qurl.ErrStrictParse, ErrLinkVerification},
+		"bad shape":               {qurl.ErrFragment, ErrLinkVerification},
+		"bad encoding":            {qurl.ErrEncoding, ErrLinkVerification},
+		"bad key length":          {qurl.ErrKeyLength, ErrLinkVerification},
+		"platform deny":           {&qurl.ServerDenyError{ErrCode: "7"}, ErrAccessDenied},
+		"platform busy":           {qurl.ErrServerOverloaded, ErrAccessBusy},
+		"temporary AC failure":    {&qurl.ServerDenyError{ErrCode: "52005"}, ErrAccessBusy},
+		"AC authority not ready":  {&qurl.ServerDenyError{ErrCode: "52028"}, ErrAccessBusy},
+		"expired access session":  {&qurl.ServerDenyError{ErrCode: "52024"}, ErrAccessDenied},
+		"context canceled":        {context.Canceled, context.Canceled},
+		"short link canceled":     {errors.Join(qurl.ErrShortLink, context.Canceled), context.Canceled},
+		"short link deadline":     {errors.Join(qurl.ErrShortLink, context.DeadlineExceeded), context.DeadlineExceeded},
+		"other":                   {passthrough, passthrough},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			got := classifyAccessError(tc.in)
+			if errors.Is(got, qurl.ErrShortLink) {
+				t.Fatal("SDK short link diagnostics escaped classification")
+			}
 			if !errors.Is(got, tc.want) {
 				t.Errorf("classifyAccessError(%v) = %v, want %v", tc.in, got, tc.want)
 			}
