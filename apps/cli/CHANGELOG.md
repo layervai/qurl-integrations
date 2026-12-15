@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.9.4](https://github.com/layervai/qurl-integrations/compare/v4.9.3...v4.9.4) (2026-12-15)
+
+
+### Bug Fixes
+
+* **cli:** verify short link routing with qurl-go v0.32.0 ([#2187](https://github.com/layervai/qurl-integrations/issues/2187)) ([0ce2ccb](https://github.com/layervai/qurl-integrations/commit/0ce2ccb877fc4d3684457118fdba17d4f202fbd4))
+
 ## [4.9.3](https://github.com/layervai/qurl-integrations/compare/v4.9.2...v4.9.3) (2026-12-15)
 
 
