@@ -14,7 +14,7 @@ fmt:
 
 # Pinned so local runs match CI exactly. internal/ciworkflows/linter_pin_test.go
 # checks every workflow pin and the pre-commit hook against this version.
-GOLANGCI_LINT_VERSION := v2.12.2
+GOLANGCI_LINT_VERSION := v2.15.0
 
 lint:
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run --timeout=5m ./...
