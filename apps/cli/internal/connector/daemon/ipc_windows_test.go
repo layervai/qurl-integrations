@@ -114,7 +114,7 @@ func TestWindowsDaemonPipeUnicodeScalarContract(t *testing.T) {
 		if code >= 0xd800 && code <= 0xdfff {
 			continue
 		}
-		_, _ = digest.Write([]byte(string(unicode.ToLower(code))))
+		_, _ = digest.Write([]byte(string(windowsPipeLower(code))))
 	}
 	// Mirrors Desktop's exhaustive scalar test, not the current Go table.
 	const want = "137590953b837f1ec8b7c02b3a0425d0789df789a59ad256e7a63416f9fc4c11"

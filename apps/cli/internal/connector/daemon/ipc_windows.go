@@ -11,6 +11,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
@@ -95,9 +96,23 @@ func isUnavailableIPCError(err error) bool {
 }
 
 func windowsDaemonPipeName(path string) string {
-	canonical := strings.ToLower(filepath.Clean(path))
+	canonical := strings.Map(windowsPipeLower, filepath.Clean(path))
 	digest := sha256.Sum256([]byte(canonical))
 	return windowsDaemonPipePrefix + hex.EncodeToString(digest[:])
+}
+
+// Desktop and existing daemons use Unicode 15 simple lowercase for pipe names.
+// Keep letters that acquired lowercase mappings in Unicode 16 and 17 unchanged.
+// The exhaustive scalar digest test catches future changes to Go's tables.
+func windowsPipeLower(r rune) rune {
+	switch r {
+	case 0x1C89, 0xA7CB, 0xA7CC, 0xA7CE, 0xA7D2, 0xA7D4, 0xA7DA, 0xA7DC:
+		return r
+	}
+	if (r >= 0x10D50 && r <= 0x10D65) || (r >= 0x16EA0 && r <= 0x16EB8) {
+		return r
+	}
+	return unicode.ToLower(r)
 }
 
 func currentWindowsIPCSecurityDescriptor() (string, error) {
