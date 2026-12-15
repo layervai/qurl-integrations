@@ -169,7 +169,7 @@ func appendSlackReference(message, requestID string) string {
 	if requestID == "" {
 		return message
 	}
-	return fmt.Sprintf("%s (Reference: `%s`)", message, requestID)
+	return fmt.Sprintf("%s (Reference: %s)", message, inlineCode(requestID))
 }
 
 func rateLimitMessage(retry time.Duration, requestID string) string {

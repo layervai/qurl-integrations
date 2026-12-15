@@ -2,6 +2,8 @@
 
 # Run the compiler natively; TARGETOS/TARGETARCH below select the output.
 FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS build
+# Pin the compiler independently of the base image. Go verifies it via sumdb.
+ENV GOTOOLCHAIN=go1.27.5
 
 WORKDIR /src
 COPY go.mod go.sum ./
