@@ -129,6 +129,17 @@ test('a failed revoke stays tracked for the sweep to retry', async () => {
   expect(revokeLinkMock).toHaveBeenCalledTimes(1);
 });
 
+test('viewer cleanup uses the connector key only for the minted child', async () => {
+  const child = jest.mocked(qurl.revokeChild);
+  child.mockReset().mockResolvedValue(undefined);
+  const tracked = trackedQurlResources(env, 'viewer-owner');
+  tracked.track('source');
+  tracked.trackChild('q_view');
+  await tracked.revokeAll();
+  expect(child).toHaveBeenCalledWith(env.MINT_API_URL, 'viewer-owner', 'q_view', undefined, expect.any(Object));
+  expect(revokeLinkMock).toHaveBeenCalledWith(env.MINT_API_URL, env.QURL_API_KEY, 'source', expect.any(Object));
+});
+
 test('child cleanup deduplicates, continues on failure, fails the hook and retains only failures', async () => {
   const childMock = qurl.revokeChild as jest.MockedFunction<typeof qurl.revokeChild>;
   childMock.mockReset();

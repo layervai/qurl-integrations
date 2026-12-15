@@ -69,7 +69,7 @@ const env = loadEnv();
 // can't strand the resource past cleanup (previously this file revoked
 // only inline, leaking to TTL on a mid-test failure). In-test revokes go
 // through tracked.revoke so the assertion stays while the ledger syncs.
-const tracked = trackedQurlResources(env);
+const tracked = trackedQurlResources(env, process.env.QURL_VIEWER_CLEANUP_KEY);
 
 beforeAll(() => checkOwnershipConfig());
 
