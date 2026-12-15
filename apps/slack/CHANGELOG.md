@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.6](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.5...slack-v0.6.6) (2026-12-15)
+
+
+### Bug Fixes
+
+* **cli:** use Connector v0.14.10 for ML-DSA certificate verification ([#2182](https://github.com/layervai/qurl-integrations/issues/2182)) ([a3d894b](https://github.com/layervai/qurl-integrations/commit/a3d894be05582ff1a13fe2ece9133ebd8677c94c))
+
 ## [0.6.5](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.4...slack-v0.6.5) (2026-12-15)
 
 
