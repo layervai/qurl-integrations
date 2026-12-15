@@ -90,7 +90,9 @@ async function main() {
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
     'base64',
   );
-  for (const name of ['QURL_OWNERSHIP_VERIFIER', 'QURL_OWNERSHIP_RECEIPTS', 'QURL_PUBLIC_CONFIG_URL', 'QURL_ENDPOINT', 'QURL_API_KEY']) {
+  const ownerKey = process.env.DETECT_QURL_API_KEY ?? process.env.QURL_API_KEY;
+  assert.ok(ownerKey, 'Missing detect owner key');
+  for (const name of ['QURL_OWNERSHIP_VERIFIER', 'QURL_OWNERSHIP_RECEIPTS', 'QURL_PUBLIC_CONFIG_URL', 'QURL_ENDPOINT']) {
     assert.ok(process.env[name], `Missing ${name}`);
   }
   const config = require('../src/config');
@@ -108,7 +110,7 @@ async function main() {
   });
   assert.ok(!checked.error && checked.status === 0, 'ownership trust unavailable');
   const me = await fetch(new URL('/v1/me', endpoint), {
-    headers: { Authorization: `Bearer ${process.env.QURL_API_KEY}` }, redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: { Authorization: `Bearer ${ownerKey}` }, redirect: 'error', signal: AbortSignal.timeout(10000),
   });
   assert.ok(me.ok, 'ownership owner read failed');
   // TODO(upstream-contract): qurl-service GET /v1/me returns data.owner_id.

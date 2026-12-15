@@ -540,6 +540,8 @@ module.exports = {
   // absent from prodRequired(). The separate production webhook gate requires
   // QURL_API_KEY when QURL_WEBHOOK_SECRET is set, for default-owner discovery.
   QURL_API_KEY: process.env.QURL_API_KEY,
+  // Separate tunnel owner. Only single-owner deployments should omit this.
+  DETECT_QURL_API_KEY: process.env.DETECT_QURL_API_KEY,
   QURL_ENDPOINT: process.env.QURL_ENDPOINT
     || (process.env.NODE_ENV === 'production' ? 'https://api.layerv.ai' : 'http://localhost:8080'),
 
@@ -548,7 +550,7 @@ module.exports = {
   // a resource_id (`GET /resources?slug=…`), then self-mints a FRESH ephemeral
   // qURL on it (`POST /resources/{id}/qurls`) and resolves that — the NHP knock
   // for the bot's current IP — immediately before each /api/detect POST. No
-  // pre-seeded access token: the bot mints per call with its own QURL_API_KEY.
+  // pre-seeded access token: the bot mints per call with the tunnel owner key.
   // A plain NON-secret env (e.g. `detect-sandbox` / `detect-prod`), read
   // trimmed; no default. When unset, /qurl detect surfaces a clear
   // configured-error (resolveDetectTarget throws) rather than silently failing.

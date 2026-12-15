@@ -1037,7 +1037,7 @@ function getQurlClient() {
     // the detect POST's 60s; the retry worst case stays inside
     // Discord's 15-min deferred-interaction window.
     _qurlClient = new QURLClient({
-      apiKey: config.QURL_API_KEY,
+      apiKey: config.DETECT_QURL_API_KEY ?? config.QURL_API_KEY,
       baseUrl: config.QURL_ENDPOINT,
       timeout: 30000,
       maxRetries: 3,
@@ -1290,7 +1290,7 @@ async function resolveDetectTarget(guildId) {
 
 /** Recover attribution through an exact, signed external guild path. */
 async function detectWatermark(imageBytes, { guildId, contentType } = {}) {
-  if (!config.QURL_API_KEY) throw new Error('QURL_API_KEY is not configured');
+  if (!(config.DETECT_QURL_API_KEY ?? config.QURL_API_KEY)) throw new Error('QURL_API_KEY is not configured');
   // TODO(upstream-contract): Discord snowflakes are canonical 17–20 digit strings.
   if (typeof guildId !== 'string' || !/^[0-9]{17,20}$/.test(guildId)) {
     throw new Error('detectWatermark requires a valid Discord guild id');
