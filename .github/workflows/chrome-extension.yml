@@ -70,7 +70,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Keep the lint, syntax, and test steps aligned with Makefile's
       # check-chrome-extension target; CI alone adds the release package.
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: apps/chrome-extension/.nvmrc
           cache: npm
@@ -105,7 +105,7 @@ jobs:
             echo "::error::chrome-extension / build and test concluded ${CHROME_BUILD_RESULT:-<empty>}"
             exit 1
           fi
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Edge builds shared source, so its Node version comes from there too.
           node-version-file: apps/chrome-extension/.nvmrc
