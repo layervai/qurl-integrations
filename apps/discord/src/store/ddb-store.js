@@ -35,7 +35,6 @@ const {
   QueryCommand,
   ScanCommand,
   BatchGetCommand,
-  BatchWriteCommand,
   TransactWriteCommand,
 } = require('@aws-sdk/lib-dynamodb');
 
@@ -355,58 +354,23 @@ async function recordQURLSendBatch(sends, options = {}) {
   // values, fragmenting the GSI ordering and making a single send
   // look like several distinct events to consumers.
   const now = nowIso();
-  const requireSendConfigUnrevoked = options.requireSendConfigUnrevoked === true;
+  const initialSend = options.initialSend === true;
   const maxRecipients = options.maxRecipients;
-  if (maxRecipients !== undefined && (!requireSendConfigUnrevoked || !Number.isSafeInteger(maxRecipients) || maxRecipients < 1)) {
+  if (maxRecipients !== undefined && (initialSend || options.requireSendConfigUnrevoked !== true || !Number.isSafeInteger(maxRecipients) || maxRecipients < 1)) {
     throw new Error('maxRecipients requires a positive safe integer and a guarded send');
   }
 
-  if (!requireSendConfigUnrevoked) {
-    // Default path for initial sends: keep the cheaper BatchWriteItem flow.
-    // Add Recipients is the only caller with a persisted config row that can
-    // be revoked between read and write, so it opts into the guarded
-    // transaction path below.
-    const CHUNK = 25;
-    for (let i = 0; i < sends.length; i += CHUNK) {
-      const slice = sends.slice(i, i + CHUNK);
-      let requestItems = {
-        [TABLES.qurl_sends]: slice.map(s => ({ PutRequest: { Item: qurlSendBatchItem(s, now) } })),
-      };
-      for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-        const res = await ddb.send(new BatchWriteCommand({ RequestItems: requestItems }));
-        const unprocessed = res.UnprocessedItems || {};
-        const remaining = unprocessed[TABLES.qurl_sends];
-        if (!remaining || remaining.length === 0) break;
-        if (attempt === MAX_RETRIES) {
-          // All attempts exhausted — fail loud rather than silently
-          // dropping recipients. Caller's retry policy (workflow-level)
-          // decides whether to re-invoke the originating send command.
-          throw new Error(`recordQURLSendBatch: ${remaining.length} unprocessed items after ${MAX_RETRIES + 1} attempts`);
-        }
-        // Exponential backoff: 50ms, 100ms, 200ms, 400ms, 800ms.
-        // `.unref()`-equivalent for Promise sleep isn't needed; the
-        // await keeps the event loop moving.
-        await new Promise(resolve => setTimeout(resolve, 50 * Math.pow(2, attempt)));
-        requestItems = unprocessed;
-      }
-    }
-    return;
-  }
-
-  // Add Recipients uses one TransactWriteItems call so recipient-row Put(s)
-  // are atomically guarded by the send config row's revoking/revoked state. This
-  // keeps the extra transaction cost scoped to the path that has the post-read
-  // revoke race: if a revoke wins and sets revoking_at before this transaction
-  // commits, none of the newly minted recipient rows land. The Add Recipients
-  // UI caps at Discord's 25-select limit today, so this should stay far below
-  // the 100-action transaction cap. If a future caller exceeds the cap, fail
-  // before any DDB write instead of partially committing earlier chunks.
-  if (!ddbSendConfigGuardFitsTransaction(sends)) {
+  // Add Recipients stays one atomic transaction. Large initial sends use
+  // bounded transactions; every chunk shares the same revoke barrier.
+  if (!initialSend && !ddbSendConfigGuardFitsTransaction(sends)) {
     throw new Error(`recordQURLSendBatch: guarded batch exceeds TransactWriteItems action limit (${ddbSendConfigGuardActionCount(sends)} > ${DDB_TRANSACTION_MAX_ACTIONS})`);
   }
 
   const senderMap = new Map();
   for (const send of sends) {
+    if (typeof send.sendId !== 'string' || !send.sendId.trim() || !hasSenderIdentity(send.senderDiscordId)) {
+      throw new TypeError('recordQURLSendBatch: send ID and sender identity must be nonempty strings');
+    }
     const existingSender = senderMap.get(send.sendId);
     if (existingSender !== undefined && existingSender !== send.senderDiscordId) {
       throw new Error(`recordQURLSendBatch: conflicting sender_discord_id for send_id ${send.sendId}`);
@@ -414,69 +378,81 @@ async function recordQURLSendBatch(sends, options = {}) {
     senderMap.set(send.sendId, send.senderDiscordId);
   }
 
-  const sendIds = [...senderMap.keys()];
-  const recipientAdds = new Map(sendIds.map(id => [id, sends.filter(row => row.sendId === id).length]));
+  if (initialSend && senderMap.size !== 1) {
+    throw new Error('recordQURLSendBatch: an initial batch must belong to one send');
+  }
+  const recipientAdds = new Map([...senderMap.keys()].map(id => [id, sends.filter(row => row.sendId === id).length]));
   if (maxRecipients !== undefined) {
-    for (const sendId of sendIds) {
+    for (const sendId of senderMap.keys()) {
       const count = await ensureSendRecipientCount(sendId, senderMap.get(sendId), maxRecipients);
       if (count > maxRecipients - recipientAdds.get(sendId)) throw new SendRecipientLimitError(sendId, maxRecipients, count);
     }
   }
-  // Keep config guards before Puts. The cancellation-reason parser above
-  // relies on this guard-first order to map ConditionalCheckFailed reasons
-  // back to the send ids that lost the revoke/delete/sender-mismatch race.
-  const TransactItems = [
-    ...sendIds.map(sendId => {
-      const guard = {
-        TableName: TABLES.qurl_send_configs, Key: { send_id: sendId },
-        ConditionExpression: 'sender_discord_id = :sender AND attribute_not_exists(revoking_at) AND attribute_not_exists(revoked_at)',
-        ExpressionAttributeValues: { ':sender': senderMap.get(sendId) },
-      };
-      if (maxRecipients === undefined) return { ConditionCheck: guard };
-      return { Update: {
-        ...guard, UpdateExpression: 'ADD recipient_count :adding',
-        ConditionExpression: 'sender_discord_id = :sender AND attribute_not_exists(revoking_at) AND attribute_not_exists(revoked_at) AND recipient_count <= :remaining',
-        ExpressionAttributeValues: { ...guard.ExpressionAttributeValues,
-          ':adding': recipientAdds.get(sendId), ':remaining': maxRecipients - recipientAdds.get(sendId) },
-      } };
-    }),
-    ...sends.map(s => ({
-      Put: {
+  const chunkSize = initialSend ? DDB_TRANSACTION_MAX_ACTIONS - 1 : sends.length;
+  for (let offset = 0; offset < sends.length; offset += chunkSize) {
+    const batch = sends.slice(offset, offset + chunkSize);
+    const sendIds = [...new Set(batch.map(send => send.sendId))];
+    const finishInitial = initialSend && offset + batch.length === sends.length;
+    // The final guarded write clears preparation in the same transaction as
+    // its recipient rows. Earlier failures leave Add Recipients blocked.
+    // Keep config guards before Puts: cancellation reasons are positional,
+    // including the final initial Update guard.
+    const TransactItems = [
+      ...sendIds.map(sendId => {
+        const guard = {
+          TableName: TABLES.qurl_send_configs,
+          Key: { send_id: sendId },
+          ...(initialSend
+            ? { ConditionExpression: 'sender_discord_id = :sender AND attribute_not_exists(revoking_at) AND attribute_not_exists(revoked_at) AND attribute_not_exists(revoke_acknowledged_at) AND initial_persistence_pending = :pending' }
+            : { ConditionExpression: 'sender_discord_id = :sender AND attribute_not_exists(revoking_at) AND attribute_not_exists(revoked_at) AND attribute_not_exists(revoke_acknowledged_at) AND attribute_not_exists(initial_persistence_pending)' }),
+          ExpressionAttributeValues: { ':sender': senderMap.get(sendId), ...(initialSend ? { ':pending': true } : {}) },
+        };
+        if (maxRecipients !== undefined) return { Update: {
+          ...guard, UpdateExpression: 'ADD recipient_count :adding',
+          ConditionExpression: 'sender_discord_id = :sender AND attribute_not_exists(revoking_at) AND attribute_not_exists(revoked_at) AND attribute_not_exists(revoke_acknowledged_at) AND attribute_not_exists(initial_persistence_pending) AND recipient_count <= :remaining',
+          ExpressionAttributeValues: { ...guard.ExpressionAttributeValues,
+            ':adding': recipientAdds.get(sendId), ':remaining': maxRecipients - recipientAdds.get(sendId) },
+        } };
+        return finishInitial
+          ? { Update: { ...guard, UpdateExpression: 'REMOVE initial_persistence_pending' } }
+          : { ConditionCheck: guard };
+      }),
+      ...batch.map(send => ({ Put: {
         TableName: TABLES.qurl_sends,
-        Item: qurlSendBatchItem(s, now),
+        Item: qurlSendBatchItem(send, now),
         ...(maxRecipients === undefined ? {} : { ConditionExpression: 'attribute_not_exists(recipient_discord_id)' }),
-      },
-    })),
-  ];
-  const ClientRequestToken = crypto.randomUUID();
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    try {
-      await ddb.send(new TransactWriteCommand({ TransactItems, ClientRequestToken }));
-      break;
-    } catch (err) {
-      // Fail closed before considering retries: a ConditionCheck failure on
-      // the config guard means revoked/deleted/sender-mismatch state won the
-      // race, even if other transaction items also report transient reasons.
-      if (transactionGuardConditionFailed(err, sendIds.length)) {
-        const failed = transactionConditionFailedSendIds(err, sendIds);
-        if (maxRecipients !== undefined) {
-          for (const sendId of failed) {
-            const count = await readSendRecipientCount(sendId, senderMap.get(sendId), AbortSignal.timeout(3000));
-            if (count === undefined) throw new Error('Send recipient capacity could not be confirmed');
-            if (count > maxRecipients - recipientAdds.get(sendId)) throw new SendRecipientLimitError(sendId, maxRecipients, count);
+      } })),
+    ];
+    const ClientRequestToken = crypto.randomUUID();
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      try {
+        await ddb.send(new TransactWriteCommand({ TransactItems, ClientRequestToken }));
+        break;
+      } catch (err) {
+        // Fail closed before considering retries: a ConditionCheck failure on
+        // the config guard means revoked/deleted/sender-mismatch state won the
+        // race, even if other transaction items also report transient reasons.
+        if (transactionGuardConditionFailed(err, sendIds.length)) {
+          const failed = transactionConditionFailedSendIds(err, sendIds);
+          if (maxRecipients !== undefined) {
+            for (const sendId of failed) {
+              const count = await readSendRecipientCount(sendId, senderMap.get(sendId), AbortSignal.timeout(3000));
+              if (count === undefined) throw new Error('Send recipient capacity could not be confirmed');
+              if (count > maxRecipients - recipientAdds.get(sendId)) throw new SendRecipientLimitError(sendId, maxRecipients, count);
+            }
           }
+          throw new SendConfigRevokedError(failed);
         }
-        throw new SendConfigRevokedError(failed);
+        if (maxRecipients !== undefined && err?.name === 'TransactionCanceledException'
+            && err.CancellationReasons?.slice(sendIds.length).some(reason => reason?.Code === 'ConditionalCheckFailed')) {
+          throw Object.assign(new Error('A selected recipient already belongs to this send'), { code: 'SEND_RECIPIENT_EXISTS' });
+        }
+        if (attempt < MAX_RETRIES && transactionWriteRetryable(err)) {
+          await new Promise(resolve => setTimeout(resolve, 50 * Math.pow(2, attempt)));
+          continue;
+        }
+        throw err;
       }
-      if (maxRecipients !== undefined && err?.name === 'TransactionCanceledException'
-          && err.CancellationReasons?.slice(sendIds.length).some(reason => reason?.Code === 'ConditionalCheckFailed')) {
-        throw Object.assign(new Error('A selected recipient already belongs to this send'), { code: 'SEND_RECIPIENT_EXISTS' });
-      }
-      if (attempt < MAX_RETRIES && transactionWriteRetryable(err)) {
-        await new Promise(resolve => setTimeout(resolve, 50 * Math.pow(2, attempt)));
-        continue;
-      }
-      throw err;
     }
   }
 }
@@ -1160,13 +1136,13 @@ async function markSendRevoked(sendId, senderDiscordId, { signal } = {}) {
 async function saveSendConfig({
   sendId, senderDiscordId, resourceType, connectorResourceId, actualUrl,
   expiresIn, personalMessage, locationName, attachmentName,
-  attachmentContentType, attachmentUrl, selfDestructSeconds, recipientCount,
+  attachmentContentType, attachmentUrl, selfDestructSeconds, recipientCount, initialSend = false,
 }) {
   if (recipientCount !== undefined && (!Number.isSafeInteger(recipientCount) || recipientCount < 0)) {
     throw new Error('recipientCount must be a non-negative safe integer');
   }
   const encryptedUrl = attachmentUrl ? encryptOrPlaintext(attachmentUrl) : null;
-  await ddb.send(new PutCommand({
+  const write = {
     TableName: TABLES.qurl_send_configs,
     // A replay must not reset capacity or remove a revoke barrier.
     ConditionExpression: 'attribute_not_exists(send_id)',
@@ -1189,9 +1165,20 @@ async function saveSendConfig({
       // SEPARATELY by saveSendConfirmState AFTER the initial editReply —
       // saveSendConfig runs earlier (before the token / confirmMsg /
       // delivered exist), so it deliberately carries none of those fields.
+      ...(initialSend ? { initial_persistence_pending: true } : {}),
       created_at: nowIso(),
     },
-  }));
+  };
+  if (initialSend) {
+    try {
+      await ddb.send(new TransactWriteCommand({ TransactItems: [{ Put: write }], ClientRequestToken: crypto.randomUUID() }));
+    } catch (err) {
+      if (transactionGuardConditionFailed(err, 1)) err.code = 'INITIAL_SEND_CONFIG_EXISTS';
+      throw err;
+    }
+  } else {
+    await ddb.send(new PutCommand(write));
+  }
 }
 
 async function getSendConfig(sendId, senderDiscordId, { signal } = {}) {

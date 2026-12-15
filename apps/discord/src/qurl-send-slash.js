@@ -1806,6 +1806,16 @@ async function executeSendPipeline(interaction, {
   // callers and the picker happy path.
   recipientMode,
 }) {
+  const params = { apiKey, resourceType, attachment, locationUrl, locationName, recipients, expiresIn, selfDestructSeconds, personalMessage, sendNonce, recipientMode };
+  const prepared = await prepareSendResources(interaction, params);
+  if ('reply' in prepared) return prepared.reply;
+  const send = { ...params, ...prepared };
+  const persisted = await persistSendBatch(interaction, send);
+  if ('reply' in persisted) return persisted.reply;
+  return dispatchAndMonitor(interaction, { ...send, ...persisted });
+}
+
+async function prepareSendResources(interaction, { apiKey, resourceType, attachment, locationUrl, locationName, recipients, expiresIn, selfDestructSeconds, personalMessage, sendNonce }) {
   const confirmationNonce = typeof sendNonce === 'string' && /^[a-f0-9]{16}$/.test(sendNonce)
     ? sendNonce : undefined;
   // Shared cancel-edit for every entry gate. Fire-and-forget — the
@@ -1973,10 +1983,10 @@ async function executeSendPipeline(interaction, {
         logger.warn('File send rejected at slot-claim: concurrency cap reached', {
           activeFileSends, sendId, sendNonce, userId: interaction.user.id,
         });
-        return interaction.editReply({
+        return { reply: interaction.editReply({
           content: 'The bot is processing too many file sends right now. Please try again in a moment.',
           components: [],
-        });
+        }) };
       }
       activeFileSends++;
       fileSendSlotClaimed = true;
@@ -2010,7 +2020,7 @@ async function executeSendPipeline(interaction, {
       if (allLinks.length < recipients.length) {
         logger.error('mintLinks returned fewer links than expected', { expected: recipients.length, got: allLinks.length });
         clearCooldown(interaction.user.id);
-        return interaction.editReply({ content: `Only ${allLinks.length} of ${recipients.length} links could be created. Please try again.` });
+        return { reply: interaction.editReply({ content: `Only ${allLinks.length} of ${recipients.length} links could be created. Please try again.` }) };
       }
 
       qurlLinks = recipients.map((r, i) => ({
@@ -2051,7 +2061,7 @@ async function executeSendPipeline(interaction, {
       if (allLinks.length < recipients.length) {
         logger.error('mintLinks returned fewer links than expected for location', { expected: recipients.length, got: allLinks.length });
         clearCooldown(interaction.user.id);
-        return interaction.editReply({ content: `Only ${allLinks.length} of ${recipients.length} links could be created. Please try again.` });
+        return { reply: interaction.editReply({ content: `Only ${allLinks.length} of ${recipients.length} links could be created. Please try again.` }) };
       }
 
       qurlLinks = recipients.map((r, i) => ({
@@ -2089,14 +2099,14 @@ async function executeSendPipeline(interaction, {
     // the `fileSendSlotClaimed` flag. Dropping the duplicate call here
     // keeps the single-release-path invariant visible at a glance.
     if (resourceType === RESOURCE_TYPES.FILE && error.apiCode === 'upload_too_large') {
-      return interaction.editReply({ content: CONNECTOR_UPLOAD_SIZE_MESSAGE });
+      return { reply: interaction.editReply({ content: CONNECTOR_UPLOAD_SIZE_MESSAGE }) };
     }
     if (error.apiCode === 'quota_exceeded') {
-      return interaction.editReply({
+      return { reply: interaction.editReply({
         content: "Couldn't create links because an account limit was reached. Check your qURL account usage before trying again.",
-      });
+      }) };
     }
-    return interaction.editReply({ content: 'Failed to create links. Please try again.' });
+    return { reply: interaction.editReply({ content: 'Failed to create links. Please try again.' }) };
   } finally {
     // Release the file-concurrency slot as soon as the mint+batch phase is
     // done — we no longer hold the 25 MB buffer past this point.
@@ -2105,9 +2115,33 @@ async function executeSendPipeline(interaction, {
 
   if (qurlLinks.length === 0) {
     clearCooldown(interaction.user.id);
-    return interaction.editReply({ content: 'Failed to create any links. Please try again.' });
+    return { reply: interaction.editReply({ content: 'Failed to create any links. Please try again.' }) };
   }
 
+  return { sendId, qurlLinks, connectorResourceId, confirmationNonce, recipients };
+}
+
+async function persistSendBatch(interaction, { apiKey, resourceType, attachment, locationUrl, locationName, expiresIn, selfDestructSeconds, personalMessage, sendId, qurlLinks, connectorResourceId }) {
+  // Establish the config fence before any recipient row becomes visible.
+  try {
+    await db.saveSendConfig({
+      sendId, senderDiscordId: interaction.user.id, resourceType, connectorResourceId,
+      actualUrl: locationUrl || null, expiresIn, personalMessage, locationName,
+      attachmentName: attachment?.name || null,
+      attachmentContentType: attachment?.contentType || null,
+      attachmentUrl: attachment?.url || null,
+      selfDestructSeconds, recipientCount: qurlLinks.length, initialSend: true,
+    });
+  } catch (err) {
+    const level = err?.code === 'INITIAL_SEND_CONFIG_EXISTS' ? 'info' : 'error';
+    const message = err?.code === 'INITIAL_SEND_CONFIG_EXISTS'
+      ? 'Initial send configuration already exists; no DMs sent'
+      : 'Failed to establish the initial send configuration; no DMs sent';
+    logger[level](message, { sendId, errorName: err?.name, errorCode: err?.code });
+    clearCooldown(interaction.user.id);
+    await cleanupFreshMintedLinks(qurlLinks, apiKey, sendId, { reason: 'initial_persistence', rowsMayHavePersisted: false });
+    return { reply: interaction.editReply({ content: 'Could not prepare this send safely. No DMs were sent. Please try again.', components: [] }) };
+  }
   // Per-link mint expiries were validated before any recipient row is written.
 
   // Persist ALL links to DB BEFORE sending DMs. If the write fails the links
@@ -2142,7 +2176,7 @@ async function executeSendPipeline(interaction, {
       // guildId threaded into the mint above. Non-null here (entry points
       // DM-reject). Sparse write — see recordQURLSendBatch.
       guildId: interaction.guildId,
-    })));
+    })), { initialSend: true });
   } catch (err) {
     // Log only non-secret identifiers so an operator can manually revoke the
     // orphaned qURLs. qurlLink carries its live access token in the fragment
@@ -2152,7 +2186,8 @@ async function executeSendPipeline(interaction, {
     // Scrub err.message even for AWS service exceptions: validation messages
     // can echo offending request values, but contain useful failure details.
     logger.audit(AUDIT_EVENTS.PERSIST_FAILED, { send_id: sendId, link_count: qurlLinks.length });
-    logger.error('recordQURLSendBatch failed; aborting send to keep state consistent', {
+    const level = err?.code === 'SEND_CONFIG_REVOKED' ? 'warn' : 'error';
+    logger[level]('recordQURLSendBatch failed; aborting send to keep state consistent', {
       sendId,
       errorName: err?.name,
       errorCode: err?.code,
@@ -2167,11 +2202,15 @@ async function executeSendPipeline(interaction, {
       reason: 'persistence_failure',
     });
     clearCooldown(interaction.user.id);
-    return interaction.editReply({
+    return { reply: interaction.editReply({
       content: 'Failed to save link records. Links were not sent. Please try again.',
-    });
+    }) };
   }
 
+  return {};
+}
+
+async function dispatchAndMonitor(interaction, { apiKey, resourceType, recipients, expiresIn, selfDestructSeconds, personalMessage, recipientMode, sendId, qurlLinks, confirmationNonce }) {
   // Send only links that remain live at dispatch time.
   let delivered = 0;
   let failed = 0;
@@ -2217,33 +2256,6 @@ async function executeSendPipeline(interaction, {
       } else {
         failedUsers.push({ id: null, username: 'unknown' });
       }
-    }
-  }
-
-  // Save send config for "Add Recipients" reuse. For file sends, also stash
-  // the Discord CDN URL + content type so we can re-download + re-upload when
-  // adding recipients.
-  // Logged-and-swallowed: a failure here doesn't block DM delivery (already
-  // done above) but it disables future Add Recipients / revoke-via-ui for
-  // this send. The per-link rows in qurl_sends persisted above, so /qurl
-  // revoke by sendId still works even if this row is missing.
-  try {
-    await db.saveSendConfig({
-      sendId, senderDiscordId: interaction.user.id, resourceType, connectorResourceId,
-      actualUrl: locationUrl || null, expiresIn, personalMessage, locationName,
-      attachmentName: attachment?.name || null,
-      attachmentContentType: attachment?.contentType || null,
-      attachmentUrl: attachment?.url || null,
-      selfDestructSeconds,
-      recipientCount: qurlLinks.length,
-    });
-  } catch (err) {
-    if (err?.name === 'ConditionalCheckFailedException') {
-      logger.warn('Existing send configuration was preserved', { sendId });
-    } else {
-      logger.error('saveSendConfig failed; Add Recipients will be unavailable for this send', {
-        sendId, error: err.message,
-      });
     }
   }
 
@@ -3013,6 +3025,10 @@ async function handleAddRecipients(sendId, usersCollection, originalInteraction,
       msg: 'Cannot add recipients — revocation is pending; retry `/qurl revoke`.',
       newLinks: [], delivered: 0, failed: 0, newRecipients: [],
     };
+  }
+
+  if (Object.hasOwn(sendConfig, 'initial_persistence_pending')) {
+    return { msg: 'Cannot add recipients — the original send has not finished saving.', newLinks: [], delivered: 0, failed: 0, newRecipients: [] };
   }
 
   // #352: reject bad stored requests before expiryToISO can silently default.
@@ -7728,6 +7744,9 @@ module.exports = {
     cleanupFreshMintedLinks,
     activeMonitors,
     executeSendPipeline,
+    prepareSendResources,
+    persistSendBatch,
+    dispatchAndMonitor,
     largeSendThreshold,
     LARGE_SEND_RECIPIENT_FLOOR,
     resolveRecipientUsers,
