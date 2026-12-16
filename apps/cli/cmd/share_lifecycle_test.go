@@ -3709,7 +3709,7 @@ func TestRestartRejectsNonLoopbackTargetBeforeAnyRequest(t *testing.T) {
 		"remote host":            "http://192.0.2.1:4000",
 		"remote query":           "https://example.test/?token=private-retarget-token",
 		"malformed remote query": "https://example.test/?token=private-retarget-token\n",
-		"https":                  "https://127.0.0.1:4000",
+		"https with path":        "https://127.0.0.1:4000/a",
 		"path":                   "http://127.0.0.1:4000/app",
 		"credentials":            "http://me:secret@127.0.0.1:4000",
 		"empty":                  "",
@@ -3765,7 +3765,7 @@ type failRetargetRegistry struct {
 	err error
 }
 
-func (r *failRetargetRegistry) Retarget(context.Context, string, connectorstate.LocalTarget, uint64) (*connectorstate.LocalShare, error) {
+func (r *failRetargetRegistry) Retarget(context.Context, string, *connectorstate.LocalTarget, uint64) (*connectorstate.LocalShare, error) {
 	return nil, r.err
 }
 
@@ -3969,12 +3969,24 @@ func TestRestartRetargetServesNewOriginThroughRealConnector(t *testing.T) {
 	if testing.Short() {
 		t.Skip("real FRP daemon journey")
 	}
+	t.Run("HTTP", func(t *testing.T) { testRetargetThroughConnector(t, false) })
+	t.Run("HTTPS", func(t *testing.T) { testRetargetThroughConnector(t, true) })
+}
+func testRetargetThroughConnector(t *testing.T, encrypted bool) {
+	t.Helper()
 	origin := func(body string) *httptest.Server {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
 		t.Cleanup(server.Close)
 		return server
 	}
-	oldOrigin, newOrigin := origin("old-origin"), origin("new-origin")
+	oldOrigin := origin("old-origin")
+	var newOrigin *httptest.Server
+	var ca string
+	if encrypted {
+		newOrigin, ca = testHTTPSOrigin(t)
+	} else {
+		newOrigin = origin("new-origin")
+	}
 	srv := apitest.NewServer(t)
 	stateDir := connectorStateTestDir(t)
 	if err := connectorstate.EstablishExternalRuntimeMode(context.Background(), stateDir); err != nil {
@@ -4031,8 +4043,12 @@ func TestRestartRetargetServesNewOriginThroughRealConnector(t *testing.T) {
 	path := "/v1/resources/" + srv.Key.CRID + "/sharing"
 	srv.Script(http.MethodGet, path, sharingResponse(t, srv, "on", seed.ServingEpoch, "serving"), sharingResponse(t, srv, "on", seed.ServingEpoch+1, "serving"))
 	srv.Script(http.MethodPost, path+"/restart", sharingResponse(t, srv, "on", seed.ServingEpoch+1, "connecting"))
+	args := []string{"--endpoint", srv.URL, "restart", srv.Key.CRID, "--target", newOrigin.URL}
+	if encrypted {
+		args = append(args, "--origin-ca", ca, "--origin-server-name", "example.com")
+	}
 	res := runCLI(t, &runOpts{
-		args:          []string{"--endpoint", srv.URL, "restart", srv.Key.CRID, "--target", newOrigin.URL},
+		args:          args,
 		env:           map[string]string{"QURL_API_KEY": testAPIKey, connectorstate.EnvRuntimeSupervision: "external"},
 		shareRegistry: registry, shareDaemon: controller, shareStateDir: stateDir, sharingWaitLimit: 10 * time.Second,
 	})
@@ -4043,6 +4059,9 @@ func TestRestartRetargetServesNewOriginThroughRealConnector(t *testing.T) {
 	stored, err := registry.Get(context.Background(), seed.CRID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if encrypted && (stored.OriginCAFile != ca || stored.OriginServerName != "example.com") {
+		t.Fatal("lost HTTPS trust on restart")
 	}
 	if stored.CRID != seed.CRID || stored.ResourceID != seed.ResourceID || stored.ConnectorID != seed.ConnectorID || stored.ConnectorRoutingID != seed.ConnectorRoutingID || stored.ServingEpoch != seed.ServingEpoch+1 || stored.TargetURL != newOrigin.URL {
 		t.Fatalf("retarget changed identity or did not persist the new target: %+v", stored)

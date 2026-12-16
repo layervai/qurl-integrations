@@ -27,7 +27,7 @@ func TestClassifyPublishTarget(t *testing.T) {
 		{name: "ipv6", target: "http://[::1]:3000", kind: publishTargetLocal, ip: "::1", port: 3000, canonical: "http://[::1]:3000"},
 		{name: "remote https", target: "https://example.com/path?q=1", kind: publishTargetRemote},
 		{name: "private ip stays remote", target: "http://192.168.1.2:3000", kind: publishTargetRemote},
-		{name: "local https", target: "https://localhost:3000", wantErr: "cleartext http"},
+		{name: "local https", target: "https://localhost:3000", kind: publishTargetLocal, ip: "127.0.0.1", port: 3000, canonical: "https://127.0.0.1:3000"},
 		{name: "local path", target: "http://localhost:3000/api", wantErr: "without a path"},
 		{name: "local query", target: "http://localhost:3000?x=1", wantErr: "without a query"},
 		{name: "empty local query", target: "http://localhost:3000?", wantErr: "without a query"},

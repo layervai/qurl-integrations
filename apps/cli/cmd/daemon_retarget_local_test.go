@@ -114,13 +114,13 @@ func TestPrivateOriginPreflightUsesOnlyUnixSocket(t *testing.T) {
 		t.Fatal("Unix origin attempted TCP preflight")
 		return nil
 	}}
-	if err := preflightShareTarget(ctx, opts, target); err != nil {
+	if err := preflightShareTarget(ctx, opts, &target); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(dir, 0o755); err != nil { // #nosec G302 -- deliberately unsafe fixture directory.
 		t.Fatal(err)
 	}
-	if err := preflightShareTarget(ctx, opts, target); err == nil || strings.Contains(err.Error(), dir) {
+	if err := preflightShareTarget(ctx, opts, &target); err == nil || strings.Contains(err.Error(), dir) {
 		t.Fatal("origin outside an owner-only directory must fail without disclosing its path")
 	}
 	if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- directories need the owner execute bit.
@@ -129,11 +129,11 @@ func TestPrivateOriginPreflightUsesOnlyUnixSocket(t *testing.T) {
 	if err := origin.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := preflightShareTarget(ctx, opts, target); err == nil || strings.Contains(err.Error(), dir) {
+	if err := preflightShareTarget(ctx, opts, &target); err == nil || strings.Contains(err.Error(), dir) {
 		t.Fatal("missing private origin must fail without disclosing its path")
 	}
 	target.IP, target.Port = "127.0.0.1", 3000
-	if err := preflightShareTarget(ctx, opts, target); err == nil {
+	if err := preflightShareTarget(ctx, opts, &target); err == nil {
 		t.Fatal("mixed Unix/TCP origin accepted")
 	}
 }

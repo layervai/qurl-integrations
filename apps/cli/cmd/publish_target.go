@@ -23,13 +23,14 @@ const (
 )
 
 type publishTarget struct {
-	kind            publishTargetKind
-	original        string
-	canonicalOrigin string
-	localIP         string
-	localPort       int
-	localSocketPath string
-	localPipeName   string
+	kind                 publishTargetKind
+	original             string
+	canonicalOrigin      string
+	localIP              string
+	localPort            int
+	originCA, originName string
+	localSocketPath      string
+	localPipeName        string
 }
 
 // classifyPublishTarget separates the existing remote publish path from the
@@ -85,9 +86,6 @@ func classifyPublishTarget(raw string) (*publishTarget, error) {
 // and `restart --target` reach it, so its messages name the target rather
 // than the act of publishing.
 func classifyLocalPublishTarget(raw string, u *url.URL, host string, ip net.IP, isLocalhost bool) (*publishTarget, error) {
-	if u.Scheme != httpURLScheme {
-		return nil, invalidPublishTarget(errors.New("a local share target must be a cleartext http origin"))
-	}
 	if u.Path != "" && u.Path != "/" {
 		return nil, invalidPublishTarget(errors.New("a local share target is an origin only, without a path"))
 	}
@@ -105,8 +103,13 @@ func classifyLocalPublishTarget(raw string, u *url.URL, host string, ip net.IP, 
 	} else {
 		forwardIP = ip.String()
 	}
-	canonical := "http://" + net.JoinHostPort(forwardIP, strconv.Itoa(port))
+	canonical := u.Scheme + "://" + net.JoinHostPort(forwardIP, strconv.Itoa(port))
+	var name string
+	if isLocalhost && u.Scheme == httpsURLScheme {
+		name = "localhost"
+	}
 	return &publishTarget{
+		originName:      name,
 		kind:            publishTargetLocal,
 		original:        raw,
 		canonicalOrigin: canonical,
@@ -204,6 +207,6 @@ func invalidConnectorID(id string) error {
 	return exitcode.UsageError(fmt.Errorf("invalid Connector ID %q: use 3-64 lowercase letters, numbers, or hyphens; start with a letter and end with a letter or number", id))
 }
 
-func (t *publishTarget) localTarget() connectorstate.LocalTarget {
-	return connectorstate.LocalTarget{URL: t.canonicalOrigin, IP: t.localIP, Port: t.localPort, SocketPath: t.localSocketPath, PipeName: t.localPipeName}
+func (t *publishTarget) localTarget() *connectorstate.LocalTarget {
+	return &connectorstate.LocalTarget{URL: t.canonicalOrigin, IP: t.localIP, Port: t.localPort, OriginCAFile: t.originCA, OriginServerName: t.originName, SocketPath: t.localSocketPath, PipeName: t.localPipeName}
 }

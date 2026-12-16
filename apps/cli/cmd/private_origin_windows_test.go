@@ -33,7 +33,7 @@ func privateCmdTarget(t *testing.T, dir string) connectorstate.LocalTarget {
 	}
 	return target
 }
-func listenPrivateTestOrigin(target connectorstate.LocalTarget) (net.Listener, error) {
+func listenPrivateTestOrigin(target *connectorstate.LocalTarget) (net.Listener, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return nil, err
@@ -50,11 +50,11 @@ func assertPrivateOriginKilled(t *testing.T, state *os.ProcessState) {
 func TestWindowsPipePreflightNeverUsesTCP(t *testing.T) {
 	target := privateCmdTarget(t, t.TempDir())
 	parsed, err := classifyPublishTarget(target.URL)
-	if err != nil || parsed.localTarget() != target {
+	if err != nil || *parsed.localTarget() != target {
 		t.Fatalf("publish pipe mapping failed: %v", err)
 	}
 	opts := &globalOpts{preflightTarget: func(context.Context, string, int) error { t.Fatal("pipe attempted TCP"); return nil }}
-	listener, err := listenPrivateTestOrigin(target)
+	listener, err := listenPrivateTestOrigin(&target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,15 +65,15 @@ func TestWindowsPipePreflightNeverUsesTCP(t *testing.T) {
 			_ = conn.Close()
 		}
 	}()
-	if err := preflightShareTarget(context.Background(), opts, target); err != nil {
+	if err := preflightShareTarget(context.Background(), opts, &target); err != nil {
 		t.Fatal(err)
 	}
 	_ = listener.Close()
-	if err := preflightShareTarget(context.Background(), opts, target); err == nil || strings.Contains(err.Error(), target.PipeName) {
+	if err := preflightShareTarget(context.Background(), opts, &target); err == nil || strings.Contains(err.Error(), target.PipeName) {
 		t.Fatal("missing pipe did not fail closed with redacted error")
 	}
 	target.IP, target.Port = "127.0.0.1", 3000
-	if err := preflightShareTarget(context.Background(), opts, target); err == nil || err.Error() != "local private target is invalid" {
+	if err := preflightShareTarget(context.Background(), opts, &target); err == nil || err.Error() != "local private target is invalid" {
 		t.Fatal("mixed pipe/TCP accepted")
 	}
 }

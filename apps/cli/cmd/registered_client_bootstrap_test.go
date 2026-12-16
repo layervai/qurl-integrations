@@ -91,7 +91,7 @@ func (*ownerOnlyTestShareRegistry) Put(context.Context, *connectorstate.LocalSha
 	return errors.New("unexpected test registry Put")
 }
 
-func (*ownerOnlyTestShareRegistry) ValidateTarget(context.Context, string, connectorstate.LocalTarget) error {
+func (*ownerOnlyTestShareRegistry) ValidateTarget(context.Context, string, *connectorstate.LocalTarget) error {
 	return nil
 }
 
@@ -99,7 +99,7 @@ func (*ownerOnlyTestShareRegistry) SetDesired(context.Context, string, string, u
 	return nil, errors.New("unexpected test registry SetDesired")
 }
 
-func (*ownerOnlyTestShareRegistry) Retarget(context.Context, string, connectorstate.LocalTarget, uint64) (*connectorstate.LocalShare, error) {
+func (*ownerOnlyTestShareRegistry) Retarget(context.Context, string, *connectorstate.LocalTarget, uint64) (*connectorstate.LocalShare, error) {
 	return nil, errors.New("unexpected test registry Retarget")
 }
 

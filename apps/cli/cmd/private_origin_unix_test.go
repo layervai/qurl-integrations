@@ -23,7 +23,7 @@ func privateCmdTarget(t *testing.T, dir string) connectorstate.LocalTarget {
 	}
 	return target
 }
-func listenPrivateTestOrigin(target connectorstate.LocalTarget) (net.Listener, error) {
+func listenPrivateTestOrigin(target *connectorstate.LocalTarget) (net.Listener, error) {
 	if err := os.Remove(target.SocketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}

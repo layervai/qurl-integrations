@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	connectorconfig "github.com/layervai/qurl-connector/pkg/config"
 	connectorshare "github.com/layervai/qurl-connector/pkg/share"
 	"github.com/layervai/qurl-go/crid"
 )
@@ -67,6 +68,8 @@ type LocalShare struct {
 	TargetURL          string    `json:"target_url" yaml:"target_url"`
 	LocalIP            string    `json:"local_ip" yaml:"local_ip"`
 	LocalPort          int       `json:"local_port" yaml:"local_port"`
+	OriginCAFile       string    `json:"origin_ca_file,omitempty" yaml:"origin_ca_file,omitempty"`
+	OriginServerName   string    `json:"origin_server_name,omitempty" yaml:"origin_server_name,omitempty"`
 	LocalSocketPath    string    `json:"local_socket_path,omitempty" yaml:"local_socket_path,omitempty"`
 	LocalPipeName      string    `json:"local_pipe_name,omitempty" yaml:"local_pipe_name,omitempty"`
 	DesiredState       string    `json:"desired_state" yaml:"desired_state"`
@@ -237,22 +240,31 @@ func (r *LocalShareRegistry) SetDesired(ctx context.Context, id, desired string,
 // that say what is actually wrong. validateLocalShare still cross-checks them
 // against the URL, so a caller outside this package cannot store a mismatch.
 type LocalTarget struct {
-	URL        string
-	IP         string
-	Port       int
-	SocketPath string
-	PipeName   string
+	OriginCAFile, OriginServerName string
+	URL                            string
+	IP                             string
+	Port                           int
+	SocketPath                     string
+	PipeName                       string
 }
+
+// HTTPS reports whether this validated target requires verified TLS.
+func (t *LocalTarget) HTTPS() bool { return strings.HasPrefix(t.URL, "https://") }
+
+// HTTPS identifies the transport of the persisted local origin.
+func (s *LocalShare) HTTPS() bool { return strings.HasPrefix(s.TargetURL, "https://") }
 
 // Target returns the complete local transport destination.
 func (s *LocalShare) Target() LocalTarget {
-	return LocalTarget{URL: s.TargetURL, IP: s.LocalIP, Port: s.LocalPort, SocketPath: s.LocalSocketPath, PipeName: s.LocalPipeName}
+	return LocalTarget{URL: s.TargetURL, OriginCAFile: s.OriginCAFile, OriginServerName: s.OriginServerName, IP: s.LocalIP, Port: s.LocalPort, SocketPath: s.LocalSocketPath, PipeName: s.LocalPipeName}
 }
 
 // ValidateTarget rejects a forbidden transport before callers change cloud
 // sharing. Writes also enforce the policy under the registry lock.
-func (r *LocalShareRegistry) ValidateTarget(ctx context.Context, connectorID string, target LocalTarget) error {
-	if err := validateLocalShareTarget(&LocalShare{TargetURL: target.URL, LocalIP: target.IP, LocalPort: target.Port, LocalSocketPath: target.SocketPath, LocalPipeName: target.PipeName}); err != nil {
+func (r *LocalShareRegistry) ValidateTarget(ctx context.Context, connectorID string, target *LocalTarget) error {
+	var share LocalShare
+	share.setTarget(target)
+	if err := validateLocalShareTarget(&share); err != nil {
 		return err
 	}
 	state, unlock, err := r.loadLocked(ctx)
@@ -263,7 +275,7 @@ func (r *LocalShareRegistry) ValidateTarget(ctx context.Context, connectorID str
 	return validatePrivateOriginTarget(state.PrivateOriginPrefix, connectorID, target)
 }
 
-func validatePrivateOriginTarget(prefix, connectorID string, target LocalTarget) error {
+func validatePrivateOriginTarget(prefix, connectorID string, target *LocalTarget) error {
 	if prefix != "" && strings.HasPrefix(connectorID, prefix) && target.SocketPath == "" && target.PipeName == "" {
 		return errors.New("private origin shares require private transport")
 	}
@@ -285,7 +297,7 @@ func validatePrivateOriginTarget(prefix, connectorID string, target LocalTarget)
 // publish path and deliberately differs in two places: it accepts an
 // unchanged target at the current epoch, and it takes the desired state from
 // its caller instead of forcing on. Change one rule and check the other.
-func (r *LocalShareRegistry) Retarget(ctx context.Context, id string, target LocalTarget, epoch uint64) (*LocalShare, error) {
+func (r *LocalShareRegistry) Retarget(ctx context.Context, id string, target *LocalTarget, epoch uint64) (*LocalShare, error) {
 	var updated LocalShare
 	err := r.update(ctx, func(state *localSharesState) error {
 		key, share, ok := findLocalShare(state.Shares, id)
@@ -295,7 +307,7 @@ func (r *LocalShareRegistry) Retarget(ctx context.Context, id string, target Loc
 		if epoch <= share.ServingEpoch {
 			return fmt.Errorf("refuse local target change without a newer serving epoch than %d", share.ServingEpoch)
 		}
-		share.TargetURL, share.LocalIP, share.LocalPort, share.LocalSocketPath, share.LocalPipeName = target.URL, target.IP, target.Port, target.SocketPath, target.PipeName
+		share.setTarget(target)
 		share.DesiredState = desiredStateOn
 		share.ServingEpoch = epoch
 		share.UpdatedAt = time.Now().UTC()
@@ -386,7 +398,7 @@ func (r *LocalShareRegistry) RetargetStoppedToPrivate(ctx context.Context, owner
 			if !strings.HasPrefix(share.ConnectorID, prefix) || share.Target() == target {
 				continue
 			}
-			share.TargetURL, share.LocalIP, share.LocalPort, share.LocalSocketPath, share.LocalPipeName = target.URL, "", 0, target.SocketPath, target.PipeName
+			share.setTarget(&target)
 			share.UpdatedAt = time.Now().UTC()
 			if err := validateLocalShare(&share); err != nil {
 				return err
@@ -652,7 +664,8 @@ func validateLocalSharesState(state localSharesState) error {
 		if err := validateLocalShare(&share); err != nil {
 			return fmt.Errorf("local share %q: %w", key, err)
 		}
-		if err := validatePrivateOriginTarget(state.PrivateOriginPrefix, share.ConnectorID, share.Target()); err != nil {
+		target := share.Target()
+		if err := validatePrivateOriginTarget(state.PrivateOriginPrefix, share.ConnectorID, &target); err != nil {
 			return err
 		}
 		if owner, ok := crids[share.CRID]; ok {
@@ -774,6 +787,12 @@ func ParsePrivateTarget(raw string) (LocalTarget, error) {
 	return ParseUnixTarget(raw)
 }
 
+func (s *LocalShare) setTarget(target *LocalTarget) {
+	s.TargetURL, s.LocalIP, s.LocalPort = target.URL, target.IP, target.Port
+	s.LocalSocketPath, s.LocalPipeName = target.SocketPath, target.PipeName
+	s.OriginCAFile, s.OriginServerName = target.OriginCAFile, target.OriginServerName
+}
+
 func validateLocalShareTarget(share *LocalShare) error {
 	if strings.HasPrefix(share.TargetURL, "http+unix:") || strings.HasPrefix(share.TargetURL, "http+npipe:") || share.LocalSocketPath != "" || share.LocalPipeName != "" {
 		target, err := ParsePrivateTarget(share.TargetURL)
@@ -785,9 +804,20 @@ func validateLocalShareTarget(share *LocalShare) error {
 		}
 		return nil
 	}
+	return validateLoopback(share)
+}
+
+func validateLoopback(share *LocalShare) error {
 	parsed, err := url.Parse(share.TargetURL)
-	if err != nil || parsed.Scheme != "http" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return errors.New("local share target must be a plain loopback HTTP origin")
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || share.TargetURL != parsed.Scheme+"://"+parsed.Host || parsed.User != nil {
+		return errors.New("local share target must be a loopback HTTP or HTTPS origin")
+	}
+	if share.HTTPS() {
+		if err := connectorconfig.ValidateHTTPSOriginTrust(share.OriginCAFile, share.OriginServerName); err != nil {
+			return err
+		}
+	} else if share.OriginCAFile != "" || share.OriginServerName != "" {
+		return errors.New("origin trust requires HTTPS")
 	}
 	host := parsed.Hostname()
 	ip := net.ParseIP(host)

@@ -31,6 +31,7 @@ import (
 )
 
 func publishCmd(opts *globalOpts) *cobra.Command {
+	var trust originFlags
 	var (
 		ruleSelector         string
 		ruleFile             string
@@ -60,9 +61,11 @@ func publishCmd(opts *globalOpts) *cobra.Command {
 		Short: "Publish a URL or local app and get its CRID",
 		Long: `Publish a local app or remote URL and get its CRID.
 
-For a local app, pass its loopback HTTP address:
+For a local app, pass its loopback HTTP or verified HTTPS address.
+HTTPS checks the certificate name and chain before publishing and on each new connection.
 
   qurl publish http://127.0.0.1:3000
+  qurl publish https://localhost:8443 --origin-ca "$HOME/certs/dev-ca.pem"
 
 Private origins also accept http+unix socket URLs on Unix or canonical
 http+npipe URLs on Windows. Private transports never fall back to TCP.
@@ -189,7 +192,7 @@ owns the share and turns it off when it exits.`,
 				return err
 			}
 
-			target, err := classifyPublishTarget(args[0])
+			target, err := trust.classify(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -239,6 +242,7 @@ owns the share and turns it off when it exits.`,
 	}
 	cmd.Flags().StringArrayVar(&allowedDeviceKeys, "allow-device-key", nil, "recipient public key allowed to open the private resource (repeatable)")
 	cmd.Flags().BoolVar(&allowRequests, "allow-requests", false, "let people ask you for access to the private resource, also when the target is already published; you approve each person by a code they give you")
+	trust.bind(cmd)
 	cmd.Flags().StringVar(&name, "name", "", "public name recipients see, up to 100 characters (default in Sandbox for HTTPS URLs: homepage title; local app: --id or current directory name in a terminal)")
 	cmd.Flags().StringVar(&description, "description", "", "human-readable description stored with the resource")
 	cmd.Flags().StringArrayVar(&tags, "tag", nil, "tag stored with the resource (repeatable)")
@@ -690,7 +694,7 @@ func activateLocalPublish(
 	}
 	localMissing := errors.Is(err, os.ErrNotExist)
 	localPresent := err == nil
-	targetChanged := localPresent && (existing.Target() != target.localTarget())
+	targetChanged := localPresent && (existing.Target() != *target.localTarget())
 	prior, err := client.Sharing(ctx, resource.CRID)
 	if err != nil {
 		return nil, nil, false, err
@@ -713,6 +717,7 @@ func activateLocalPublish(
 	local := &connectorstate.LocalShare{
 		CRID: resource.CRID, ResourceID: resource.ResourcePublicKey, ConnectorID: resource.Slug,
 		ConnectorRoutingID: resource.ConnectorRoutingID, KnockResourceID: knockResourceID,
+		OriginCAFile: target.originCA, OriginServerName: target.originName,
 		TargetURL: target.canonicalOrigin, LocalIP: target.localIP, LocalPort: target.localPort, LocalSocketPath: target.localSocketPath, LocalPipeName: target.localPipeName,
 		DesiredState: string(sharing.DesiredState), ServingEpoch: sharing.ServingEpoch,
 	}

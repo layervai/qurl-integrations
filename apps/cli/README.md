@@ -1138,10 +1138,38 @@ If publishing reports an identity conflict after deletion, repeat
 This retries the service's name release.
 If you no longer have the deleted resource's CRID, publish with a different `--id`.
 
-Local publishing accepts `http://localhost:<port>` and IPv4 or IPv6 loopback
-addresses. It intentionally rejects HTTPS, paths, queries, fragments,
-credentials, wildcard listeners, and localhost subdomains. These restrictions
-keep the one-command path unambiguous. `--foreground` runs the same production
+Use HTTPS if your app supports it. The CLI connects to a loopback address.
+It verifies the certificate chain and name before publishing. The Connector
+checks them on each new connection. It prefers hybrid X25519MLKEM768 when
+both peers support it. A TLS failure stops the connection. There is no HTTP
+fallback.
+
+```bash
+qurl publish https://localhost:8443 --name "Local app"
+qurl restart "$CRID" --target https://127.0.0.1:8443 \
+  --origin-ca "$HOME/certs/dev-ca.pem" --origin-server-name app.example.com
+```
+
+The default trust store is the system store. Use `--origin-ca` for a private
+PEM bundle. Supply an absolute path without symlinks. Keep the file and
+directory under your control. The daemon needs read access after a restart.
+Use `--origin-server-name` to set the certificate name and HTTP Host while
+keeping the connection on loopback. For `https://localhost`, the CLI dials
+`127.0.0.1` and verifies `localhost`. Only local HTTPS targets accept these
+flags. A restart without `--target` keeps the saved settings. Supply the
+trust options again when you specify a new target.
+
+Upgrade the CLI and its daemon together before you publish a local HTTPS
+share. Older versions reject a registry that contains an HTTPS route. Before a
+downgrade, use the newer CLI to move each HTTPS share back to its previous
+supported target. Stopping a share retains its settings.
+
+Existing HTTP, Unix socket and Windows named pipe routes keep their transport.
+TCP targets accept `localhost` and literal IPv4 or IPv6 loopback addresses.
+Omit paths, queries, fragments, credentials, wildcard addresses and localhost
+subdomains.
+
+`--foreground` runs the same production
 daemon engine in the current process for CI and debugging. Scripts can use
 `--quiet` to read the full CRID on the first line; an item shared with link
 limits adds its new link on a second line.
@@ -1294,15 +1322,15 @@ the resource first if you intentionally want a new CRID.
 ### Move a local share
 
 Use `qurl restart <CRID> --target http://127.0.0.1:4000` to move an existing
-local share to a new loopback HTTP or platform-specific private origin. The destination must be reachable;
+local share to a new loopback HTTP, HTTPS or platform-specific private origin. The destination must be reachable;
 the old origin can already be stopped. The CRID and Connector ID stay the same.
 
 | Flag | Description |
 |------|-------------|
-| `--target <url>` | Move the share to a loopback HTTP or platform-specific private origin |
+| `--target <url>` | Move the share to a loopback HTTP, HTTPS or platform-specific private origin |
 
 The destination follows the [local publish rules](#local-apps) — a loopback
-HTTP origin without path, query, fragment, or credentials; anything else is a
+HTTP or HTTPS origin without path, query, fragment, or credentials. An invalid URL is a
 usage error (exit code 2) before any request is made — and it is the
 destination that is preflighted, not the stored origin, which may already be
 gone. The platform restart runs as usual, then the new target is stored
