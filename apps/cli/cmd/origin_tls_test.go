@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -47,6 +48,9 @@ func TestLocalHTTPSPreflight(t *testing.T) {
 		t.Fatal("trusted unexpected CA")
 	}
 	local.OriginCAFile = ca
+	if err := preflightHTTPS(context.Background(), local); err != nil {
+		t.Fatalf("IP certificate: %v", err)
+	}
 	local.OriginServerName = "wrong.invalid"
 	if err := preflightHTTPS(context.Background(), local); err == nil {
 		t.Fatal("accepted wrong hostname")
@@ -72,5 +76,31 @@ func TestOriginTrustFlagsRequireHTTPS(t *testing.T) {
 		if res := runCLI(t, &runOpts{args: args}); res.code != 2 {
 			t.Fatalf("%v exit=%d stderr=%s", args, res.code, res.stderr.String())
 		}
+	}
+}
+
+func TestOriginCAFileRejected(t *testing.T) {
+	server, ca := testHTTPSOrigin(t)
+	target, err := restartTarget(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := target.localTarget()
+	local.OriginServerName = "example.com"
+	if runtime.GOOS != "windows" {
+		local.OriginCAFile = ca + ".link"
+		if err := os.Symlink(ca, local.OriginCAFile); err != nil {
+			t.Fatal(err)
+		}
+		if err := preflightHTTPS(context.Background(), local); err == nil {
+			t.Fatal("trusted a symlink")
+		}
+	}
+	local.OriginCAFile = ca
+	if err := os.WriteFile(ca, []byte("invalid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := preflightHTTPS(context.Background(), local); err == nil {
+		t.Fatal("trusted an invalid PEM")
 	}
 }

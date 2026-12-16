@@ -41,7 +41,10 @@ func (o originFlags) apply(cmd *cobra.Command, t *publishTarget) error {
 	if !flags.Changed("origin-ca") && !flags.Changed("origin-server-name") {
 		return nil
 	}
-	if t == nil || t.kind != publishTargetLocal || !t.localTarget().HTTPS() {
+	if t == nil {
+		return exitcode.UsageError(errors.New("pass --target with --origin-ca or --origin-server-name when restarting a share"))
+	}
+	if t.kind != publishTargetLocal || !t.localTarget().HTTPS() {
 		return exitcode.UsageError(errors.New("--origin-ca and --origin-server-name require a local HTTPS target"))
 	}
 	if flags.Changed("origin-ca") && o.ca == "" || flags.Changed("origin-server-name") && o.name == "" {
@@ -66,13 +69,15 @@ func preflightHTTPS(ctx context.Context, t *connectorstate.LocalTarget) error {
 	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: t.OriginServerName}
 	if t.OriginCAFile != "" {
-		// Use the runtime's file ownership and permission checks before publishing.
+		// TODO(upstream-contract): use a dedicated CA validator when the
+		// Connector exports one. Group validation needs nonempty identities
+		// even before a resource has been created.
 		const probeID = "preflight"
 		if err := connectorshare.ValidateGroupRoutes([]connectorshare.LocalHTTPRoute{{
 			RouteID: probeID, ResourcePublicKey: probeID, ConnectorRoutingID: probeID,
 			LocalIP: t.IP, LocalPort: t.Port, OriginTLS: true, OriginCAFile: t.OriginCAFile, OriginServerName: t.OriginServerName,
 		}}); err != nil {
-			return errors.New("--origin-ca requires a trusted regular file with no symlinks in its path")
+			return fmt.Errorf("validate --origin-ca with the Connector: %w", err)
 		}
 		roots, err := originRoots(t.OriginCAFile)
 		if err != nil {
@@ -105,6 +110,10 @@ func originRoots(path string) (*x509.CertPool, error) {
 		return nil, errors.New("cannot open --origin-ca file")
 	}
 	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, errors.New("--origin-ca file changed while opening it")
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxBundle+1))
 	roots := x509.NewCertPool()
 	if err != nil || len(data) > maxBundle || !roots.AppendCertsFromPEM(data) {

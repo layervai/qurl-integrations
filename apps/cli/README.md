@@ -1159,6 +1159,11 @@ keeping the connection on loopback. For `https://localhost`, the CLI dials
 flags. A restart without `--target` keeps the saved settings. Supply the
 trust options again when you specify a new target.
 
+Upgrade the CLI and its daemon together before you publish a local HTTPS
+share. Older versions reject a registry that contains an HTTPS route. Before a
+downgrade, use the newer CLI to move each HTTPS share back to its previous
+supported target. Stopping a share retains its settings.
+
 Existing HTTP, Unix socket and Windows named pipe routes keep their transport.
 TCP targets accept `localhost` and literal IPv4 or IPv6 loopback addresses.
 Omit paths, queries, fragments, credentials, wildcard addresses and localhost

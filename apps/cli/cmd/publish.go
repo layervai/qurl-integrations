@@ -65,6 +65,7 @@ For a local app, pass its loopback HTTP or verified HTTPS address.
 HTTPS checks the certificate name and chain before publishing and on each new connection.
 
   qurl publish http://127.0.0.1:3000
+  qurl publish https://localhost:8443 --origin-ca "$HOME/certs/dev-ca.pem"
 
 Private origins also accept http+unix socket URLs on Unix or canonical
 http+npipe URLs on Windows. Private transports never fall back to TCP.
