@@ -499,7 +499,7 @@ func TestLocalShareRegistryRetargetRequiresNewerEpochAndLoopbackTarget(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if moved, err := registry.Retarget(context.Background(), share.ResourceID, LocalTarget{URL: "http://127.0.0.1:4000", IP: "127.0.0.1", Port: 4000}, 4); err == nil || moved != nil || !strings.Contains(err.Error(), "newer serving epoch") {
+	if moved, err := registry.Retarget(context.Background(), share.ResourceID, &LocalTarget{URL: "http://127.0.0.1:4000", IP: "127.0.0.1", Port: 4000}, 4); err == nil || moved != nil || !strings.Contains(err.Error(), "newer serving epoch") {
 		t.Fatalf("same-epoch Retarget = %+v, %v; want nil row and a newer-epoch refusal", moved, err)
 	}
 	// Targets a caller outside cmd could hand in. The IP and port are the
@@ -509,22 +509,22 @@ func TestLocalShareRegistryRetargetRequiresNewerEpochAndLoopbackTarget(t *testin
 		target LocalTarget
 		epoch  uint64
 	}{
-		"older epoch":   {target: LocalTarget{URL: "http://127.0.0.1:4000", IP: "127.0.0.1", Port: 4000}, epoch: 3},
-		"remote host":   {target: LocalTarget{URL: "http://192.0.2.1:4000", IP: "192.0.2.1", Port: 4000}, epoch: 5},
-		"https":         {target: LocalTarget{URL: "https://127.0.0.1:4000", IP: "127.0.0.1", Port: 4000}, epoch: 5},
-		"path":          {target: LocalTarget{URL: "http://127.0.0.1:4000/app", IP: "127.0.0.1", Port: 4000}, epoch: 5},
-		"credentials":   {target: LocalTarget{URL: "http://me:secret@127.0.0.1:4000", IP: "127.0.0.1", Port: 4000}, epoch: 5},
-		"hostname":      {target: LocalTarget{URL: "http://localhost:4000", IP: "127.0.0.1", Port: 4000}, epoch: 5},
-		"missing port":  {target: LocalTarget{URL: "http://127.0.0.1", IP: "127.0.0.1", Port: 4000}, epoch: 5},
-		"not a url":     {target: LocalTarget{URL: "::not-a-url", IP: "127.0.0.1", Port: 4000}, epoch: 5},
-		"port mismatch": {target: LocalTarget{URL: "http://127.0.0.1:4000", IP: "127.0.0.1", Port: 5000}, epoch: 5},
-		"ip mismatch":   {target: LocalTarget{URL: "http://127.0.0.1:4000", IP: "127.0.0.2", Port: 4000}, epoch: 5},
+		"older epoch":     {target: LocalTarget{URL: "http://127.0.0.1:4000", IP: "127.0.0.1", Port: 4000}, epoch: 3},
+		"remote host":     {target: LocalTarget{URL: "http://192.0.2.1:4000", IP: "192.0.2.1", Port: 4000}, epoch: 5},
+		"https with path": {target: LocalTarget{URL: "https://127.0.0.1:4000/a", IP: "127.0.0.1", Port: 4000}, epoch: 5},
+		"path":            {target: LocalTarget{URL: "http://127.0.0.1:4000/app", IP: "127.0.0.1", Port: 4000}, epoch: 5},
+		"credentials":     {target: LocalTarget{URL: "http://me:secret@127.0.0.1:4000", IP: "127.0.0.1", Port: 4000}, epoch: 5},
+		"hostname":        {target: LocalTarget{URL: "http://localhost:4000", IP: "127.0.0.1", Port: 4000}, epoch: 5},
+		"missing port":    {target: LocalTarget{URL: "http://127.0.0.1", IP: "127.0.0.1", Port: 4000}, epoch: 5},
+		"not a url":       {target: LocalTarget{URL: "::not-a-url", IP: "127.0.0.1", Port: 4000}, epoch: 5},
+		"port mismatch":   {target: LocalTarget{URL: "http://127.0.0.1:4000", IP: "127.0.0.1", Port: 5000}, epoch: 5},
+		"ip mismatch":     {target: LocalTarget{URL: "http://127.0.0.1:4000", IP: "127.0.0.2", Port: 4000}, epoch: 5},
 	} {
-		if moved, err := registry.Retarget(context.Background(), share.ResourceID, test.target, test.epoch); err == nil || moved != nil {
+		if moved, err := registry.Retarget(context.Background(), share.ResourceID, &test.target, test.epoch); err == nil || moved != nil {
 			t.Fatalf("%s: Retarget = %+v, %v; want nil row and an error", name, moved, err)
 		}
 	}
-	if _, err := registry.Retarget(context.Background(), "missing", LocalTarget{URL: "http://127.0.0.1:4000", IP: "127.0.0.1", Port: 4000}, 5); !errors.Is(err, os.ErrNotExist) {
+	if _, err := registry.Retarget(context.Background(), "missing", &LocalTarget{URL: "http://127.0.0.1:4000", IP: "127.0.0.1", Port: 4000}, 5); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Retarget of an unknown share = %v, want os.ErrNotExist", err)
 	}
 	unchanged, err := registry.Get(context.Background(), share.ResourceID)
@@ -533,7 +533,7 @@ func TestLocalShareRegistryRetargetRequiresNewerEpochAndLoopbackTarget(t *testin
 		t.Fatalf("refused Retarget changed the row: %+v -> %+v, %v", stored, unchanged, err)
 	}
 
-	moved, err := registry.Retarget(context.Background(), share.CRID, LocalTarget{URL: "http://[::1]:4000", IP: "::1", Port: 4000}, 5)
+	moved, err := registry.Retarget(context.Background(), share.CRID, &LocalTarget{URL: "http://[::1]:4000", IP: "::1", Port: 4000}, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +552,7 @@ func TestLocalShareRegistryRetargetRequiresNewerEpochAndLoopbackTarget(t *testin
 	if _, err := registry.DisableAtCurrentEpoch(context.Background(), share.ResourceID, 5); err != nil {
 		t.Fatal(err)
 	}
-	reenabled, err := registry.Retarget(context.Background(), share.ResourceID, LocalTarget{URL: "http://127.0.0.1:5000", IP: "127.0.0.1", Port: 5000}, 6)
+	reenabled, err := registry.Retarget(context.Background(), share.ResourceID, &LocalTarget{URL: "http://127.0.0.1:5000", IP: "127.0.0.1", Port: 5000}, 6)
 	if err != nil || reenabled.DesiredState != "on" || reenabled.ServingEpoch != 6 || reenabled.LocalPort != 5000 {
 		t.Fatalf("Retarget after local disable = %+v, %v", reenabled, err)
 	}
@@ -810,7 +810,7 @@ func TestEmptyPrivateOriginConversionFencesOldAndCurrentWriters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reopened.Retarget(ctx, row.ResourceID, LocalTarget{URL: "http://127.0.0.1:4000", IP: "127.0.0.1", Port: 4000}, 9); err == nil {
+	if _, err := reopened.Retarget(ctx, row.ResourceID, &LocalTarget{URL: "http://127.0.0.1:4000", IP: "127.0.0.1", Port: 4000}, 9); err == nil {
 		t.Fatal("higher epoch restored a reusable TCP file target")
 	}
 	row.TargetURL, row.LocalIP, row.LocalPort, row.LocalSocketPath, row.LocalPipeName, row.ServingEpoch = "http://127.0.0.1:4000", "127.0.0.1", 4000, "", "", 9
@@ -873,7 +873,8 @@ func TestPipeTargetGrammarAndTuple(t *testing.T) {
 		{TargetURL: target.URL, LocalPipeName: target.PipeName + "b"},
 		{TargetURL: "http://127.0.0.1:3000", LocalIP: "127.0.0.1", LocalPort: 3000, LocalPipeName: target.PipeName},
 	} {
-		if validateLocalShareTarget(&mixed) == nil || registry.ValidateTarget(context.Background(), "qurl-file-test", mixed.Target()) == nil {
+		mixedTarget := mixed.Target()
+		if validateLocalShareTarget(&mixed) == nil || registry.ValidateTarget(context.Background(), "qurl-file-test", &mixedTarget) == nil {
 			t.Fatal("invalid private tuple accepted")
 		}
 	}
@@ -909,7 +910,7 @@ func TestPrivateLaunchNonceRotationPreservesAuthority(t *testing.T) {
 	if err := registry.Put(ctx, &changed); err == nil {
 		t.Fatal("nonce changed without newer epoch outside offline conversion")
 	}
-	if _, err := registry.Retarget(ctx, row.CRID, second, row.ServingEpoch); err == nil {
+	if _, err := registry.Retarget(ctx, row.CRID, &second, row.ServingEpoch); err == nil {
 		t.Fatal("live same-epoch nonce change accepted")
 	}
 	if n, err := registry.RetargetStoppedToPrivate(ctx, "owner-test", "qurl-file-", second.URL); err != nil || n != 1 {
@@ -926,13 +927,13 @@ func TestPrivateLaunchNonceRotationPreservesAuthority(t *testing.T) {
 	if owner, _, err := registry.OwnerID(ctx); err != nil || owner != "owner-test" {
 		t.Fatal("offline nonce rotation changed owner")
 	}
-	if _, err := registry.Retarget(ctx, row.CRID, first, row.ServingEpoch+1); err != nil {
+	if _, err := registry.Retarget(ctx, row.CRID, &first, row.ServingEpoch+1); err != nil {
 		t.Fatal(err)
 	}
 	if err := registry.Delete(ctx, row.CRID); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.ValidateTarget(ctx, row.ConnectorID, LocalTarget{URL: "http://127.0.0.1:3000", IP: "127.0.0.1", Port: 3000}); err == nil {
+	if err := registry.ValidateTarget(ctx, row.ConnectorID, &LocalTarget{URL: "http://127.0.0.1:3000", IP: "127.0.0.1", Port: 3000}); err == nil {
 		t.Fatal("delete removed private fence")
 	}
 }

@@ -187,7 +187,7 @@ func TestPrivateOriginCrashProcessHelper(t *testing.T) {
 	dir := os.Getenv("QURL_CRASH_STATE")
 	if role == "origin" {
 		target := privateCmdTarget(t, dir)
-		listener, err := listenPrivateTestOrigin(target)
+		listener, err := listenPrivateTestOrigin(&target)
 		if err != nil {
 			t.Fatal(err)
 		}

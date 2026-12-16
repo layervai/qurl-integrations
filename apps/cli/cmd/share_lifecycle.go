@@ -28,10 +28,10 @@ type localShareRegistry interface {
 	BindOwner(context.Context, string) error
 	OwnerID(context.Context) (string, bool, error)
 	Get(context.Context, string) (*connectorstate.LocalShare, error)
-	ValidateTarget(context.Context, string, connectorstate.LocalTarget) error
+	ValidateTarget(context.Context, string, *connectorstate.LocalTarget) error
 	Put(context.Context, *connectorstate.LocalShare) error
 	SetDesired(context.Context, string, string, uint64) (*connectorstate.LocalShare, error)
-	Retarget(context.Context, string, connectorstate.LocalTarget, uint64) (*connectorstate.LocalShare, error)
+	Retarget(context.Context, string, *connectorstate.LocalTarget, uint64) (*connectorstate.LocalShare, error)
 	DisableAtCurrentEpoch(context.Context, string, uint64) (*connectorstate.LocalShare, error)
 	Delete(context.Context, string) error
 }
@@ -70,6 +70,7 @@ func shareStopCmd(opts *globalOpts) *cobra.Command {
 }
 
 func shareRestartCmd(opts *globalOpts) *cobra.Command {
+	var trust originFlags
 	var target string
 	cmd := &cobra.Command{
 		Use: "restart <CRID>", Short: "Restart sharing a local app", Args: exactArgs(1),
@@ -89,10 +90,14 @@ origin.`,
 					return err
 				}
 			}
+			if err := trust.apply(cmd, destination); err != nil {
+				return err
+			}
 			return changeShareState(cmd.Context(), opts, args[0], "restart", destination)
 		},
 	}
-	cmd.Flags().StringVar(&target, "target", "", "move the share to a loopback HTTP or platform-specific private origin")
+	trust.bind(cmd)
+	cmd.Flags().StringVar(&target, "target", "", "move the share to a loopback HTTP, HTTPS or platform-specific private origin")
 	return cmd
 }
 
@@ -279,12 +284,12 @@ func changeShareState(ctx context.Context, opts *globalOpts, id, action string, 
 func preflightShareChange(ctx context.Context, opts *globalOpts, registry localShareRegistry, local *connectorstate.LocalShare, target *publishTarget) error {
 	destination := local.Target()
 	if target != nil {
-		destination = target.localTarget()
+		destination = *target.localTarget()
 	}
-	if err := registry.ValidateTarget(ctx, local.ConnectorID, destination); err != nil {
+	if err := registry.ValidateTarget(ctx, local.ConnectorID, &destination); err != nil {
 		return err
 	}
-	return preflightShareTarget(ctx, opts, destination)
+	return preflightShareTarget(ctx, opts, &destination)
 }
 
 func controllableLocalShare(ctx context.Context, registry localShareRegistry, id, action string) (*connectorstate.LocalShare, error) {
@@ -623,7 +628,8 @@ func inspectLocalSharing(ctx context.Context, opts *globalOpts, local *connector
 	lastTransition := local.UpdatedAt.UTC()
 	inspection.LastTransition = &lastTransition
 	healthCtx, cancelHealth := context.WithTimeout(ctx, 2*time.Second)
-	healthErr := preflightShareTarget(healthCtx, opts, local.Target())
+	current := local.Target()
+	healthErr := preflightShareTarget(healthCtx, opts, &current)
 	cancelHealth()
 	if healthErr == nil {
 		inspection.TargetHealth = "healthy"
@@ -929,12 +935,15 @@ func preflightLocalTarget(ctx context.Context, ip string, port int) error {
 	return conn.Close()
 }
 
-func preflightShareTarget(ctx context.Context, opts *globalOpts, target connectorstate.LocalTarget) error {
+func preflightShareTarget(ctx context.Context, opts *globalOpts, target *connectorstate.LocalTarget) error {
 	if target.SocketPath == "" && target.PipeName == "" && !strings.HasPrefix(target.URL, "http+unix:") && !strings.HasPrefix(target.URL, "http+npipe:") {
+		if target.HTTPS() {
+			return preflightHTTPS(ctx, target)
+		}
 		return opts.preflightTarget(ctx, target.IP, target.Port)
 	}
 	checked, err := connectorstate.ParsePrivateTarget(target.URL)
-	if err != nil || checked != target {
+	if err != nil || checked != *target {
 		return errors.New("local private target is invalid")
 	}
 	// Enforce the documented owner-only (0700) parent instead of trusting the

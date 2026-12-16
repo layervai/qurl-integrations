@@ -365,6 +365,7 @@ func desiredShares(shares []connectorstate.LocalShare) []connectorstate.LocalSha
 // holds m.mu.
 func (m *Manager) shareRouteLocked(share *connectorstate.LocalShare) connectorshare.LocalHTTPRoute {
 	return connectorshare.LocalHTTPRoute{
+		OriginTLS: share.HTTPS(), OriginCAFile: share.OriginCAFile, OriginServerName: share.OriginServerName,
 		RouteID: share.ConnectorID, LocalIP: share.LocalIP, LocalPort: share.LocalPort, LocalSocketPath: share.LocalSocketPath, LocalPipeName: share.LocalPipeName,
 		ResourcePublicKey: share.ResourceID, ConnectorRoutingID: share.ConnectorRoutingID,
 		RequestHeaders: m.overlay[share.ConnectorID],
