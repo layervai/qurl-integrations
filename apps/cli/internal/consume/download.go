@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -372,8 +374,53 @@ func (d *Downloader) getFresh(ctx context.Context) (DownloadTarget, *http.Respon
 	if err != nil {
 		return DownloadTarget{}, nil, err
 	}
+	// During access-controller rotation the tunnel can reconnect after a
+	// grant was acknowledged. Only replay the original GET before a body
+	// reaches the caller. Never repeat a mint or follow a failed redirect
+	// chain again. The separate 410 propagation loop keeps its own bound.
 	resp, err := d.getTarget(ctx, target)
+	if target.Authorize == nil {
+		return target, resp, err
+	}
+	deadline := d.currentTime().Add(15 * time.Second)
+	if target.ValidUntil.Before(deadline) {
+		deadline = target.ValidUntil
+	}
+	for _, delay := range [...]time.Duration{time.Second, 3 * time.Second, 6 * time.Second} {
+		if !retryDownload(resp, err) || !d.currentTime().Add(delay).Before(deadline) {
+			break
+		}
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if waitErr := d.waitFor(ctx, delay); waitErr != nil {
+			return target, nil, waitErr
+		}
+		if !d.currentTime().Before(deadline) {
+			if err != nil {
+				return target, nil, err
+			}
+			return target, nil, fmt.Errorf("%w: the link answered HTTP %d", ErrLinkFetch, resp.StatusCode)
+		}
+		resp, err = d.getTarget(ctx, target)
+	}
 	return target, resp, err
+}
+
+var errInterruptedGET = fmt.Errorf("%w: request failed", ErrLinkUnavailable)
+
+func retryDownload(resp *http.Response, err error) bool {
+	if err != nil {
+		return errors.Is(err, errInterruptedGET)
+	}
+	if resp.Request == nil || resp.Request.Response != nil || resp.Header.Get("Retry-After") != "" {
+		return false
+	}
+	switch resp.StatusCode {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
 }
 
 func (d *Downloader) mintTarget(ctx context.Context) (DownloadTarget, error) {
@@ -399,6 +446,7 @@ func (d *Downloader) getTarget(ctx context.Context, target DownloadTarget) (*htt
 		d.Client = NewHTTPClient()
 	}
 	client := d.Client
+	redirected := false
 	if target.Authorize != nil {
 		httpClient, ok := client.(*http.Client)
 		if !ok {
@@ -428,6 +476,7 @@ func (d *Downloader) getTarget(ctx context.Context, target DownloadTarget) (*htt
 		priorCheckRedirect := requestClient.CheckRedirect
 		grantedURL := req.URL
 		requestClient.CheckRedirect = func(redirectReq *http.Request, via []*http.Request) error {
+			redirected = true
 			if err := checkDownloadRedirectLimit(via); err != nil {
 				return err
 			}
@@ -465,6 +514,12 @@ func (d *Downloader) getTarget(ctx context.Context, target DownloadTarget) (*htt
 	}
 	// net/http transport errors normally include req.URL. A granted content
 	// URL is short-lived authority, so never retain that error text or chain.
+	var networkError net.Error
+	if target.Authorize != nil && !redirected && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
+		(errors.As(err, &networkError) && networkError.Timeout())) {
+		return nil, errInterruptedGET
+	}
 	return nil, fmt.Errorf("%w: request failed", ErrLinkUnavailable)
 }
 
