@@ -1338,7 +1338,10 @@ jobs:
         with:
           # The docker-container driver pushes the disposable candidate to
           # the job's registry service through the host network.
-          driver-opts: network=host
+          # BuildKit v0.35.2. Keep the digest aligned with both CLI release jobs.
+          driver-opts: |
+            network=host
+            image=mirror.gcr.io/moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
         with:
