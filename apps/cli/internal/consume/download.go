@@ -366,7 +366,7 @@ func (d *Downloader) waitFor(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-// get performs one mint-then-GET round trip. Mint failures — share
+// getFresh mints once and retries interrupted granted GETs. Mint failures — share
 // errors and CRID verification failures alike — propagate unwrapped so
 // they keep their own exit codes.
 func (d *Downloader) getFresh(ctx context.Context) (DownloadTarget, *http.Response, error) {
@@ -378,11 +378,12 @@ func (d *Downloader) getFresh(ctx context.Context) (DownloadTarget, *http.Respon
 	// grant was acknowledged. Only replay the original GET before a body
 	// reaches the caller. Never repeat a mint or follow a failed redirect
 	// chain again. The separate 410 propagation loop keeps its own bound.
+	// Bound retry starts, not the body of a successful large download.
+	deadline := d.currentTime().Add(15 * time.Second)
 	resp, err := d.getTarget(ctx, target)
 	if target.Authorize == nil {
 		return target, resp, err
 	}
-	deadline := d.currentTime().Add(15 * time.Second)
 	if target.ValidUntil.Before(deadline) {
 		deadline = target.ValidUntil
 	}
@@ -503,24 +504,32 @@ func (d *Downloader) getTarget(ctx context.Context, target DownloadTarget) (*htt
 	if err == nil {
 		return resp, nil
 	}
+	return nil, downloadRequestError(ctx, err, target.Authorize != nil && !redirected)
+}
+
+func downloadRequestError(ctx context.Context, err error, originalGrant bool) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, fmt.Errorf("download canceled: %w", ctxErr)
+		return fmt.Errorf("download canceled: %w", ctxErr)
 	}
 	if errors.Is(err, errDownloadRedirectLimit) {
-		return nil, fmt.Errorf("%w: %w", ErrLinkUnavailable, errDownloadRedirectLimit)
+		return fmt.Errorf("%w: %w", ErrLinkUnavailable, errDownloadRedirectLimit)
 	}
 	if errors.Is(err, errDownloadRedirectAuthorization) {
-		return nil, fmt.Errorf("%w: could not authorize the content request", ErrLinkFetch)
+		return fmt.Errorf("%w: could not authorize the content request", ErrLinkFetch)
 	}
 	// net/http transport errors normally include req.URL. A granted content
 	// URL is short-lived authority, so never retain that error text or chain.
-	var networkError net.Error
-	if target.Authorize != nil && !redirected && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
-		(errors.As(err, &networkError) && networkError.Timeout())) {
-		return nil, errInterruptedGET
+	if originalGrant && interruptedGET(err) {
+		return errInterruptedGET
 	}
-	return nil, fmt.Errorf("%w: request failed", ErrLinkUnavailable)
+	return fmt.Errorf("%w: request failed", ErrLinkUnavailable)
+}
+
+func interruptedGET(err error) bool {
+	var networkError net.Error
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
+		(errors.As(err, &networkError) && networkError.Timeout())
 }
 
 func linkExpired(resp *http.Response) bool {

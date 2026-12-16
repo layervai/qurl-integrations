@@ -994,9 +994,13 @@ func TestGrantedGETRecovery(t *testing.T) {
 		life   time.Duration
 		want   error
 	}{
-		{"gateway", 502, 2, time.Minute, nil}, {"disconnect", 0, 2, time.Minute, nil},
-		{"persistent", 504, 4, time.Minute, ErrLinkFetch}, {"denied", 403, 1, time.Minute, ErrLinkFetch},
-		{"retry-after", 503, 1, time.Minute, ErrLinkFetch}, {"expired", 502, 1, time.Second, ErrLinkFetch},
+		{"cancel", 502, 1, time.Minute, context.Canceled},
+		{"gateway", 502, 2, time.Minute, nil},
+		{"disconnect", 0, 2, time.Minute, nil},
+		{"persistent", 504, 4, time.Minute, ErrLinkFetch},
+		{"denied", 403, 1, time.Minute, ErrLinkFetch},
+		{"retry-after", 503, 1, time.Minute, ErrLinkFetch},
+		{"expired", 502, 1, time.Second, ErrLinkFetch},
 		{"redirect", 302, 2, time.Minute, ErrLinkFetch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1030,10 +1034,19 @@ func TestGrantedGETRecovery(t *testing.T) {
 			d := Downloader{MintTarget: func(context.Context) (DownloadTarget, error) {
 				mints++
 				return DownloadTarget{URL: server.URL, ValidUntil: now.Add(tc.life), Authorize: func(r *http.Request) error { addTestGrantCookie(r); return nil }}, nil
-			}, now: func() time.Time { return now }, wait: func(_ context.Context, delay time.Duration) error { now = now.Add(delay); return nil }}
+			}, now: func() time.Time { return now }, wait: func(_ context.Context, delay time.Duration) error {
+				if tc.name == "cancel" {
+					return context.Canceled
+				}
+				now = now.Add(delay)
+				return nil
+			}}
 			var out bytes.Buffer
 			_, err := d.StreamTo(context.Background(), &out)
-			if !errors.Is(err, tc.want) || mints != 1 || hits.Load() != tc.hits || (err == nil && out.String() != "payload") || (err != nil && out.Len() != 0) {
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err=%v want %v", err, tc.want)
+			}
+			if mints != 1 || hits.Load() != tc.hits || (err == nil && out.String() != "payload") || (err != nil && out.Len() != 0) {
 				t.Fatalf("err=%v mints=%d hits=%d output=%q", err, mints, hits.Load(), out.String())
 			}
 		})
