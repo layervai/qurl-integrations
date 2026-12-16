@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.10.0](https://github.com/layervai/qurl-integrations/compare/v4.9.4...v4.10.0) (2026-12-16)
+
+
+### Features
+
+* **cli:** verify local HTTPS origins and prefer hybrid ML-KEM ([#2195](https://github.com/layervai/qurl-integrations/issues/2195)) ([b652e10](https://github.com/layervai/qurl-integrations/commit/b652e109f5b95cc8d900752f7270c9ef39601682))
+
 ## [4.9.4](https://github.com/layervai/qurl-integrations/compare/v4.9.3...v4.9.4) (2026-12-15)
 
 
