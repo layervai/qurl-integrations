@@ -985,3 +985,70 @@ func readTestFile(t *testing.T, path string) []byte {
 	}
 	return data
 }
+
+func TestGrantedGETRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		hits   int32
+		life   time.Duration
+		want   error
+	}{
+		{"cancel", 502, 1, time.Minute, context.Canceled},
+		{"gateway", 502, 2, time.Minute, nil},
+		{"disconnect", 0, 2, time.Minute, nil},
+		{"persistent", 504, 4, time.Minute, ErrLinkFetch},
+		{"denied", 403, 1, time.Minute, ErrLinkFetch},
+		{"retry-after", 503, 1, time.Minute, ErrLinkFetch},
+		{"expired", 502, 1, time.Second, ErrLinkFetch},
+		{"redirect", 302, 2, time.Minute, ErrLinkFetch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := hits.Add(1)
+				if _, err := r.Cookie(grantSessionCookie); err != nil {
+					t.Error("missing grant")
+				}
+				if r.URL.Path == "/next" || tc.status == 504 {
+					w.WriteHeader(504)
+					return
+				}
+				if n == 1 {
+					switch tc.status {
+					case 0:
+						panic(http.ErrAbortHandler)
+					case 503:
+						w.Header().Set("Retry-After", "60")
+					case 302:
+						w.Header().Set("Location", "/next")
+					}
+					w.WriteHeader(tc.status)
+					return
+				}
+				_, _ = io.WriteString(w, "payload")
+			}))
+			defer server.Close()
+			now := time.Now()
+			mints := 0
+			d := Downloader{MintTarget: func(context.Context) (DownloadTarget, error) {
+				mints++
+				return DownloadTarget{URL: server.URL, ValidUntil: now.Add(tc.life), Authorize: func(r *http.Request) error { addTestGrantCookie(r); return nil }}, nil
+			}, now: func() time.Time { return now }, wait: func(_ context.Context, delay time.Duration) error {
+				if tc.name == "cancel" {
+					return context.Canceled
+				}
+				now = now.Add(delay)
+				return nil
+			}}
+			var out bytes.Buffer
+			_, err := d.StreamTo(context.Background(), &out)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err=%v want %v", err, tc.want)
+			}
+			if mints != 1 || hits.Load() != tc.hits || (err == nil && out.String() != "payload") || (err != nil && out.Len() != 0) {
+				t.Fatalf("err=%v mints=%d hits=%d output=%q", err, mints, hits.Load(), out.String())
+			}
+		})
+	}
+}
