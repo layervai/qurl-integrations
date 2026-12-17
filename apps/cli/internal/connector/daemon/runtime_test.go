@@ -761,3 +761,14 @@ func TestDeferredGroupFactoryCloseWaitsForConcurrentNewGroupRunner(t *testing.T)
 		t.Fatalf("delegate closes = %d, want 1", delegate.closes.Load())
 	}
 }
+
+func TestSharedTunnelKeepalive(t *testing.T) {
+	t.Setenv("http_proxy", "")
+	common, err := ConfiguredFRPCommon(10, 60, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !*common.Transport.TCPMux || common.Transport.TCPMuxKeepaliveInterval != 10 || common.Transport.DialServerKeepAlive != 60 {
+		t.Fatal("expected one 10s mux probe per shared tunnel with unchanged TCP keepalive")
+	}
+}
