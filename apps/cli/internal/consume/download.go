@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/fatedier/frp/pkg/util/vhost"
 )
 
 // Doer is the injectable HTTP seam for downloads.
@@ -379,16 +381,24 @@ func (d *Downloader) getFresh(ctx context.Context) (DownloadTarget, *http.Respon
 	// reaches the caller. Never repeat a mint or follow a failed redirect
 	// chain again. The separate 410 propagation loop keeps its own bound.
 	// Bound retry starts, not the body of a successful large download.
-	deadline := d.currentTime().Add(15 * time.Second)
+	started := d.currentTime()
 	resp, err := d.getTarget(ctx, target)
-	if target.Authorize == nil {
+	if target.Authorize == nil || !d.grantIsLive(target) {
 		return target, resp, err
 	}
-	if target.ValidUntil.Before(deadline) {
-		deadline = target.ValidUntil
-	}
-	for _, delay := range [...]time.Duration{time.Second, 3 * time.Second, 6 * time.Second} {
-		if !retryDownload(resp, err) || !d.currentTime().Add(delay).Before(deadline) {
+	// The proxy can wait for a dead control connection before reporting
+	// failure. Allow time for the connector to re-admit its route (25s grace)
+	// only for the proxy's own missing-route response.
+	for index, delay := range [...]time.Duration{time.Second, 3 * time.Second, 6 * time.Second, 10 * time.Second, 15 * time.Second} {
+		window := downloadRetryWindow(resp, err)
+		if window == 0 || (index >= 3 && window != tunnelRecoveryWindow) {
+			break
+		}
+		deadline := started.Add(window)
+		if target.ValidUntil.Before(deadline) {
+			deadline = target.ValidUntil
+		}
+		if !d.currentTime().Add(delay).Before(deadline) {
 			break
 		}
 		if resp != nil {
@@ -410,18 +420,35 @@ func (d *Downloader) getFresh(ctx context.Context) (DownloadTarget, *http.Respon
 
 var errInterruptedGET = fmt.Errorf("%w: request failed", ErrLinkUnavailable)
 
-func retryDownload(resp *http.Response, err error) bool {
-	if err != nil {
-		return errors.Is(err, errInterruptedGET)
+const (
+	gatewayRecoveryWindow = 15 * time.Second
+	tunnelRecoveryWindow  = 65 * time.Second
+)
+
+func downloadRetryWindow(resp *http.Response, err error) time.Duration {
+	if errors.Is(err, errInterruptedGET) {
+		return gatewayRecoveryWindow
 	}
-	if resp.Request == nil || resp.Request.Response != nil || resp.Header.Get("Retry-After") != "" {
-		return false
+	if err != nil || resp.Request == nil || resp.Request.Response != nil || resp.Header.Get("Retry-After") != "" {
+		return 0
 	}
 	switch resp.StatusCode {
 	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return true
+		return gatewayRecoveryWindow
+	case http.StatusNotFound:
+		// FRP's HTTP reverse proxy maps a closed control stream to 404.
+		// Never interpret an origin's ordinary missing object as a lost route.
+		// Only error bodies reach this path and the caller discards them.
+		if resp.ContentLength == int64(len(vhost.NotFound)) {
+			timer := time.AfterFunc(time.Second, func() { _ = resp.Body.Close() })
+			defer timer.Stop()
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(len(vhost.NotFound))+1))
+			if readErr == nil && string(body) == vhost.NotFound {
+				return tunnelRecoveryWindow
+			}
+		}
 	}
-	return false
+	return 0
 }
 
 func (d *Downloader) mintTarget(ctx context.Context) (DownloadTarget, error) {

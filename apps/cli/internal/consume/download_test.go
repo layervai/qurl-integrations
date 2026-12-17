@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fatedier/frp/pkg/util/vhost"
 )
 
 // downloadHost is a scriptable link host: statuses queues per-request
@@ -1048,6 +1050,54 @@ func TestGrantedGETRecovery(t *testing.T) {
 			}
 			if mints != 1 || hits.Load() != tc.hits || (err == nil && out.String() != "payload") || (err != nil && out.Len() != 0) {
 				t.Fatalf("err=%v mints=%d hits=%d output=%q", err, mints, hits.Load(), out.String())
+			}
+		})
+	}
+}
+
+func TestRecoverClosedTunnelAfterSlowProxyFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		wantHits   int32
+	}{
+		{"closed control", vhost.NotFound, 6},
+		{"origin", strings.Repeat("x", len(vhost.NotFound)), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if hits.Add(1) < 6 {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = io.WriteString(w, tc.body)
+					return
+				}
+				_, _ = io.WriteString(w, "served")
+			}))
+			defer host.Close()
+			now := time.Now()
+			started := now
+			mints := 0
+			d := Downloader{MintTarget: func(context.Context) (DownloadTarget, error) {
+				mints++
+				return DownloadTarget{URL: host.URL, ValidUntil: started.Add(2 * time.Minute), Authorize: func(r *http.Request) error { addTestGrantCookie(r); return nil }}, nil
+			}, now: func() time.Time {
+				if hits.Load() > 0 && now.Equal(started) {
+					now = now.Add(25 * time.Second)
+				}
+				return now
+			},
+				wait: func(_ context.Context, delay time.Duration) error { now = now.Add(delay); return nil }}
+			var out bytes.Buffer
+			_, err := d.StreamTo(context.Background(), &out)
+			if hits.Load() != tc.wantHits || mints != 1 {
+				t.Fatalf("hits %d mints %d err %v", hits.Load(), mints, err)
+			}
+			if tc.wantHits == 1 {
+				if !errors.Is(err, ErrLinkFetch) {
+					t.Fatalf("origin error %v", err)
+				}
+			} else if err != nil || out.String() != "served" {
+				t.Fatalf("err %v out %q", err, out.String())
 			}
 		})
 	}
