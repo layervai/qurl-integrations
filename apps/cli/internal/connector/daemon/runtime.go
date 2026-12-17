@@ -49,6 +49,9 @@ func ConfiguredFRPCommon(dialTimeoutSeconds, keepaliveSeconds int64, caFile, ser
 	common.Transport.TLS.ServerName = serverName
 	common.Transport.DialServerTimeout = dialTimeoutSeconds
 	common.Transport.DialServerKeepAlive = keepaliveSeconds
+	// Probe the shared multiplexed connection, not each route. A one-way
+	// loss otherwise waits up to 30s before yamux starts its 10s ping timeout.
+	common.Transport.TCPMuxKeepaliveInterval = 10
 	if err := common.Complete(); err != nil {
 		return nil, fmt.Errorf("complete qURL daemon tunnel configuration: %w", err)
 	}
