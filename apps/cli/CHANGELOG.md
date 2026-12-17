@@ -1,5 +1,14 @@
 # Changelog
 
+## [4.10.1](https://github.com/layervai/qurl-integrations/compare/v4.10.0...v4.10.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **cli:** allow interrupted GETs to survive connector readmission ([#2203](https://github.com/layervai/qurl-integrations/issues/2203)) ([1d7240e](https://github.com/layervai/qurl-integrations/commit/1d7240eff630897350a4c9f99e45670d8a373ffc))
+* **cli:** recover a closed tunnel control stream during granted downloads ([#2201](https://github.com/layervai/qurl-integrations/issues/2201)) ([884f1b3](https://github.com/layervai/qurl-integrations/commit/884f1b39413417ee3de5ad80e33278dce10dc938))
+* **cli:** recover granted downloads during tunnel rotation ([#2199](https://github.com/layervai/qurl-integrations/issues/2199)) ([9291ba6](https://github.com/layervai/qurl-integrations/commit/9291ba62be1044169c8f78a7aff6cbc26f4840bf))
+
 ## [4.10.0](https://github.com/layervai/qurl-integrations/compare/v4.9.4...v4.10.0) (2026-12-16)
 
 
