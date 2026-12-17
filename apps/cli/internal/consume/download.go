@@ -388,7 +388,7 @@ func (d *Downloader) getFresh(ctx context.Context) (DownloadTarget, *http.Respon
 	}
 	// The proxy can wait for a dead control connection before reporting
 	// failure. Allow time for the connector to re-admit its route (25s grace)
-	// only for the proxy's own missing-route response.
+	// for a dropped connection or the proxy's own missing-route response.
 	for index, delay := range [...]time.Duration{time.Second, 3 * time.Second, 6 * time.Second, 10 * time.Second, 15 * time.Second} {
 		window := downloadRetryWindow(resp, err)
 		if window == 0 || (index >= 3 && window != tunnelRecoveryWindow) {
@@ -427,7 +427,7 @@ const (
 
 func downloadRetryWindow(resp *http.Response, err error) time.Duration {
 	if errors.Is(err, errInterruptedGET) {
-		return gatewayRecoveryWindow
+		return tunnelRecoveryWindow
 	}
 	if err != nil || resp.Request == nil || resp.Request.Response != nil || resp.Header.Get("Retry-After") != "" {
 		return 0
