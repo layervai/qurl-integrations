@@ -143,6 +143,6 @@ tool golang.org/x/vuln/cmd/govulncheck
 // verification, InitialRunID binding, and stream-aware drain.
 // v1.0.10 is the signed successor to Connector v0.14.8's FRP commit.
 // The owned-domain proof uses its tunnel TLS diagnostic.
-replace github.com/fatedier/frp => github.com/layervai/frp v1.0.10
+replace github.com/fatedier/frp => github.com/layervai/frp v1.0.12
 
 ignore node_modules
