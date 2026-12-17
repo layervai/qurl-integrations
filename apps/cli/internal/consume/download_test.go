@@ -1061,12 +1061,16 @@ func TestRecoverClosedTunnelAfterSlowProxyFailure(t *testing.T) {
 		wantHits   int32
 	}{
 		{"closed control", vhost.NotFound, 6},
+		{"transport loss", "", 6},
 		{"origin", strings.Repeat("x", len(vhost.NotFound)), 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var hits atomic.Int32
 			host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if hits.Add(1) < 6 {
+					if tc.body == "" {
+						panic(http.ErrAbortHandler)
+					}
 					w.WriteHeader(http.StatusNotFound)
 					_, _ = io.WriteString(w, tc.body)
 					return
@@ -1081,7 +1085,7 @@ func TestRecoverClosedTunnelAfterSlowProxyFailure(t *testing.T) {
 				mints++
 				return DownloadTarget{URL: host.URL, ValidUntil: started.Add(2 * time.Minute), Authorize: func(r *http.Request) error { addTestGrantCookie(r); return nil }}, nil
 			}, now: func() time.Time {
-				if hits.Load() > 0 && now.Equal(started) {
+				if tc.body != "" && hits.Load() > 0 && now.Equal(started) {
 					now = now.Add(25 * time.Second)
 				}
 				return now
@@ -1089,6 +1093,9 @@ func TestRecoverClosedTunnelAfterSlowProxyFailure(t *testing.T) {
 				wait: func(_ context.Context, delay time.Duration) error { now = now.Add(delay); return nil }}
 			var out bytes.Buffer
 			_, err := d.StreamTo(context.Background(), &out)
+			if tc.body == "" && now.Sub(started) != 35*time.Second {
+				t.Fatalf("transport recovery elapsed %v", now.Sub(started))
+			}
 			if hits.Load() != tc.wantHits || mints != 1 {
 				t.Fatalf("hits %d mints %d err %v", hits.Load(), mints, err)
 			}
