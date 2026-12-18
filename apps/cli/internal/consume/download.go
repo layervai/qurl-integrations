@@ -426,8 +426,9 @@ const (
 	tunnelRecoveryWindow  = 65 * time.Second
 )
 
-// Exact custom404Page from the deployed tunnel proxy. FRP also serves
-// its built-in page if that file is unavailable.
+// TODO(upstream-contract): keep these bytes in sync with deploy/404.html
+// (custom404Page) in the tunnel proxy until it signals control loss directly.
+// FRP serves its built-in page if that file is unavailable.
 //
 //go:embed tunnel-not-found.html
 var tunnelNotFound string
