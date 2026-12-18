@@ -254,7 +254,7 @@ jobs:
       - name: Verify Connector recovery and TLS with the CLI dependency versions
         shell: bash
         run: |
-          tests=(TestHermeticSessionGroupRecoversLostControlOnFreshAdmission TestHermeticRuntimeHeadersReachOnlyTheirOrigin)
+          tests=(TestHermeticSessionGroupRecoversLostControlOnFreshAdmission TestHermeticRuntimeHeadersReachOnlyTheirOrigin TestManagedTunnelTrust TestRefuseManagedDowngrade)
           pattern=$(IFS='|'; echo "^(${tests[*]})$")
           go test -mod=readonly -race -count=1 -timeout=3m -json \
             -run "$pattern" \
