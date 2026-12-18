@@ -5,3 +5,4 @@
 # `-text` opts these paths out of all line-ending conversion everywhere.
 **/testdata/** -text
 *.golden -text
+apps/cli/internal/consume/tunnel-not-found.html -text

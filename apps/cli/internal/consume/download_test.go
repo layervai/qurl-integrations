@@ -1061,6 +1061,9 @@ func TestRecoverClosedTunnelAfterSlowProxyFailure(t *testing.T) {
 		wantHits   int32
 	}{
 		{"closed control", vhost.NotFound, 6},
+		{"deployed proxy", tunnelNotFound, 6},
+		{"similar origin", tunnelNotFound[:len(tunnelNotFound)-1] + "!", 1},
+		{"longer origin", tunnelNotFound + "!", 1},
 		{"transport loss", "", 6},
 		{"origin", strings.Repeat("x", len(vhost.NotFound)), 1},
 	} {
@@ -1107,5 +1110,17 @@ func TestRecoverClosedTunnelAfterSlowProxyFailure(t *testing.T) {
 				t.Fatalf("err %v out %q", err, out.String())
 			}
 		})
+	}
+}
+
+func TestTunnelPageWithContentLength(t *testing.T) {
+	resp := &http.Response{
+		Request: &http.Request{}, StatusCode: http.StatusNotFound,
+		ContentLength: int64(len(tunnelNotFound)),
+		Body:          io.NopCloser(strings.NewReader(tunnelNotFound)),
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if got := downloadRetryWindow(resp, nil); got != tunnelRecoveryWindow {
+		t.Fatalf("retry window = %s", got)
 	}
 }

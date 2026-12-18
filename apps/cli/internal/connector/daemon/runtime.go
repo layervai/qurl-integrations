@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 	"github.com/fatedier/frp/pkg/transport"
@@ -51,7 +52,7 @@ func ConfiguredFRPCommon(dialTimeoutSeconds, keepaliveSeconds int64, caFile, ser
 	common.Transport.DialServerKeepAlive = keepaliveSeconds
 	// Probe the shared multiplexed connection, not each route. A one-way
 	// loss otherwise waits up to 30s before yamux starts its 10s ping timeout.
-	common.Transport.TCPMuxKeepaliveInterval = 10
+	common.Transport.TCPMuxKeepaliveInterval = 3
 	if err := common.Complete(); err != nil {
 		return nil, fmt.Errorf("complete qURL daemon tunnel configuration: %w", err)
 	}
@@ -91,6 +92,9 @@ func NewNativeGroupFactory(admitter ResourceAdmitter, common *v1.ClientCommonCon
 	}
 	sessions, err := connectorshare.NewFRPSessionGroupFactory(connectorshare.FRPGroupFactoryConfig{
 		Common: common, ClientVersion: version,
+		// A forced controller drain invalidates the old admission. Give FRP
+		// a brief reconnect opportunity before requesting a fresh one.
+		ControlRecoveryGrace: 3 * time.Second,
 	})
 	if err != nil {
 		return nil, err

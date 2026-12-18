@@ -2,6 +2,7 @@ package consume
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -387,7 +388,7 @@ func (d *Downloader) getFresh(ctx context.Context) (DownloadTarget, *http.Respon
 		return target, resp, err
 	}
 	// The proxy can wait for a dead control connection before reporting
-	// failure. Allow time for the connector to re-admit its route (25s grace)
+	// failure. Allow time for the connector to re-admit its route
 	// for a dropped connection or the proxy's own missing-route response.
 	for index, delay := range [...]time.Duration{time.Second, 3 * time.Second, 6 * time.Second, 10 * time.Second, 15 * time.Second} {
 		window := downloadRetryWindow(resp, err)
@@ -425,6 +426,13 @@ const (
 	tunnelRecoveryWindow  = 65 * time.Second
 )
 
+// TODO(upstream-contract): keep these bytes in sync with deploy/404.html
+// (custom404Page) in the tunnel proxy until it signals control loss directly.
+// FRP serves its built-in page if that file is unavailable.
+//
+//go:embed tunnel-not-found.html
+var tunnelNotFound string
+
 func downloadRetryWindow(resp *http.Response, err error) time.Duration {
 	if errors.Is(err, errInterruptedGET) {
 		return tunnelRecoveryWindow
@@ -439,11 +447,12 @@ func downloadRetryWindow(resp *http.Response, err error) time.Duration {
 		// FRP's HTTP reverse proxy maps a closed control stream to 404.
 		// Never interpret an origin's ordinary missing object as a lost route.
 		// Only error bodies reach this path and the caller discards them.
-		if resp.ContentLength == int64(len(vhost.NotFound)) {
+		// The branded page exceeds the HTTP server write buffer and can be chunked.
+		if resp.ContentLength == -1 || resp.ContentLength == int64(len(vhost.NotFound)) || resp.ContentLength == int64(len(tunnelNotFound)) {
 			timer := time.AfterFunc(time.Second, func() { _ = resp.Body.Close() })
 			defer timer.Stop()
-			body, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(len(vhost.NotFound))+1))
-			if readErr == nil && string(body) == vhost.NotFound {
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(max(len(vhost.NotFound), len(tunnelNotFound)))+1))
+			if readErr == nil && (string(body) == vhost.NotFound || string(body) == tunnelNotFound) {
 				return tunnelRecoveryWindow
 			}
 		}
