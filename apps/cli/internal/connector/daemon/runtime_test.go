@@ -768,7 +768,7 @@ func TestSharedTunnelKeepalive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !*common.Transport.TCPMux || common.Transport.TCPMuxKeepaliveInterval != 10 || common.Transport.DialServerKeepAlive != 60 {
-		t.Fatal("expected one 10s mux probe per shared tunnel with unchanged TCP keepalive")
+	if !*common.Transport.TCPMux || common.Transport.TCPMuxKeepaliveInterval != 3 || common.Transport.DialServerKeepAlive != 60 {
+		t.Fatal("expected one 3s mux probe per shared tunnel with unchanged TCP keepalive")
 	}
 }

@@ -1061,6 +1061,9 @@ func TestRecoverClosedTunnelAfterSlowProxyFailure(t *testing.T) {
 		wantHits   int32
 	}{
 		{"closed control", vhost.NotFound, 6},
+		{"deployed proxy", tunnelNotFound, 6},
+		{"similar origin", tunnelNotFound[:len(tunnelNotFound)-1] + "!", 1},
+		{"longer origin", tunnelNotFound + "!", 1},
 		{"transport loss", "", 6},
 		{"origin", strings.Repeat("x", len(vhost.NotFound)), 1},
 	} {
