@@ -851,19 +851,24 @@ curl --unix-socket "$STATE_DIR/daemon.sock" http://localhost/status
 curl --unix-socket "$STATE_DIR/daemon.sock" -X POST http://localhost/reload
 ```
 
-All daemon routes verify the tunnel server certificate with the system trust
-store and the hostname from authenticated NHP admission. The hosted deployment
-uses `connect.layerv.ai` in production and the host from your deployment profile in Sandbox.
-Certificate and key renewal does not require client updates. Runtime origin
-headers are now available on the default per-user daemon without a CA file.
+Hosted Connector tunnels require TLS 1.3, hybrid X25519MLKEM768 key exchange
+and an ML-DSA-65 certificate. The CLI checks the admitted hostname against a
+separate built-in trust root for each environment. It stops if verification
+fails. Do not set a custom tunnel CA or override the hosted server name.
+Install a CLI update before the hosted trust root changes. Leaf renewal under
+the same root needs no client change.
 
-Upgrade note: deployments that previously accepted a self-signed or private-CA
-tunnel certificate must now provide `--tunnel-ca-file`. Container images must
-include system CA certificates unless a custom CA file is supplied.
+This protection covers the Connector tunnel. Configure an HTTPS target to
+verify the connection from the Connector to your service. Existing HTTP
+and Unix socket targets still work.
+
+Self-hosted deployments use the system trust store by default. Include system
+CA certificates in the container or supply a custom CA file. Runtime origin
+headers require a verified tunnel.
 
 <!-- TODO(upstream-contract): NHP infra owns the hosted tunnel domain names. -->
 
-For a private CA, use `qurl daemon run --tunnel-ca-file
+For a self-hosted private CA, use `qurl daemon run --tunnel-ca-file
 /etc/qurl/tunnel-ca.pem`. The PEM file must use an absolute path and replaces
 the system CA certificates for that daemon. Use
 `--tunnel-server-name <name>` only when the deployment requires a different

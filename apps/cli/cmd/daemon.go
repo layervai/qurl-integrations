@@ -282,7 +282,7 @@ commands then reload this daemon and never install a background job.`,
 			return runShareDaemonWithDeployment(cmd.Context(), opts, stateDir, runtimeDir, jobVersion, headlessConfig, enrollmentTokenFile, hubOverride, deferFirstReconcile)
 		},
 	}
-	run.Flags().StringVar(&opts.tunnelCAFile, "tunnel-ca-file", "", "absolute path to custom tunnel CA certificates (PEM); defaults to system certificates")
+	run.Flags().StringVar(&opts.tunnelCAFile, "tunnel-ca-file", "", "absolute path to self-hosted tunnel CA certificates (PEM), defaults to system roots for self-hosted servers")
 	run.Flags().StringVar(&opts.tunnelServerName, "tunnel-server-name", "", "expected tunnel certificate name (default: admitted host)")
 	run.Flags().StringVar(&stateDir, "state-dir", "", "qURL share daemon state directory")
 	run.Flags().StringVar(&runtimeDir, "runtime-dir", "", "dedicated per-namespace directory for the qURL share daemon control socket (enforced mode 0700)")
