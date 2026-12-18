@@ -426,8 +426,8 @@ const (
 	tunnelRecoveryWindow  = 65 * time.Second
 )
 
-// Exact custom404Page from qurl-reverse-tunnel-server deploy/404.html at
-// 3e370398. FRP also serves its built-in page if that file is unavailable.
+// Exact custom404Page from the deployed tunnel proxy. FRP also serves
+// its built-in page if that file is unavailable.
 //
 //go:embed tunnel-not-found.html
 var tunnelNotFound string
