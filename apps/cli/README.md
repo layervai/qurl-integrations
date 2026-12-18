@@ -854,7 +854,8 @@ curl --unix-socket "$STATE_DIR/daemon.sock" -X POST http://localhost/reload
 Hosted Connector tunnels require TLS 1.3, hybrid X25519MLKEM768 key exchange
 and an ML-DSA-65 certificate. The CLI checks the admitted hostname against a
 separate built-in trust root for each environment. It stops if verification
-fails. Do not set a custom tunnel CA or override the hosted server name.
+fails. At tunnel admission, the Connector rejects a custom tunnel CA or a
+server name that differs from the assigned hosted name.
 Install a CLI update before the hosted trust root changes. Leaf renewal under
 the same root needs no client change.
 
