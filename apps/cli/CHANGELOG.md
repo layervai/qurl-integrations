@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.11.0](https://github.com/layervai/qurl-integrations/compare/v4.10.1...v4.11.0) (2026-12-18)
+
+
+### Features
+
+* **cli:** authenticate managed Connector tunnels with ML-DSA ([#2204](https://github.com/layervai/qurl-integrations/issues/2204)) ([b810d19](https://github.com/layervai/qurl-integrations/commit/b810d19b5da97ac82d765e9e6669bb8fb5e79c2c))
+
 ## [4.10.1](https://github.com/layervai/qurl-integrations/compare/v4.10.0...v4.10.1) (2026-12-17)
 
 
