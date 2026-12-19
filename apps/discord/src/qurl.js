@@ -1,3 +1,4 @@
+const { managedFetch } = require('./managed-fetch');
 const {
   QURLClient,
   ERROR_CODE_NETWORK,
@@ -99,12 +100,12 @@ function makeClient(apiKey, { signal, timeout = REQUEST_TIMEOUT_MS, maxRetries =
     ...(signal ? {
       fetch: async (url, init) => {
         signal.throwIfAborted();
-        return globalThis.fetch(url, {
+        return managedFetch(url, {
           ...init,
           signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
         });
       },
-    } : {}),
+    } : { fetch: managedFetch }),
   });
 }
 
@@ -202,7 +203,7 @@ async function getIdentity(apiKey, guildId) {
     // qurl-service until #1377 removes this SDK-gap shim.
     let response;
     try {
-      response = await globalThis.fetch(`${endpoint}/v1/me`, {
+      response = await managedFetch(`${endpoint}/v1/me`, {
         method: 'GET',
         redirect: 'error',
         headers: {

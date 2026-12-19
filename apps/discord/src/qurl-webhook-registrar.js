@@ -1,3 +1,4 @@
+const { managedFetch } = require('./managed-fetch');
 // qURL webhook self-registration
 //
 // Pre-#469 the operator had to register the bot's webhook subscription
@@ -169,7 +170,7 @@ async function callQurlService({ method, path, apiEndpoint, apiKey, body, timeou
   }
   let resp;
   try {
-    resp = await fetch(`${apiEndpoint}${path}`, opts);
+    resp = await managedFetch(`${apiEndpoint}${path}`, opts);
   } catch (err) {
     // fetch can reject before we have a response (AbortError on
     // timeout, DNS failure, TLS handshake error). Re-throw with `op`

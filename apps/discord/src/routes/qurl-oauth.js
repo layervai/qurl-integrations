@@ -1,3 +1,4 @@
+const { managedFetch } = require('../managed-fetch');
 // qURL OAuth routes — Stage 1 entry (/oauth/qurl/start via /qurl-admin setup)
 // and the shared callback (/oauth/qurl/callback) that Stage 2
 // (routes/discord-install.js) also chains into. Step-by-step user
@@ -354,7 +355,7 @@ router.get('/callback', rateLimit, async (req, res) => {
   let keyPrefix;
   try {
     const keyName = `Discord guild ${guildId}`;
-    const mintResp = await fetch(`${config.QURL_ENDPOINT}/v1/api-keys`, {
+    const mintResp = await managedFetch(`${config.QURL_ENDPOINT}/v1/api-keys`, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${accessToken}`,
@@ -440,7 +441,7 @@ router.get('/callback', rateLimit, async (req, res) => {
   //    previous key (if any) remains valid on qurl-service until the
   //    admin manually revokes it via layerv.ai.
   try {
-    const identity = await fetch(`${config.QURL_ENDPOINT}/v1/me`, {
+    const identity = await managedFetch(`${config.QURL_ENDPOINT}/v1/me`, {
       headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(QURL_SERVICE_TIMEOUT_MS),
     });
@@ -468,7 +469,7 @@ router.get('/callback', rateLimit, async (req, res) => {
     // `keyId` is guaranteed non-empty here — the missing-key_id 502
     // earlier in the handler returned before this block can run, so
     // the historical `if (keyId)` guard was dead code (round-9 #5).
-    fetch(`${config.QURL_ENDPOINT}/v1/api-keys/${encodeURIComponent(keyId)}`, {
+    managedFetch(`${config.QURL_ENDPOINT}/v1/api-keys/${encodeURIComponent(keyId)}`, {
       method: 'DELETE',
       headers: { 'Authorization': `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(ORPHAN_DELETE_TIMEOUT_MS),
