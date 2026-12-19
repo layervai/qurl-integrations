@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.7](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.6...slack-v0.6.7) (2026-12-19)
+
+
+### Bug Fixes
+
+* **slack:** require hybrid TLS on managed API requests ([#2212](https://github.com/layervai/qurl-integrations/issues/2212)) ([9ca5439](https://github.com/layervai/qurl-integrations/commit/9ca5439ec4bdd2966d185640acffc5112517128f))
+
 ## [0.6.6](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.5...slack-v0.6.6) (2026-12-15)
 
 
