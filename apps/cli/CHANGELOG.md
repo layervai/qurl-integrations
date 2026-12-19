@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.11.2](https://github.com/layervai/qurl-integrations/compare/v4.11.1...v4.11.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **cli:** retry temporary session reservation refusals during controller drains ([#2208](https://github.com/layervai/qurl-integrations/issues/2208)) ([3d65e5e](https://github.com/layervai/qurl-integrations/commit/3d65e5e9d8888bbef0fb04201dd6e7e5633dc66f))
+
 ## [4.11.1](https://github.com/layervai/qurl-integrations/compare/v4.11.0...v4.11.1) (2026-12-18)
 
 
