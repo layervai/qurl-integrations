@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/layervai/qurl-go/crid"
+	"github.com/layervai/qurl-go/hybridhttp"
 	"github.com/layervai/qurl-go/qurl"
 )
 
@@ -278,7 +279,8 @@ func New(baseURL, apiKey string, opts ...Option) *Client {
 		baseDelay:  defaultBaseDelay,
 		maxDelay:   defaultMaxDelay,
 		httpClient: &http.Client{
-			Timeout: defaultTimeout,
+			Transport: hybridhttp.Transport{},
+			Timeout:   defaultTimeout,
 		},
 	}
 	for _, o := range opts {
