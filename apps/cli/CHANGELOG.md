@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.11.1](https://github.com/layervai/qurl-integrations/compare/v4.11.0...v4.11.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **cli:** re-admit shared tunnels promptly after forced controller loss ([#2206](https://github.com/layervai/qurl-integrations/issues/2206)) ([d55164c](https://github.com/layervai/qurl-integrations/commit/d55164c38f623f2f5d7227e2f8ffc2915a8aceda))
+
 ## [4.11.0](https://github.com/layervai/qurl-integrations/compare/v4.10.1...v4.11.0) (2026-12-18)
 
 
