@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/layervai/qurl-go/hybridhttp"
 	qurlclient "github.com/layervai/qurl-integrations/shared/client"
 )
 
@@ -229,7 +230,7 @@ func (m *HTTPAPIKeyMinter) client() *http.Client {
 		return m.HTTPClient
 	}
 	m.defaultOnce.Do(func() {
-		m.defaultClient = &http.Client{Timeout: minterTimeout}
+		m.defaultClient = &http.Client{Timeout: minterTimeout, Transport: hybridhttp.Transport{}}
 	})
 	return m.defaultClient
 }
