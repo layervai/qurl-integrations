@@ -1,3 +1,4 @@
+const { managedFetch } = require('./managed-fetch');
 const { setTimeout: delay } = require('node:timers/promises');
 const { QURLClient } = require('@layervai/qurl');
 
@@ -415,7 +416,7 @@ async function uploadToConnector(sourceUrl, filename, contentType, apiKey, viewe
   form.append('file', blob, filename);
   appendViewerTtl(form, viewerTtlSeconds);
 
-  const uploadResponse = await fetch(`${config.CONNECTOR_URL}/api/upload`, {
+  const uploadResponse = await managedFetch(`${config.CONNECTOR_URL}/api/upload`, {
     method: 'POST',
     body: form,
     headers: { ...connectorAuthHeaders(apiKey) },
@@ -452,7 +453,7 @@ async function reUploadBuffer(fileBuffer, filename, contentType, apiKey, viewerT
   form.append('file', blob, filename);
   appendViewerTtl(form, viewerTtlSeconds);
 
-  const uploadResponse = await fetch(`${config.CONNECTOR_URL}/api/upload`, {
+  const uploadResponse = await managedFetch(`${config.CONNECTOR_URL}/api/upload`, {
     method: 'POST',
     body: form,
     headers: { ...connectorAuthHeaders(apiKey) },
@@ -573,7 +574,7 @@ async function mintLinks(resourceId, { expiresAt, n, apiKey, selfDestructSeconds
   let response;
   let bodyText = '';
   for (let attempt = 0; ; attempt++) {
-    response = await fetch(`${config.CONNECTOR_URL}/api/mint_link/${resourceId}`, {
+    response = await managedFetch(`${config.CONNECTOR_URL}/api/mint_link/${resourceId}`, {
       method: 'POST',
       redirect: 'error',
       headers: { 'Content-Type': 'application/json', ...connectorAuthHeaders(apiKey) },
@@ -680,7 +681,7 @@ async function discardBody(response) {
 async function postRevokeLinks(resourceId, batchIds, apiKey, parentSignal) {
   const signal = AbortSignal.any([AbortSignal.timeout(REVOKE_LINKS_TIMEOUT_MS), ...(parentSignal ? [parentSignal] : [])]);
   signal.throwIfAborted();
-  const post = () => fetch(`${config.CONNECTOR_URL}/api/revoke_links`, {
+  const post = () => managedFetch(`${config.CONNECTOR_URL}/api/revoke_links`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...connectorAuthHeaders(apiKey) },
     body: JSON.stringify({ resource_id: resourceId, qurl_ids: batchIds }),
@@ -1359,7 +1360,7 @@ async function uploadJsonToConnector(jsonPayload, filename, apiKey, viewerTtlSec
   form.append('file', blob, filename);
   appendViewerTtl(form, viewerTtlSeconds);
 
-  const uploadResponse = await fetch(`${config.CONNECTOR_URL}/api/upload`, {
+  const uploadResponse = await managedFetch(`${config.CONNECTOR_URL}/api/upload`, {
     method: 'POST',
     body: form,
     headers: { ...connectorAuthHeaders(apiKey) },
