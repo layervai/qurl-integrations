@@ -170,7 +170,15 @@ async function registrarFetch(url, opts) {
     }, (res) => {
       const parts = [];
       res.on('error', reject);
-      res.on('data', chunk => parts.push(chunk));
+      let size = 0;
+      res.on('data', chunk => {
+        size += chunk.length;
+        if (size > 4 * 1024 * 1024) {
+          res.destroy(new Error('Registrar response exceeds 4 MiB'));
+          return;
+        }
+        parts.push(chunk);
+      });
       res.on('end', () => resolve({
         status: res.statusCode, ok: res.statusCode >= 200 && res.statusCode < 300,
         text: async () => Buffer.concat(parts).toString('utf8'),
