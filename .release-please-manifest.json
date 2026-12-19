@@ -3,5 +3,5 @@
   "apps/discord": "0.2.10",
   "apps/chrome-extension": "1.1.1",
   "apps/edge-extension": "1.1.1",
-  "apps/cli": "4.11.1"
+  "apps/cli": "4.11.2"
 }
