@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/layervai/qurl-go/hybridhttp"
 )
 
 const (
@@ -54,7 +56,7 @@ func newTransport(cfg *Config) *transport {
 	// without mutating caller-owned test or embedding state. Redirect refusal
 	// applies to every client, not only the default: net/http can otherwise
 	// forward an Authorization header to a Location selected by the server.
-	httpClient := &http.Client{Timeout: defaultHTTPClientTimeout}
+	httpClient := &http.Client{Transport: hybridhttp.Transport{}, Timeout: defaultHTTPClientTimeout}
 	if cfg.HTTPClient != nil {
 		*httpClient = *cfg.HTTPClient
 		if httpClient.Timeout == 0 {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/layervai/qurl-go/hybridhttp"
 	"github.com/layervai/qurl-go/qurl"
 )
 
@@ -159,7 +160,7 @@ func sendPreviewFile(ctx context.Context, transport qurl.HTTPDoer, form *qurl.Pr
 	return nil
 }
 func previewUploadHTTPClient() *http.Client {
-	return &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &http.Client{Transport: hybridhttp.Transport{}, Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 // PreviewFileError reports a local file that the upload contract rejects.
