@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.11](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.10...discord-v0.2.11) (2026-12-19)
+
+
+### Bug Fixes
+
+* **discord:** require hybrid TLS for API and connector requests ([#2213](https://github.com/layervai/qurl-integrations/issues/2213)) ([536bb17](https://github.com/layervai/qurl-integrations/commit/536bb179797bea7d75be754fc47521a92060d0be))
+
 ## [0.2.10](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.9...discord-v0.2.10) (2026-12-15)
 
 
