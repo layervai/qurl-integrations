@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.11.3](https://github.com/layervai/qurl-integrations/compare/v4.11.2...v4.11.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **cli:** require hybrid TLS for managed API and preview requests ([#2210](https://github.com/layervai/qurl-integrations/issues/2210)) ([d4b6884](https://github.com/layervai/qurl-integrations/commit/d4b6884884245cf3170c47f5bec70039e13c07a9))
+
 ## [4.11.2](https://github.com/layervai/qurl-integrations/compare/v4.11.1...v4.11.2) (2026-12-19)
 
 
