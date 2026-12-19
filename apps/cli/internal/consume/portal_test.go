@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/layervai/qurl-go/qurl"
 )
@@ -323,4 +325,68 @@ func TestVerifyPreservesDeploymentFileError(t *testing.T) {
 	if !errors.Is(err, ErrAccessNotConfigured) || !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("file error lost: %v", err)
 	}
+}
+
+func TestEnterWhenReady(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		refusal  error
+		attempts int
+	}{
+		{"temporary", &qurl.ServerDenyError{ErrCode: "52005"}, 4},
+		{"authority", &qurl.ServerDenyError{ErrCode: "52028"}, 4},
+		{"denied", &qurl.ServerDenyError{ErrCode: "53001"}, 1},
+		{"verification", qurl.ErrSignature, 1},
+		{"overloaded", qurl.ErrServerOverloaded, 1},
+		{"ambiguous", errors.Join(context.DeadlineExceeded, &qurl.ServerDenyError{ErrCode: "52005"}), 1},
+		{"canceled", context.Canceled, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				attempts := 0
+				_, err := enterWhenReady(t.Context(), "original", func(_ context.Context, link string) (*qurl.ResourceHandle, error) {
+					if link != "original" {
+						t.Fatal("changed link")
+					}
+					attempts++
+					return nil, tc.refusal
+				})
+				if attempts != tc.attempts || !errors.Is(err, tc.refusal) {
+					t.Fatalf("attempts=%d err=%v", attempts, err)
+				}
+				if elapsed := time.Since(start); attempts > 1 && (elapsed < 3500*time.Millisecond || elapsed >= 7*time.Second) {
+					t.Fatalf("wait=%s", elapsed)
+				}
+			})
+		})
+	}
+}
+
+func TestEnterWhenReadyRecoveryAndCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, stop := range []bool{false, true} {
+			ctx, cancel := context.WithCancel(t.Context())
+			want := new(qurl.ResourceHandle)
+			attempts := 0
+			got, err := enterWhenReady(ctx, "original", func(context.Context, string) (*qurl.ResourceHandle, error) {
+				attempts++
+				if attempts == 1 {
+					if stop {
+						time.AfterFunc(time.Millisecond, cancel)
+					}
+					return nil, &qurl.ServerDenyError{ErrCode: "52005"}
+				}
+				return want, nil
+			})
+			cancel()
+			if stop {
+				if got != nil || !errors.Is(err, context.Canceled) || attempts != 1 {
+					t.Fatalf("cancel attempts=%d err=%v", attempts, err)
+				}
+			} else if got != want || err != nil || attempts != 2 {
+				t.Fatalf("recovery attempts=%d err=%v", attempts, err)
+			}
+		}
+	})
 }

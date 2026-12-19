@@ -5,9 +5,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/layervai/qurl-go/qurl"
 )
@@ -130,11 +132,41 @@ type AccessGrant struct {
 // is mapped to a customer-language sentinel; a link the platform cannot serve
 // headlessly fails loudly here and nothing is downloaded in its place.
 func (o *AccessOpener) Grant(ctx context.Context, link string) (AccessGrant, error) {
-	handle, err := o.enter(ctx, link)
+	handle, err := enterWhenReady(ctx, link, o.enter)
 	if err != nil {
 		return AccessGrant{}, classifyAccessError(err)
 	}
 	return accessGrantFromHandle(handle)
+}
+
+// A controller drain can temporarily prevent session reservation. Retry only
+// an explicit readiness refusal before a grant exists. Re-enter with the
+// original signed link so every attempt checks validity and policy again.
+func enterWhenReady(ctx context.Context, link string, enter func(context.Context, string) (*qurl.ResourceHandle, error)) (*qurl.ResourceHandle, error) {
+	delays := [...]time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second}
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		handle, err := enter(ctx, link)
+		// Require the SDK's direct negative acknowledgement (no session,
+		// token or open time). A joined error is ambiguous.
+		deny, refused := err.(*qurl.ServerDenyError) //nolint:errorlint // Only an unwrapped refusal permits a retry.
+		if handle != nil || attempt == len(delays) || !refused || deny == nil || !controllerNotReady(deny) {
+			return handle, err
+		}
+		base := delays[attempt]
+		// Jitter keeps concurrent visitors from retrying in lockstep.
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(base + rand.N(base)): //nolint:gosec // Non-secret retry jitter only.
+		}
+	}
+}
+
+func controllerNotReady(deny *qurl.ServerDenyError) bool {
+	return deny.ErrCode == "52005" || deny.ErrCode == "52028"
 }
 
 // Verify checks the issuer and independently held CRID without requesting access.
@@ -317,7 +349,7 @@ func classifyAccessError(err error) error {
 		// readiness, not a bad or expired access grant. Keep the internal code
 		// private while telling the customer that the same fresh link can be
 		// retried.
-		if deny.ErrCode == "52005" || deny.ErrCode == "52028" {
+		if controllerNotReady(deny) {
 			return ErrAccessBusy
 		}
 		return ErrAccessDenied
