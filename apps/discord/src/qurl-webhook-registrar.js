@@ -1,4 +1,3 @@
-const { managedFetch } = require('./managed-fetch');
 // qURL webhook self-registration
 //
 // Pre-#469 the operator had to register the bot's webhook subscription
@@ -157,6 +156,39 @@ class QurlServiceError extends Error {
   }
 }
 
+// The registration Lambda ships as a source-only archive. Its HTTPS
+// client uses the Node runtime and never forwards credentials on redirects.
+async function registrarFetch(url, opts) {
+  if (!process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    return require('./managed-fetch').managedFetch(url, opts);
+  }
+  const { request } = require('node:https');
+  return new Promise((resolve, reject) => {
+    const req = request(url, {
+      method: opts.method, headers: opts.headers, signal: opts.signal,
+      agent: false, minVersion: 'TLSv1.3', ecdhCurve: 'X25519MLKEM768',
+    }, (res) => {
+      const parts = [];
+      res.on('error', reject);
+      let size = 0;
+      res.on('data', chunk => {
+        size += chunk.length;
+        if (size > 4 * 1024 * 1024) {
+          res.destroy(new Error('Registrar response exceeds 4 MiB'));
+          return;
+        }
+        parts.push(chunk);
+      });
+      res.on('end', () => resolve({
+        status: res.statusCode, ok: res.statusCode >= 200 && res.statusCode < 300,
+        text: async () => Buffer.concat(parts).toString('utf8'),
+      }));
+    });
+    req.on('error', reject);
+    req.end(opts.body);
+  });
+}
+
 async function callQurlService({ method, path, apiEndpoint, apiKey, body, timeoutMs = 10_000 }) {
   const op = `${method} ${path}`;
   const opts = {
@@ -170,7 +202,7 @@ async function callQurlService({ method, path, apiEndpoint, apiKey, body, timeou
   }
   let resp;
   try {
-    resp = await managedFetch(`${apiEndpoint}${path}`, opts);
+    resp = await registrarFetch(`${apiEndpoint}${path}`, opts);
   } catch (err) {
     // fetch can reject before we have a response (AbortError on
     // timeout, DNS failure, TLS handshake error). Re-throw with `op`
