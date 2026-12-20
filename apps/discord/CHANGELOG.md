@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.12](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.11...discord-v0.2.12) (2026-12-20)
+
+
+### Bug Fixes
+
+* **discord:** keep the Lambda registrar independent of bot packages ([#2216](https://github.com/layervai/qurl-integrations/issues/2216)) ([4acf375](https://github.com/layervai/qurl-integrations/commit/4acf375e5b86bf955d0ac61af01a7687f473ce93))
+
 ## [0.2.11](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.10...discord-v0.2.11) (2026-12-19)
 
 
