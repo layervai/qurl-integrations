@@ -12,6 +12,12 @@ const managedFetch: FetchLike = (input, init) => {
   return fetch(input, options);
 };
 
+// Share this policy with provider binding. Injected fetch functions remain
+// under the caller's control, including in tests and private deployments.
+export function qurlFetch(endpoint: URL): FetchLike {
+  return hasIssuerPins(endpoint.href) ? managedFetch : fetch;
+}
+
 export interface QurlResource {
   readonly resourceId: string;
   // Connector routing contract. Present only on type=tunnel resources; the
@@ -138,7 +144,7 @@ export class HttpQurlClient implements QurlClient {
     this.#endpoint = new URL(options.endpoint.endsWith('/') ? options.endpoint : `${options.endpoint}/`);
     if (this.#endpoint.protocol !== 'https:' || this.#endpoint.username || this.#endpoint.password || this.#endpoint.pathname !== '/' || this.#endpoint.search || this.#endpoint.hash) throw new Error('qURL endpoint must be an HTTPS origin without credentials');
     if (!options.apiKey.trim()) throw new Error('qURL API key is required');
-    this.#apiKey = options.apiKey; this.#fetch = options.fetch ?? (hasIssuerPins(this.#endpoint.href) ? managedFetch : fetch); this.#userAgent = options.userAgent ?? 'qurl-teams/unknown';
+    this.#apiKey = options.apiKey; this.#fetch = options.fetch ?? qurlFetch(this.#endpoint); this.#userAgent = options.userAgent ?? 'qurl-teams/unknown';
   }
   async listResources(signal?: AbortSignal, cursor?: string): Promise<QurlPage> {
     const url = new URL('v1/resources', this.#endpoint); if (cursor) url.searchParams.set('cursor', cursor);
