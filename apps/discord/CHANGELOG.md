@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.13](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.12...discord-v0.2.13) (2026-12-21)
+
+
+### Features
+
+* verify issued links before Discord, Teams and Gmail delivery ([#2231](https://github.com/layervai/qurl-integrations/issues/2231)) ([0eb5828](https://github.com/layervai/qurl-integrations/commit/0eb5828e8f6acf10a8032bbc9f423b2cb0b20d4b))
+
 ## [0.2.12](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.11...discord-v0.2.12) (2026-12-20)
 
 
