@@ -435,6 +435,7 @@ func (c *Client) Create(ctx context.Context, input *CreateInput) (*CreateOutput,
 		return nil, err
 	}
 
+	// Custom API hosts do not have embedded issuer keys. Keep their wire format.
 	verify := qurl.ManagedIssuerVerifier(c.baseURL)
 	var (
 		endpoint string
@@ -486,30 +487,40 @@ func (c *Client) Create(ctx context.Context, input *CreateInput) (*CreateOutput,
 		req.Header.Set(HeaderIdempotencyKey, input.IdempotencyKey)
 	}
 
-	var out struct {
-		CreateOutput
-		CRID  string `json:"crid"`
-		Proof []byte `json:"issuer_proof_v1"`
-	}
+	var out createResponse
 	if _, err := c.do(req, &out, logLabel); err != nil {
 		return nil, err
 	}
 	if verify != nil {
-		if input.ResourceID != "" && input.ResourceID != out.CRID && input.ResourceID != out.ResourceID {
-			return nil, qurl.ErrCRIDMismatch
-		}
-		der, ok := ResourceKeyDER(out.ResourceID)
-		if !ok {
-			return nil, qurl.ErrCRIDMismatch
-		}
-		if match, err := crid.KeyMatches(out.CRID, der); err != nil || !match {
-			return nil, qurl.ErrCRIDMismatch
-		}
-		if err := verify(out.QURLLink, out.CRID, out.Proof); err != nil {
+		if err := out.verifyIssuer(input.ResourceID, verify); err != nil {
+			// The response is untrusted. Do not log its fields or revoke a link by a supplied ID.
+			c.logf("issuer check failed for %s. Link issuance is unconfirmed", logLabel)
 			return nil, err
 		}
 	}
 	return &out.CreateOutput, nil
+}
+
+type createResponse struct {
+	CreateOutput
+	CRID  string `json:"crid"`
+	Proof []byte `json:"issuer_proof_v1"`
+}
+
+// For target URLs, check the signed resource identity for consistency.
+// Only callers with a prior resource ID can independently pin the resource.
+func (out *createResponse) verifyIssuer(requested string, verify qurl.IssuerVerifier) error {
+	if requested != "" && requested != out.CRID && requested != out.ResourceID {
+		return fmt.Errorf("create response differs from requested resource: %w", qurl.ErrCRIDMismatch)
+	}
+	der, ok := ResourceKeyDER(out.ResourceID)
+	if !ok {
+		return fmt.Errorf("invalid resource key: %w", qurl.ErrCRIDMismatch)
+	}
+	if match, err := crid.KeyMatches(out.CRID, der); err != nil || !match {
+		return fmt.Errorf("resource key does not match CRID: %w", qurl.ErrCRIDMismatch)
+	}
+	return verify(out.QURLLink, out.CRID, out.Proof)
 }
 
 // createQurlBody is the wire shape for `POST /v1/qurls`. Mirrors the qURL

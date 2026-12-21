@@ -2798,7 +2798,7 @@ func TestManagedCreateRequiresIssuerProof(t *testing.T) {
 			apiEnvelope(t, w, map[string]any{"resource_id": testSharingID, "crid": testSharingCRID, "qurl_link": "secret-link"})
 			return w.Result(), nil
 		})
-		c := New("https://api.layerv.xyz", "test-key", WithHTTPClient(&http.Client{Transport: transport}))
+		c := New("https://api.layerv.ai", "test-key", WithHTTPClient(&http.Client{Transport: transport}))
 		out, err := c.Create(t.Context(), &input)
 		want := qurl.ErrSignature
 		if input.ResourceID == "wrong-resource" {
@@ -2807,5 +2807,34 @@ func TestManagedCreateRequiresIssuerProof(t *testing.T) {
 		if out != nil || calls != 1 || !errors.Is(err, want) || strings.Contains(err.Error(), "secret-link") {
 			t.Fatalf("calls=%d err=%v", calls, err)
 		}
+	}
+}
+
+func TestCreateResponseIssuerBinding(t *testing.T) {
+	var out createResponse
+	if err := json.Unmarshal([]byte(`{"resource_id":"`+testSharingID+`","crid":"`+testSharingCRID+`","qurl_link":"link","issuer_proof_v1":"+/8="}`), &out); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	verify := func(link, expected string, proof []byte) error {
+		calls++
+		if link != "link" || expected != testSharingCRID || !bytes.Equal(proof, []byte{251, 255}) {
+			return qurl.ErrSignature
+		}
+		return nil
+	}
+	for _, requested := range []string{"", testSharingID, testSharingCRID} {
+		if err := out.verifyIssuer(requested, verify); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range []string{"", "invalid!", "d3Jvbmc"} {
+		out.ResourceID = bad
+		if err := out.verifyIssuer("", verify); !errors.Is(err, qurl.ErrCRIDMismatch) {
+			t.Fatalf("bad resource accepted: %v", err)
+		}
+	}
+	if calls != 3 {
+		t.Fatalf("verifier calls = %d, want 3", calls)
 	}
 }
