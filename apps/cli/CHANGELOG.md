@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.12.0](https://github.com/layervai/qurl-integrations/compare/v4.11.3...v4.12.0) (2026-12-21)
+
+
+### Features
+
+* **cli:** verify issuer proofs before returning managed links ([#2218](https://github.com/layervai/qurl-integrations/issues/2218)) ([bd1d772](https://github.com/layervai/qurl-integrations/commit/bd1d7722bd47589d3366b4094cbdf7ef954db96f))
+
 ## [4.11.3](https://github.com/layervai/qurl-integrations/compare/v4.11.2...v4.11.3) (2026-12-19)
 
 
