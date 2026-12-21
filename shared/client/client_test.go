@@ -2474,14 +2474,14 @@ var mintAllowedKeys = map[string][]string{
 	// CreateQurlRequest
 	"POST /v1/qurls": {
 		"type", "target_url", "expires_in", "one_time_use",
-		"max_sessions", "session_duration", "access_policy", "label",
+		"max_sessions", "session_duration", "access_policy", "label", "include_issuer_proof",
 		"custom_domain",
 	},
 	// CreateQurlForResourceRequest — no target_url or resource_id (the id rides
 	// in the path), and no target_path (that is MintLinkRequest's field).
 	"POST /v1/resources/{id}/qurls": {
 		"expires_in", "one_time_use", "max_sessions", "session_duration",
-		"access_policy", "label",
+		"access_policy", "label", "include_issuer_proof",
 	},
 }
 
@@ -2573,6 +2573,9 @@ func TestMintBodiesCarryOnlyDeclaredFields(t *testing.T) {
 			var body map[string]json.RawMessage
 			if err := json.Unmarshal(captured, &body); err != nil {
 				t.Fatalf("unmarshal captured body: %v body=%s", err, captured)
+			}
+			if _, ok := body["include_issuer_proof"]; ok {
+				t.Fatal("custom endpoint received managed proof option")
 			}
 			allowed := make(map[string]bool, len(mintAllowedKeys[tc.endpoint]))
 			for _, k := range mintAllowedKeys[tc.endpoint] {

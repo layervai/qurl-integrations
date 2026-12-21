@@ -501,6 +501,8 @@ func (c *Client) Create(ctx context.Context, input *CreateInput) (*CreateOutput,
 	return &out.CreateOutput, nil
 }
 
+// TODO(upstream-contract): qurl-service #2312 defines issuer_proof_v1 as
+// standard base64 bytes on both individual create responses.
 type createResponse struct {
 	CreateOutput
 	CRID  string `json:"crid"`
@@ -533,6 +535,7 @@ func (out *createResponse) verifyIssuer(requested string, verify qurl.IssuerVeri
 // existing. Anything sent here has to be a property of CreateQurlRequest —
 // TestMintBodiesCarryOnlyDeclaredFields is the guard.
 type createQurlBody struct {
+	// TODO(upstream-contract): qurl-service #2312 accepts this opt-in on managed hosts.
 	IncludeIssuerProof bool   `json:"include_issuer_proof,omitempty"`
 	TargetURL          string `json:"target_url,omitempty"`
 	// `label` per CreateQurlRequest (not `description`).
@@ -550,6 +553,7 @@ type createQurlBody struct {
 // path, so it doesn't repeat in the body; target_url is absent for
 // the same reason — the resource already owns it).
 type createForResourceBody struct {
+	// TODO(upstream-contract): qurl-service #2312 accepts this opt-in on managed hosts.
 	IncludeIssuerProof bool `json:"include_issuer_proof,omitempty"`
 	// `label` per CreateQurlForResourceRequest (not `description`).
 	Label     string `json:"label,omitempty"`
