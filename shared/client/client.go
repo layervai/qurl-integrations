@@ -435,6 +435,8 @@ func (c *Client) Create(ctx context.Context, input *CreateInput) (*CreateOutput,
 		return nil, err
 	}
 
+	// Custom API hosts do not have embedded issuer keys. Keep their wire format.
+	verify := qurl.ManagedIssuerVerifier(c.baseURL)
 	var (
 		endpoint string
 		logLabel string
@@ -447,24 +449,26 @@ func (c *Client) Create(ctx context.Context, input *CreateInput) (*CreateOutput,
 		endpoint = c.baseURL + "/v1/resources/" + url.PathEscape(input.ResourceID) + "/qurls"
 		logLabel = http.MethodPost + " " + CreateForResourcePathLabel
 		body, err = json.Marshal(createForResourceBody{
-			Label:           input.Label,
-			ExpiresIn:       input.ExpiresIn,
-			OneTimeUse:      input.OneTimeUse,
-			MaxSessions:     input.MaxSessions,
-			SessionDuration: input.SessionDuration,
-			AccessPolicy:    input.AccessPolicy,
+			IncludeIssuerProof: verify != nil,
+			Label:              input.Label,
+			ExpiresIn:          input.ExpiresIn,
+			OneTimeUse:         input.OneTimeUse,
+			MaxSessions:        input.MaxSessions,
+			SessionDuration:    input.SessionDuration,
+			AccessPolicy:       input.AccessPolicy,
 		})
 	} else {
 		endpoint = c.baseURL + "/v1/qurls"
 		logLabel = "POST /v1/qurls"
 		body, err = json.Marshal(createQurlBody{
-			TargetURL:       input.TargetURL,
-			Label:           input.Label,
-			ExpiresIn:       input.ExpiresIn,
-			OneTimeUse:      input.OneTimeUse,
-			MaxSessions:     input.MaxSessions,
-			SessionDuration: input.SessionDuration,
-			AccessPolicy:    input.AccessPolicy,
+			IncludeIssuerProof: verify != nil,
+			TargetURL:          input.TargetURL,
+			Label:              input.Label,
+			ExpiresIn:          input.ExpiresIn,
+			OneTimeUse:         input.OneTimeUse,
+			MaxSessions:        input.MaxSessions,
+			SessionDuration:    input.SessionDuration,
+			AccessPolicy:       input.AccessPolicy,
 		})
 	}
 	if err != nil {
@@ -483,11 +487,42 @@ func (c *Client) Create(ctx context.Context, input *CreateInput) (*CreateOutput,
 		req.Header.Set(HeaderIdempotencyKey, input.IdempotencyKey)
 	}
 
-	var out CreateOutput
+	var out createResponse
 	if _, err := c.do(req, &out, logLabel); err != nil {
 		return nil, err
 	}
-	return &out, nil
+	if verify != nil {
+		if err := out.verifyIssuer(input.ResourceID, verify); err != nil {
+			// The response is untrusted. Do not log its fields or revoke a link by a supplied ID.
+			c.logf("issuer check failed for %s. Link issuance is unconfirmed", logLabel)
+			return nil, err
+		}
+	}
+	return &out.CreateOutput, nil
+}
+
+// TODO(upstream-contract): qurl-service #2312 defines issuer_proof_v1 as
+// standard base64 bytes on both individual create responses.
+type createResponse struct {
+	CreateOutput
+	CRID  string `json:"crid"`
+	Proof []byte `json:"issuer_proof_v1"`
+}
+
+// For target URLs, check the signed resource identity for consistency.
+// Only callers with a prior resource ID can independently pin the resource.
+func (out *createResponse) verifyIssuer(requested string, verify qurl.IssuerVerifier) error {
+	if requested != "" && requested != out.CRID && requested != out.ResourceID {
+		return fmt.Errorf("create response differs from requested resource: %w", qurl.ErrCRIDMismatch)
+	}
+	der, ok := ResourceKeyDER(out.ResourceID)
+	if !ok {
+		return fmt.Errorf("invalid resource key: %w", qurl.ErrCRIDMismatch)
+	}
+	if match, err := crid.KeyMatches(out.CRID, der); err != nil || !match {
+		return fmt.Errorf("resource key does not match CRID: %w", qurl.ErrCRIDMismatch)
+	}
+	return verify(out.QURLLink, out.CRID, out.Proof)
 }
 
 // createQurlBody is the wire shape for `POST /v1/qurls`. Mirrors the qURL
@@ -500,7 +535,9 @@ func (c *Client) Create(ctx context.Context, input *CreateInput) (*CreateOutput,
 // existing. Anything sent here has to be a property of CreateQurlRequest —
 // TestMintBodiesCarryOnlyDeclaredFields is the guard.
 type createQurlBody struct {
-	TargetURL string `json:"target_url,omitempty"`
+	// TODO(upstream-contract): qurl-service #2312 accepts this opt-in on managed hosts.
+	IncludeIssuerProof bool   `json:"include_issuer_proof,omitempty"`
+	TargetURL          string `json:"target_url,omitempty"`
 	// `label` per CreateQurlRequest (not `description`).
 	Label           string        `json:"label,omitempty"`
 	ExpiresIn       string        `json:"expires_in,omitempty"`
@@ -516,6 +553,8 @@ type createQurlBody struct {
 // path, so it doesn't repeat in the body; target_url is absent for
 // the same reason — the resource already owns it).
 type createForResourceBody struct {
+	// TODO(upstream-contract): qurl-service #2312 accepts this opt-in on managed hosts.
+	IncludeIssuerProof bool `json:"include_issuer_proof,omitempty"`
 	// `label` per CreateQurlForResourceRequest (not `description`).
 	Label     string `json:"label,omitempty"`
 	ExpiresIn string `json:"expires_in,omitempty"`

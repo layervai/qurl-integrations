@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/layervai/qurl-go/qurl"
+
 	"github.com/layervai/qurl-integrations/shared/client/clienttest"
 )
 
@@ -2472,14 +2474,14 @@ var mintAllowedKeys = map[string][]string{
 	// CreateQurlRequest
 	"POST /v1/qurls": {
 		"type", "target_url", "expires_in", "one_time_use",
-		"max_sessions", "session_duration", "access_policy", "label",
+		"max_sessions", "session_duration", "access_policy", "label", "include_issuer_proof",
 		"custom_domain",
 	},
 	// CreateQurlForResourceRequest — no target_url or resource_id (the id rides
 	// in the path), and no target_path (that is MintLinkRequest's field).
 	"POST /v1/resources/{id}/qurls": {
 		"expires_in", "one_time_use", "max_sessions", "session_duration",
-		"access_policy", "label",
+		"access_policy", "label", "include_issuer_proof",
 	},
 }
 
@@ -2571,6 +2573,9 @@ func TestMintBodiesCarryOnlyDeclaredFields(t *testing.T) {
 			var body map[string]json.RawMessage
 			if err := json.Unmarshal(captured, &body); err != nil {
 				t.Fatalf("unmarshal captured body: %v body=%s", err, captured)
+			}
+			if _, ok := body["include_issuer_proof"]; ok {
+				t.Fatal("custom endpoint received managed proof option")
 			}
 			allowed := make(map[string]bool, len(mintAllowedKeys[tc.endpoint]))
 			for _, k := range mintAllowedKeys[tc.endpoint] {
@@ -2778,5 +2783,61 @@ func TestValidateSharingStateRejectsNonCanonicalID(t *testing.T) {
 	sharing := &SharingState{ResourceID: id, CRID: testSharingCRID, DesiredState: desiredStateOff, ConnectionState: "stopped"}
 	if err := validateSharingState(id, sharing); err == nil || !strings.Contains(err.Error(), "resource identity is invalid") {
 		t.Fatalf("validateSharingState = %v, want the invalid-identity error", err)
+	}
+}
+
+func TestManagedCreateRequiresIssuerProof(t *testing.T) {
+	for _, input := range []CreateInput{{TargetURL: testTargetURL}, {ResourceID: testSharingID}, {ResourceID: testSharingCRID}, {ResourceID: "wrong-resource"}} {
+		calls := 0
+		transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			calls++
+			var body struct {
+				Proof bool `json:"include_issuer_proof"`
+			}
+			if json.NewDecoder(req.Body).Decode(&body) != nil || !body.Proof {
+				t.Fatal("proof not requested")
+			}
+			w := httptest.NewRecorder()
+			apiEnvelope(t, w, map[string]any{"resource_id": testSharingID, "crid": testSharingCRID, "qurl_link": "secret-link"})
+			return w.Result(), nil
+		})
+		c := New("https://api.layerv.ai", "test-key", WithHTTPClient(&http.Client{Transport: transport}))
+		out, err := c.Create(t.Context(), &input)
+		want := qurl.ErrSignature
+		if input.ResourceID == "wrong-resource" {
+			want = qurl.ErrCRIDMismatch
+		}
+		if out != nil || calls != 1 || !errors.Is(err, want) || strings.Contains(err.Error(), "secret-link") {
+			t.Fatalf("calls=%d err=%v", calls, err)
+		}
+	}
+}
+
+func TestCreateResponseIssuerBinding(t *testing.T) {
+	var out createResponse
+	if err := json.Unmarshal([]byte(`{"resource_id":"`+testSharingID+`","crid":"`+testSharingCRID+`","qurl_link":"link","issuer_proof_v1":"+/8="}`), &out); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	verify := func(link, expected string, proof []byte) error {
+		calls++
+		if link != "link" || expected != testSharingCRID || !bytes.Equal(proof, []byte{251, 255}) {
+			return qurl.ErrSignature
+		}
+		return nil
+	}
+	for _, requested := range []string{"", testSharingID, testSharingCRID} {
+		if err := out.verifyIssuer(requested, verify); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range []string{"", "invalid!", "d3Jvbmc"} {
+		out.ResourceID = bad
+		if err := out.verifyIssuer("", verify); !errors.Is(err, qurl.ErrCRIDMismatch) {
+			t.Fatalf("bad resource accepted: %v", err)
+		}
+	}
+	if calls != 3 {
+		t.Fatalf("verifier calls = %d, want 3", calls)
 	}
 }

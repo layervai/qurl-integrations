@@ -1841,3 +1841,31 @@ func TestMeParsesLinkedAccount(t *testing.T) {
 		t.Fatalf("linked account missing: %v", err)
 	}
 }
+
+func TestManagedShareRejectsMissingIssuerProof(t *testing.T) {
+	id := apitest.FixedResourceKey(t).CRID
+	calls := 0
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		var body struct {
+			Proof bool `json:"include_issuer_proof"`
+		}
+		if json.NewDecoder(req.Body).Decode(&body) != nil || !body.Proof {
+			t.Fatal("proof not requested")
+		}
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{"data": map[string]string{"crid": id, "qurl": "secret-link"}}); err != nil {
+			t.Fatal(err)
+		}
+		return w.Result(), nil
+	})
+	c, err := New(&Config{BaseURL: "https://api.layerv.ai", APIKey: "lv_test_example", HTTPClient: &http.Client{Transport: transport}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := c.Share(t.Context(), id, ShareOptions{})
+	if calls != 1 || link != nil || !errors.Is(err, qurl.ErrSignature) || strings.Contains(err.Error(), "secret-link") {
+		t.Fatalf("calls=%d err=%v", calls, err)
+	}
+}
