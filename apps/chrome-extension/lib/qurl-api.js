@@ -95,7 +95,15 @@ async function uploadFile(fileBuffer, filename, contentType) {
   }
   // Use URL constructor to safely join paths and avoid double-slash issues
   // if baseUrl ever ends with a trailing slash.
-  const apiUrl = new URL('api/upload', baseUrl + '/').toString();
+  const issuer = globalThis.QurlIssuer;
+  if (!issuer) {
+    return { success: false, resource_id: null, qurl_link: null, resource_url: null,
+      expires_at: null, error: 'Missing local verifier. Install the packaged extension.' };
+  }
+  const managed = issuer.managed(baseUrl);
+  const endpoint = new URL('api/upload', baseUrl + '/');
+  if (managed) endpoint.searchParams.set('include_issuer_proof', 'true');
+  const apiUrl = endpoint.toString();
 
   const boundary = createMultipartBoundary();
 
@@ -115,6 +123,7 @@ async function uploadFile(fileBuffer, filename, contentType) {
   try {
     const response = await fetch(apiUrl, {
       method: 'POST',
+      ...(managed ? { redirect: 'error' } : {}),
       headers,
       body,
       signal: abortController ? abortController.signal : undefined,
@@ -173,12 +182,18 @@ async function uploadFile(fileBuffer, filename, contentType) {
       };
     }
 
+    if (managed) {
+      if (!payloadObject || !payloadObject.qurl_link || !payloadObject.resource_id) {
+        throw new Error('Missing signed file link.');
+      }
+      await issuer.verify(baseUrl, payloadObject, payloadObject.resource_id);
+    }
     const resourceId = _get(payloadObject, 'resource_id', 'resourceId', 'id');
     // _get also coerces finite numbers to strings (useful for numeric resource_id). For the URL
     // fields that's harmless: a backend emitting a number would yield e.g. "123", which
     // normalizeAllowedLink rejects, so it surfaces as "no download link" rather than a bad link.
     const qurlLink = _get(payloadObject, 'qurl_link', 'qurlLink');
-    const resourceUrl = _get(payloadObject, 'resource_url', 'resourceUrl');
+    const resourceUrl = managed ? null : _get(payloadObject, 'resource_url', 'resourceUrl');
 
     // Treat "success but no usable link" as an error so the popup does not report
     // empty results. At least one of qurl_link or resource_url must be present.

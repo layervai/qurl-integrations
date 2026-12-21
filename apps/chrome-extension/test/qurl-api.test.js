@@ -3,6 +3,9 @@ const assert = require('node:assert/strict');
 const { webcrypto } = require('node:crypto');
 
 const qurlApi = require('../lib/qurl-api.js');
+// Parser fixtures model custom servers. Managed endpoints require proof below.
+global.QurlIssuer = { managed: () => false };
+
 
 const originalFetch = global.fetch;
 const originalChrome = global.chrome;
@@ -879,4 +882,20 @@ test('uploadFile reports network failures', async function () {
     expires_at: null,
     error: 'network down',
   });
+});
+
+test('managed upload blocks an invalid proof and the resource URL fallback', async function (t) {
+  global.chrome = undefined;
+  const original = global.QurlIssuer;
+  t.after(() => { global.QurlIssuer = original; });
+  global.QurlIssuer = { managed: () => true, verify: async () => { throw new Error('invalid proof'); } };
+  global.fetch = async (url, options) => {
+    assert.equal(new URL(url).searchParams.get('include_issuer_proof'), 'true');
+    assert.equal(options.redirect, 'error');
+    return Response.json({success: true, resource_id: 'id', qurl_link: 'secret', resource_url: 'other'});
+  };
+  const result = await qurlApi.uploadFile(new Uint8Array([1]), 'demo.txt', 'text/plain');
+  assert.equal(result.error, 'invalid proof');
+  assert.equal(result.qurl_link, null);
+  assert.equal(result.resource_url, null);
 });

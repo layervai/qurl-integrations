@@ -297,3 +297,13 @@ describe('qURL HTTP adapter', () => {
     await expect(client.listResources()).rejects.toThrow('qURL response exceeded the configured size limit');
   });
 });
+
+it('requests a proof on the managed API and withholds an unsigned link', async () => {
+  const send = vi.fn(async (_input: string | URL, init?: RequestInit) => {
+    expect(JSON.parse(String(init?.body))).toEqual({ include_issuer_proof: true });
+    return Response.json({ data: { resource_id: RESOURCE_KEY, qurl_link: 'secret' } }, { status: 201 });
+  });
+  const client = new HttpQurlClient({ endpoint: 'https://api.layerv.ai', apiKey: 'test', fetch: send });
+  await expect(client.create({ resourceId: RESOURCE_CRID })).rejects.toThrow(/Issuer proof verification failed/);
+  expect(send).toHaveBeenCalledTimes(1);
+});

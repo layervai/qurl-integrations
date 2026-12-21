@@ -3,7 +3,7 @@ import { decodeUtf8, readBoundedBody } from './http.js';
 import type { FetchLike, ProviderBinder, ProviderBindingRequest, ProviderBindingResult } from './interfaces.js';
 import { nullLogger, type Logger } from './interfaces.js';
 import { RedactingLogger } from './logger.js';
-import { HttpQurlClient } from './qurl-client.js';
+import { HttpQurlClient, qurlFetch } from './qurl-client.js';
 import type { TeamsDataStore, TenantCredential } from './teams-data.js';
 
 const BINDING_PATH = 'v1/external-identity-bindings';
@@ -61,7 +61,7 @@ export class HttpProviderBinder implements ProviderBinder {
     this.#endpoint = new URL(options.endpoint.endsWith('/') ? options.endpoint : `${options.endpoint}/`);
     if (this.#endpoint.protocol !== 'https:' || this.#endpoint.username || this.#endpoint.password || this.#endpoint.pathname !== '/' || this.#endpoint.search || this.#endpoint.hash) throw new Error('qURL endpoint must be an HTTPS origin');
     this.#data = options.data;
-    this.#fetch = options.fetch ?? fetch;
+    this.#fetch = options.fetch ?? qurlFetch(this.#endpoint);
     this.#timeoutMs = options.timeoutMs ?? 15_000;
     this.#logger = options.logger ?? nullLogger;
     if (!Number.isSafeInteger(this.#timeoutMs) || this.#timeoutMs < 1) throw new Error('qURL binding timeout is invalid');

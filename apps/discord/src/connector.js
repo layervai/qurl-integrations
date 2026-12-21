@@ -1,6 +1,7 @@
+const { verifyMLDSA65 } = require('./issuer');
 const { managedFetch } = require('./managed-fetch');
 const { setTimeout: delay } = require('node:timers/promises');
-const { QURLClient } = require('@layervai/qurl');
+const { QURLClient, hasIssuerPins, verifyManagedIssuance } = require('@layervai/qurl');
 
 const config = require('./config');
 const logger = require('./logger');
@@ -111,6 +112,16 @@ function parseConnectorBody(bodyText) {
   } catch { /* not JSON, ignore */ }
 
   return { parsed, apiCode, apiDetail };
+}
+
+function proofUrl(endpoint) {
+  return hasIssuerPins(endpoint) ? endpoint + '?include_issuer_proof=true' : endpoint;
+}
+
+async function verifyFileLink(entry) {
+  if (!hasIssuerPins(config.CONNECTOR_URL)) return;
+  await verifyManagedIssuance(config.CONNECTOR_URL, entry, verifyMLDSA65);
+  delete entry.issuer_proof_v1;
 }
 
 // One identity rule for the thrown error and cleanup: only bounded ids that
@@ -416,7 +427,8 @@ async function uploadToConnector(sourceUrl, filename, contentType, apiKey, viewe
   form.append('file', blob, filename);
   appendViewerTtl(form, viewerTtlSeconds);
 
-  const uploadResponse = await managedFetch(`${config.CONNECTOR_URL}/api/upload`, {
+  const uploadResponse = await managedFetch(proofUrl(`${config.CONNECTOR_URL}/api/upload`), {
+    redirect: 'error',
     method: 'POST',
     body: form,
     headers: { ...connectorAuthHeaders(apiKey) },
@@ -429,6 +441,7 @@ async function uploadToConnector(sourceUrl, filename, contentType, apiKey, viewe
 
   const result = await uploadResponse.json();
   assertUploadResult('Connector upload', result);
+  await verifyFileLink(result);
 
   logger.info('Uploaded to connector', {
     md5_prefix: md5Prefix(result.hash),
@@ -453,7 +466,8 @@ async function reUploadBuffer(fileBuffer, filename, contentType, apiKey, viewerT
   form.append('file', blob, filename);
   appendViewerTtl(form, viewerTtlSeconds);
 
-  const uploadResponse = await managedFetch(`${config.CONNECTOR_URL}/api/upload`, {
+  const uploadResponse = await managedFetch(proofUrl(`${config.CONNECTOR_URL}/api/upload`), {
+    redirect: 'error',
     method: 'POST',
     body: form,
     headers: { ...connectorAuthHeaders(apiKey) },
@@ -466,6 +480,7 @@ async function reUploadBuffer(fileBuffer, filename, contentType, apiKey, viewerT
 
   const result = await uploadResponse.json();
   assertUploadResult('Connector re-upload', result);
+  await verifyFileLink(result);
 
   logger.info('Re-uploaded to connector (new resource)', {
     md5_prefix: md5Prefix(result.hash),
@@ -574,7 +589,7 @@ async function mintLinks(resourceId, { expiresAt, n, apiKey, selfDestructSeconds
   let response;
   let bodyText = '';
   for (let attempt = 0; ; attempt++) {
-    response = await managedFetch(`${config.CONNECTOR_URL}/api/mint_link/${resourceId}`, {
+    response = await managedFetch(proofUrl(`${config.CONNECTOR_URL}/api/mint_link/${resourceId}`), {
       method: 'POST',
       redirect: 'error',
       headers: { 'Content-Type': 'application/json', ...connectorAuthHeaders(apiKey) },
@@ -664,6 +679,19 @@ async function mintLinks(resourceId, { expiresAt, n, apiKey, selfDestructSeconds
     throw new Error('Connector mint_link returned no links array');
   }
 
+  try {
+    for (const link of result.links) await verifyFileLink(link);
+  } catch (error) {
+    // A successful write with a rejected proof still consumes live grants.
+    const { partialQurlIds } = partialQurlIdsFromLinks(result.links, n);
+    if (partialQurlIds.length) {
+      const cleanup = revokeMintedLinks(resourceId, partialQurlIds, apiKey).catch(() => {
+        logger.error('Connector rejected proof cleanup failed', { count: partialQurlIds.length });
+      });
+      await settlesWithin(cleanup, PARTIAL_MINT_CLEANUP_WAIT_MS);
+    }
+    throw error;
+  }
   logger.info('Minted links', { resource_ref: resourceIdLogRef(resourceId), count: result.links.length });
   return result.links;
 }
@@ -1038,6 +1066,8 @@ function getQurlClient() {
     // the detect POST's 60s; the retry worst case stays inside
     // Discord's 15-min deferred-interaction window.
     _qurlClient = new QURLClient({
+      fetch: managedFetch,
+      verifyMLDSA65,
       apiKey: config.DETECT_QURL_API_KEY ?? config.QURL_API_KEY,
       baseUrl: config.QURL_ENDPOINT,
       timeout: 30000,
@@ -1360,7 +1390,8 @@ async function uploadJsonToConnector(jsonPayload, filename, apiKey, viewerTtlSec
   form.append('file', blob, filename);
   appendViewerTtl(form, viewerTtlSeconds);
 
-  const uploadResponse = await managedFetch(`${config.CONNECTOR_URL}/api/upload`, {
+  const uploadResponse = await managedFetch(proofUrl(`${config.CONNECTOR_URL}/api/upload`), {
+    redirect: 'error',
     method: 'POST',
     body: form,
     headers: { ...connectorAuthHeaders(apiKey) },
@@ -1373,6 +1404,7 @@ async function uploadJsonToConnector(jsonPayload, filename, apiKey, viewerTtlSec
 
   const result = await uploadResponse.json();
   assertUploadResult('Connector JSON upload', result);
+  await verifyFileLink(result);
 
   logger.info('Uploaded JSON to connector', {
     md5_prefix: md5Prefix(result.hash),

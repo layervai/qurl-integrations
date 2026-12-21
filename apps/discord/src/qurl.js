@@ -1,3 +1,4 @@
+const { verifyMLDSA65 } = require('./issuer');
 const { managedFetch } = require('./managed-fetch');
 const {
   QURLClient,
@@ -92,6 +93,7 @@ function makeClient(apiKey, { signal, timeout = REQUEST_TIMEOUT_MS, maxRetries =
     throw new Error('QURL_API_KEY is not configured');
   }
   return new QURLClient({
+    verifyMLDSA65,
     apiKey: key,
     baseUrl: config.QURL_ENDPOINT,
     timeout,

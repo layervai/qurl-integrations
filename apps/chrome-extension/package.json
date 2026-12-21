@@ -21,8 +21,13 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "esbuild": "0.28.2",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
     "sharp": "^0.35.6"
+  },
+  "dependencies": {
+    "@layervai/qurl": "4.5.0",
+    "@noble/post-quantum": "0.7.1"
   }
 }
