@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/layervai/qurl-integrations/compare/chrome-extension-v1.1.1...chrome-extension-v1.2.0) (2026-12-21)
+
+
+### Features
+
+* verify issued links before Discord, Teams and Gmail delivery ([#2231](https://github.com/layervai/qurl-integrations/issues/2231)) ([0eb5828](https://github.com/layervai/qurl-integrations/commit/0eb5828e8f6acf10a8032bbc9f423b2cb0b20d4b))
+
 ## [1.1.1](https://github.com/layervai/qurl-integrations/compare/chrome-extension-v1.1.0...chrome-extension-v1.1.1) (2026-11-23)
 
 
