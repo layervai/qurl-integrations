@@ -150,7 +150,7 @@ it('uses fetch supported by the installed native SDK', async () => {
   await real.close();
 });
 
-it('addresses the real SDK mint by CRID, not the public-key resource_id', async () => {
+it('addresses the real SDK mint by CRID and blocks an unsigned response', async () => {
   const { QURLClient: RealQURLClient } = jest.requireActual('@layervai/qurl');
   const requests = [];
   const json = data => new Response(JSON.stringify({ data, meta: { request_id: 'req_test' } }), {
@@ -159,13 +159,14 @@ it('addresses the real SDK mint by CRID, not the public-key resource_id', async 
   require('@layervai/qurl').QURLClient.mockImplementation(options => new RealQURLClient({
     ...options,
     fetch: async (url, init) => {
+      if (init.method === 'POST') expect(JSON.parse(init.body).include_issuer_proof).toBe(true);
       requests.push(`${init.method} ${new URL(url).pathname}`);
       return init.method === 'GET'
         ? json([{ resource_id: publicKey, crid, status: 'active' }])
         : json(minted());
     },
   }));
-  await expect(detect(Buffer.from('x'), { guildId })).resolves.toEqual(result);
+  await expect(detect(Buffer.from('x'), { guildId })).rejects.toThrow(/Issuer proof verification failed/);
   expect(requests).toEqual(['GET /v1/resources', `POST /v1/resources/${crid}/qurls`]);
 });
 

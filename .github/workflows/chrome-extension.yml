@@ -109,7 +109,7 @@ jobs:
         with:
           # Edge builds shared source, so its Node version comes from there too.
           node-version-file: apps/chrome-extension/.nvmrc
-      # No npm install: the shared packager uses only Node.js built-ins and zip.
+      - run: npm ci --no-audit --prefix ../chrome-extension
       - run: npm run package:release
 
   chrome-required:

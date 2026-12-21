@@ -1,3 +1,4 @@
+const { ml_dsa65 } = require('@noble/post-quantum/ml-dsa.js');
 const { managedFetch } = require('./managed-fetch');
 const {
   QURLClient,
@@ -92,6 +93,7 @@ function makeClient(apiKey, { signal, timeout = REQUEST_TIMEOUT_MS, maxRetries =
     throw new Error('QURL_API_KEY is not configured');
   }
   return new QURLClient({
+    verifyMLDSA65: ml_dsa65.verify,
     apiKey: key,
     baseUrl: config.QURL_ENDPOINT,
     timeout,

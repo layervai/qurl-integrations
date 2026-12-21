@@ -1,6 +1,16 @@
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { hasIssuerPins, verifyManagedIssuance } from '@layervai/qurl';
+import { Agent } from 'undici';
+
 import { sha256Hex } from './encoding.js';
 import { decodeUtf8WithError, readBoundedBytes } from './http.js';
 import type { FetchLike } from './interfaces.js';
+
+const dispatcher = new Agent({ connect: { minVersion: 'TLSv1.3', ecdhCurve: 'X25519MLKEM768:X25519:P-256' } });
+const managedFetch: FetchLike = (input, init) => {
+  const options = { ...init, dispatcher };
+  return fetch(input, options);
+};
 
 export interface QurlResource {
   readonly resourceId: string;
@@ -128,7 +138,7 @@ export class HttpQurlClient implements QurlClient {
     this.#endpoint = new URL(options.endpoint.endsWith('/') ? options.endpoint : `${options.endpoint}/`);
     if (this.#endpoint.protocol !== 'https:' || this.#endpoint.username || this.#endpoint.password || this.#endpoint.pathname !== '/' || this.#endpoint.search || this.#endpoint.hash) throw new Error('qURL endpoint must be an HTTPS origin without credentials');
     if (!options.apiKey.trim()) throw new Error('qURL API key is required');
-    this.#apiKey = options.apiKey; this.#fetch = options.fetch ?? fetch; this.#userAgent = options.userAgent ?? 'qurl-teams/unknown';
+    this.#apiKey = options.apiKey; this.#fetch = options.fetch ?? (hasIssuerPins(this.#endpoint.href) ? managedFetch : fetch); this.#userAgent = options.userAgent ?? 'qurl-teams/unknown';
   }
   async listResources(signal?: AbortSignal, cursor?: string): Promise<QurlPage> {
     const url = new URL('v1/resources', this.#endpoint); if (cursor) url.searchParams.set('cursor', cursor);
@@ -148,7 +158,11 @@ export class HttpQurlClient implements QurlClient {
     if (!input.resourceId && !input.targetUrl) throw new Error('qURL create requires a target or resource');
     const body = requestBody(input); const url = input.resourceId ? new URL(`v1/resources/${encodeURIComponent(input.resourceId)}/qurls`, this.#endpoint) : new URL('v1/qurls', this.#endpoint);
     if (input.targetUrl) body.target_url = input.targetUrl;
-    return createOutputFromWire(await this.#request(url, { method: 'POST', body: JSON.stringify(body), ...(signal ? { signal } : {}), ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) }));
+    const managed = hasIssuerPins(url.href);
+    if (managed) body.include_issuer_proof = true;
+    const result = await this.#request(url, { method: 'POST', body: JSON.stringify(body), ...(signal ? { signal } : {}), ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) });
+    if (managed) await verifyManagedIssuance(url.href, responseData(result, 'qURL create'), ml_dsa65.verify, input.resourceId);
+    return createOutputFromWire(result);
   }
   async createResource(input: { readonly targetUrl?: string; readonly type: string; readonly slug?: string; readonly findOrCreate?: boolean; readonly idempotencyKey?: string }, signal?: AbortSignal): Promise<QurlResource> {
     const { idempotencyKey: requestKey, ...resource } = input;

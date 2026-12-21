@@ -49,6 +49,14 @@ function main(targetName = process.argv[2] || 'chrome') {
     copyRecursive(source, destination);
   }
 
+  // Bundle locally for both MV3 packages. No remote imports at runtime.
+  const issuer = require('esbuild').buildSync({
+    entryPoints: [path.join(projectRoot, 'scripts/issuer.mjs')],
+    bundle: true, write: false, platform: 'browser', format: 'iife',
+    target: 'chrome110', legalComments: 'inline',
+  });
+  const apiPath = path.join(target.releaseRoot, 'lib/qurl-api.js');
+  fs.writeFileSync(apiPath, "'use strict';\n" + issuer.outputFiles[0].text + fs.readFileSync(apiPath, 'utf8'));
   applyTargetMetadata(target);
   applyBuildOverrides(buildConfig, target.releaseRoot);
   validateReleaseManifest(target.releaseRoot, target.name);
