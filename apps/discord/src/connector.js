@@ -1,4 +1,4 @@
-const { ml_dsa65 } = require('@noble/post-quantum/ml-dsa.js');
+const { verifyMLDSA65 } = require('./issuer');
 const { managedFetch } = require('./managed-fetch');
 const { setTimeout: delay } = require('node:timers/promises');
 const { QURLClient, hasIssuerPins, verifyManagedIssuance } = require('@layervai/qurl');
@@ -120,7 +120,7 @@ function proofUrl(endpoint) {
 
 async function verifyFileLink(entry) {
   if (!hasIssuerPins(config.CONNECTOR_URL)) return;
-  await verifyManagedIssuance(config.CONNECTOR_URL, entry, ml_dsa65.verify);
+  await verifyManagedIssuance(config.CONNECTOR_URL, entry, verifyMLDSA65);
   delete entry.issuer_proof_v1;
 }
 
@@ -1067,7 +1067,7 @@ function getQurlClient() {
     // Discord's 15-min deferred-interaction window.
     _qurlClient = new QURLClient({
       fetch: managedFetch,
-      verifyMLDSA65: ml_dsa65.verify,
+      verifyMLDSA65,
       apiKey: config.DETECT_QURL_API_KEY ?? config.QURL_API_KEY,
       baseUrl: config.QURL_ENDPOINT,
       timeout: 30000,
