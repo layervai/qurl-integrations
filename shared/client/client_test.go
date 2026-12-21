@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/layervai/qurl-go/qurl"
+
 	"github.com/layervai/qurl-integrations/shared/client/clienttest"
 )
 
@@ -2778,5 +2780,32 @@ func TestValidateSharingStateRejectsNonCanonicalID(t *testing.T) {
 	sharing := &SharingState{ResourceID: id, CRID: testSharingCRID, DesiredState: desiredStateOff, ConnectionState: "stopped"}
 	if err := validateSharingState(id, sharing); err == nil || !strings.Contains(err.Error(), "resource identity is invalid") {
 		t.Fatalf("validateSharingState = %v, want the invalid-identity error", err)
+	}
+}
+
+func TestManagedCreateRequiresIssuerProof(t *testing.T) {
+	for _, input := range []CreateInput{{TargetURL: testTargetURL}, {ResourceID: testSharingID}, {ResourceID: testSharingCRID}, {ResourceID: "wrong-resource"}} {
+		calls := 0
+		transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			calls++
+			var body struct {
+				Proof bool `json:"include_issuer_proof"`
+			}
+			if json.NewDecoder(req.Body).Decode(&body) != nil || !body.Proof {
+				t.Fatal("proof not requested")
+			}
+			w := httptest.NewRecorder()
+			apiEnvelope(t, w, map[string]any{"resource_id": testSharingID, "crid": testSharingCRID, "qurl_link": "secret-link"})
+			return w.Result(), nil
+		})
+		c := New("https://api.layerv.xyz", "test-key", WithHTTPClient(&http.Client{Transport: transport}))
+		out, err := c.Create(t.Context(), &input)
+		want := qurl.ErrSignature
+		if input.ResourceID == "wrong-resource" {
+			want = qurl.ErrCRIDMismatch
+		}
+		if out != nil || calls != 1 || !errors.Is(err, want) || strings.Contains(err.Error(), "secret-link") {
+			t.Fatalf("calls=%d err=%v", calls, err)
+		}
 	}
 }

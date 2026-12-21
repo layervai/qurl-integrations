@@ -16,7 +16,7 @@ require (
 	github.com/fatedier/golib v0.8.2
 	github.com/layervai/qurl-conformance v0.17.2
 	github.com/layervai/qurl-connector v0.14.13
-	github.com/layervai/qurl-go v0.33.0
+	github.com/layervai/qurl-go v0.35.1-0.20261221055840-679f84ab4191
 	github.com/lestrrat-go/jwx/v2 v2.1.7
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
