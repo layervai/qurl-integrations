@@ -911,6 +911,32 @@ authorization expires. A header update is not immediate revocation; remove the
 route or stop the publisher to close its old work. See
 [docs/session-groups.md](../../docs/session-groups.md#runtime-request-headers).
 
+### Multipath TCP on managed Linux hosts
+
+The embedded Connector can authorize a second network path while a share is
+running. The host must support MPTCP and have subflow endpoints and routes
+for the networks you intend to use. Use an updated kernel and a serving cell
+that supports path authorization.
+
+Set both variables in the environment of the process that starts the
+Connector. Replace the interface names with the ones on your host.
+
+```sh
+GODEBUG=multipathtcp=1 QURL_MPTCP_INTERFACES=eth0,wlan0 \
+  qurl publish http://127.0.0.1:3000 --foreground --access invite_only
+```
+
+A running daemon keeps its original environment. The Connector checks up to
+four local IPv4 addresses on the listed interfaces. Each new address needs
+its own authenticated knock under the current session. A change to the public
+NAT address alone does not trigger this check.
+
+Use `ss -Mni` to check the tunnel socket. A negotiated connection with
+`subflows:1` has one extra subflow. A socket with `fallback` uses ordinary
+TCP. A switch can delay a request. If all paths fail, the Connector can
+reconnect with a new session. The host controls path selection and routing.
+Leave `QURL_MPTCP_INTERFACES` unset to disable extra knocks.
+
 ### Saved access rules
 
 Access rules are named presets for future shares. They work before account
