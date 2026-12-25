@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.13.0](https://github.com/layervai/qurl-integrations/compare/v4.12.0...v4.13.0) (2026-12-25)
+
+
+### Features
+
+* **cli:** authorize additional IPv4 paths for the embedded Connector on managed Linux MPTCP hosts. See the [setup instructions](https://github.com/layervai/qurl-integrations/blob/v4.13.0/apps/cli/README.md#multipath-tcp-on-managed-linux-hosts). ([#2237](https://github.com/layervai/qurl-integrations/pull/2237), [#2239](https://github.com/layervai/qurl-integrations/pull/2239))
+
 ## [4.12.0](https://github.com/layervai/qurl-integrations/compare/v4.11.3...v4.12.0) (2026-12-21)
 
 
