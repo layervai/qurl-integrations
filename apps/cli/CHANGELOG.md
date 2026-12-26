@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.14.0](https://github.com/layervai/qurl-integrations/compare/v4.13.0...v4.14.0) (2026-12-26)
+
+
+### Features
+
+* **cli:** Linux now requests MPTCP automatically for direct multiplexed tunnels and falls back to TCP when necessary. A negotiated socket can still have one path. Set `QURL_MPTCP_INTERFACES=off` to disable automatic negotiation and extra knocks. Restart the daemon to apply new environment settings. [Linux setup](https://github.com/layervai/qurl-integrations/blob/v4.14.0/apps/cli/README.md#multipath-tcp-on-managed-linux-hosts) ([#2241](https://github.com/layervai/qurl-integrations/pull/2241))
+
 ## [4.13.0](https://github.com/layervai/qurl-integrations/compare/v4.12.0...v4.13.0) (2026-12-25)
 
 
