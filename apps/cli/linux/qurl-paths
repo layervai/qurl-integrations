@@ -95,10 +95,18 @@ while IFS= read -r addr; do
     esac
     ip netns exec "$ns" nft add element ip qurl_egress frontends "{ $addr }"
 done <"$dir/$host"
+# Enforce the destination set again outside the service namespace.
+# The filter runs before source NAT. Only the reserved source is in scope.
+frontends=$(paste -sd, "$dir/$host")
 nft -f - <<RULES
 create table ip qurl_paths
+add set ip qurl_paths frontends { type ipv4_addr; }
+add element ip qurl_paths frontends { $frontends }
+add chain ip qurl_paths guard { type filter hook postrouting priority 90; policy accept; }
+add rule ip qurl_paths guard ip saddr 192.0.2.111 oifname "$dev" ip daddr @frontends tcp dport 7000-7002 counter accept
+add rule ip qurl_paths guard ip saddr 192.0.2.111 counter drop
 add chain ip qurl_paths srcnat { type nat hook postrouting priority srcnat; policy accept; }
-add rule ip qurl_paths srcnat ip saddr 192.0.2.111 oifname "$dev" tcp dport 7000-7002 masquerade
+add rule ip qurl_paths srcnat ip saddr 192.0.2.111 oifname "$dev" ip daddr @frontends tcp dport 7000-7002 masquerade
 RULES
 touch "$dir/owns-nat"
 touch "$dir/ready"
