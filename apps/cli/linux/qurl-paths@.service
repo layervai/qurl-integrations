@@ -1,0 +1,21 @@
+[Unit]
+Description=qURL isolated tunnel
+Requires=qurl-paths.service
+After=qurl-paths.service
+
+[Service]
+NetworkNamespacePath=/run/netns/qurl-paths
+DynamicUser=yes
+StandardInput=socket
+StandardOutput=null
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+ExecStart=/usr/bin/qurl __tunnel-socket

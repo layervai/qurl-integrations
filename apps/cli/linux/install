@@ -1,0 +1,13 @@
+#!/bin/sh
+# Install the socket once, including upgrades from packages without it.
+# Respect a local disable or mask on subsequent upgrades.
+if [ -d /run/systemd/system ] && command -v ip >/dev/null && command -v nft >/dev/null; then
+    systemctl daemon-reload || exit 0
+    if [ ! -e /var/lib/qurl-paths/installed ]; then
+        install -d -m 0755 /var/lib/qurl-paths || exit 0
+        if systemctl enable --now qurl-paths.socket; then
+            touch /var/lib/qurl-paths/installed
+        fi
+    fi
+fi
+exit 0

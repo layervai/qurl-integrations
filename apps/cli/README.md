@@ -930,15 +930,30 @@ to this check.
 With the kernel path manager, automatic discovery only authorizes
 configured subflow endpoints. Set
 `QURL_MPTCP_INTERFACES=off` to disable Connector path management and use
-the standard FRP dialer. The userspace manager needs multiple frontend
+the standard FRP dialer. This stops automatic path discovery and extra
+knocks. Restart an existing daemon to apply new environment settings.
+The userspace manager needs multiple frontend
 addresses for cross-zone operation.
 
-Linux controls which paths are available. A stock Linux host can negotiate
-MPTCP and still use only one path. On managed hosts with the userspace path
-manager and network administration rights, the Connector can join another
-zonal address on the same FRPS port. Use `ss -Mni` to check the socket.
-`subflows:1` indicates one extra path. If all paths fail, the Connector
-can reconnect with a fresh session.
+The Debian and RPM packages install a socket service on Linux hosts
+with systemd, iproute2 and nftables. The first eligible tunnel starts
+the service. It creates a private network namespace on a single
+supported physical IPv4 uplink. The service uses IPVLAN L3S and a
+temporary NAT rule for its own source and the tunnel ports. It leaves
+the host path manager and IP forwarding settings unchanged. The last
+tunnel to close releases the namespace and NAT rule.
+
+The service connects only to the managed ingress addresses. It passes
+the TCP socket to the Connector. The Connector keeps the keys, NHP
+session and TLS login. Two zonal paths can share the same local network.
+Loss of that network or FRPS can require a new session.
+
+If the service is unavailable, the Connector dials directly. This also
+applies to standalone archives and hosts with custom routing or MPTCP
+endpoints. A negotiated socket can have only one path. On a packaged
+host, use `sudo ip netns exec qurl-paths ss -Mni` while publishing.
+For a direct tunnel use `ss -Mni`. The field `subflows:1` means one
+extra path.
 
 ### Saved access rules
 

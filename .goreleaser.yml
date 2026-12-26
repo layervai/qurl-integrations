@@ -206,7 +206,20 @@ nfpms:
     formats:
       - deb
       - rpm
+    scripts:
+      postinstall: apps/cli/linux/install
+      preremove: apps/cli/linux/remove
     contents:
+      - src: apps/cli/linux/qurl-paths
+        dst: /usr/lib/qurl/qurl-paths
+        file_info:
+          mode: 0755
+      - src: apps/cli/linux/qurl-paths.socket
+        dst: /usr/lib/systemd/system/qurl-paths.socket
+      - src: apps/cli/linux/qurl-paths.service
+        dst: /usr/lib/systemd/system/qurl-paths.service
+      - src: apps/cli/linux/qurl-paths@.service
+        dst: /usr/lib/systemd/system/qurl-paths@.service
       - src: manpages/qurl.1
         dst: /usr/share/man/man1/qurl.1
 

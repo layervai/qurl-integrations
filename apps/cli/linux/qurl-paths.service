@@ -1,0 +1,11 @@
+[Unit]
+Description=Private qURL tunnel network
+After=network-online.target
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=qurl-paths
+ExecStart=/usr/lib/qurl/qurl-paths start
+ExecStop=/usr/lib/qurl/qurl-paths stop
