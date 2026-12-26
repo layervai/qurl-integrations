@@ -7,6 +7,7 @@ export PATH
 ns=qurl-paths
 dir=/run/qurl-paths
 cleanup() {
+    rm -f "$dir/ready"
     if [ -f "$dir/owns-nat" ]; then
         if nft list table ip qurl_paths >/dev/null 2>&1; then
             nft delete table ip qurl_paths || return 1
@@ -72,7 +73,11 @@ ip -n "$ns" link set lo up
 ip -n "$ns" addr add 192.0.2.111/32 dev qpath
 ip -n "$ns" link set qpath up
 ip -n "$ns" route add default dev qpath
-ip netns exec "$ns" sysctl -q -w net.mptcp.path_manager=userspace
+if [ -e /proc/sys/net/mptcp/path_manager ]; then
+    ip netns exec "$ns" sysctl -q -w net.mptcp.path_manager=userspace
+else
+    ip netns exec "$ns" sysctl -q -w net.mptcp.pm_type=1
+fi
 # A descriptor returned to the client must never grant access to other
 # destinations, even if the client disconnects and reuses that descriptor.
 ip netns exec "$ns" nft -f - <<'FILTER'
@@ -96,4 +101,5 @@ add chain ip qurl_paths srcnat { type nat hook postrouting priority srcnat; poli
 add rule ip qurl_paths srcnat ip saddr 192.0.2.111 oifname "$dev" tcp dport 7000-7002 masquerade
 RULES
 touch "$dir/owns-nat"
+touch "$dir/ready"
 trap - EXIT

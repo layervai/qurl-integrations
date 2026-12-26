@@ -3,6 +3,7 @@ Description=Private qURL tunnel network
 Wants=network-online.target
 After=network-online.target
 StopWhenUnneeded=yes
+CollectMode=inactive-or-failed
 
 [Service]
 Type=oneshot
@@ -10,5 +11,6 @@ RemainAfterExit=yes
 RuntimeDirectory=qurl-paths
 RuntimeDirectoryPreserve=yes
 TimeoutStartSec=10
-ExecStart=/usr/lib/qurl/qurl-paths start
+ExecCondition=/usr/lib/qurl/qurl-paths start
+ExecStart=/bin/true
 ExecStopPost=/usr/lib/qurl/qurl-paths stop
