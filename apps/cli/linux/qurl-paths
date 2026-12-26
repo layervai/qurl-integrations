@@ -8,17 +8,22 @@ ns=qurl-paths
 dir=/run/qurl-paths
 cleanup() {
     if [ -f "$dir/owns-nat" ]; then
-        nft delete table ip qurl_paths || :
+        if nft list table ip qurl_paths >/dev/null 2>&1; then
+            nft delete table ip qurl_paths || return 1
+        fi
         rm -f "$dir/owns-nat"
     fi
     if [ -f "$dir/owns-ns" ]; then
-        ip netns delete "$ns" || :
+        if [ -e "/run/netns/$ns" ]; then
+            ip netns delete "$ns" || return 1
+        fi
         rm -f "$dir/owns-ns"
     fi
+    rm -f "$dir"/connect.*
 }
 case "${1-}" in
     stop) cleanup; exit 0 ;;
-    start) ;;
+    start) cleanup ;;
     *) exit 2 ;;
 esac
 [ "$(cat /proc/sys/net/mptcp/enabled)" = 1 ]
@@ -33,24 +38,32 @@ esac
 [ -d "/sys/class/net/$dev/device" ]
 [ ! -e "/sys/class/net/$dev/master" ]
 [ -z "$(ip -4 route show table all match 192.0.2.111 | grep -v '^default ' || true)" ]
-for host in connect.layerv.ai connect.layerv.xyz; do
-    getent ahostsv4 "$host" | awk '!seen[$1]++ {print $1}' >"$dir/$host"
-done
+# TODO(upstream-contract): keep the managed names and ports aligned
+# with the Connector tunnel trust policy. No client supplies this value.
+host=${QURL_PATH_HOST:-connect.layerv.ai}
+case "$host" in
+    connect.*) ;;
+    *) exit 1 ;;
+esac
+case "$host" in
+    *[!a-z0-9.-]*) exit 1 ;;
+esac
+answers=$(getent ahostsv4 "$host") || exit 1
+printf '%s\n' "$answers" | awk '!seen[$1]++ {print $1}' >"$dir/$host"
+[ "$(wc -l <"$dir/$host")" -ge 2 ]
 # Do not move traffic around an existing VPN, policy route or container.
 # Hosts with nonstandard routing keep the normal FRP dialer.
 [ "$(ip -4 rule show | wc -l)" -eq 3 ]
-for host in connect.layerv.ai connect.layerv.xyz; do
-    while IFS= read -r addr; do
-        case "$addr" in
-            ""|*[!0-9.]*) exit 1 ;;
-        esac
-        route=$(ip -4 route get "$addr")
-        case " $route " in
-            *" dev $dev "*) ;;
-            *) exit 1 ;;
-        esac
-    done <"$dir/$host"
-done
+while IFS= read -r addr; do
+    case "$addr" in
+        ""|*[!0-9.]*) exit 1 ;;
+    esac
+    route=$(ip -4 route get "$addr")
+    case " $route " in
+        *" dev $dev "*) ;;
+        *) exit 1 ;;
+    esac
+done <"$dir/$host"
 trap 'cleanup' EXIT
 ip netns add "$ns"
 touch "$dir/owns-ns"
@@ -71,14 +84,12 @@ table ip qurl_egress {
     }
 }
 FILTER
-for host in connect.layerv.ai connect.layerv.xyz; do
-    while IFS= read -r addr; do
-        case "$addr" in
-            ""|*[!0-9.]*) continue ;;
-        esac
-        ip netns exec "$ns" nft add element ip qurl_egress frontends "{ $addr }"
-    done <"$dir/$host"
-done
+while IFS= read -r addr; do
+    case "$addr" in
+        ""|*[!0-9.]*) continue ;;
+    esac
+    ip netns exec "$ns" nft add element ip qurl_egress frontends "{ $addr }"
+done <"$dir/$host"
 nft -f - <<RULES
 create table ip qurl_paths
 add chain ip qurl_paths srcnat { type nat hook postrouting priority srcnat; policy accept; }

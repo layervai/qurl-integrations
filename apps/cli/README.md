@@ -941,7 +941,9 @@ the service. It creates a private network namespace on a single
 supported physical IPv4 uplink. The service uses IPVLAN L3S and a
 temporary NAT rule for its own source and the tunnel ports. It leaves
 the host path manager and IP forwarding settings unchanged. The last
-tunnel to close releases the namespace and NAT rule.
+tunnel to close releases the namespace and NAT rule. The service resolves frontend addresses
+when it starts. A new session can use direct dialing if those addresses
+become unavailable.
 
 The service connects only to the managed ingress addresses. It passes
 the TCP socket to the Connector. The Connector keeps the keys, NHP
