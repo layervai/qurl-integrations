@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.15.1](https://github.com/layervai/qurl-integrations/compare/v4.15.0...v4.15.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **cli:** Start and restart now allow time for the Connector to close a previous NHP session before the replacement starts serving. This also covers republishing a later serving epoch. The first epoch keeps the 30-second readiness limit. ([#2246](https://github.com/layervai/qurl-integrations/pull/2246))
+
 ## [4.15.0](https://github.com/layervai/qurl-integrations/compare/v4.14.0...v4.15.0) (2026-12-28)
 
 
