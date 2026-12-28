@@ -767,7 +767,7 @@ func finishLocalPublish(
 	if err := daemon.Ensure(ctx); err != nil {
 		return compensate(err)
 	}
-	sharing, err := waitForSharingWithDiagnostics(ctx, opts, client, local, stateDir, local.ServingEpoch, opts.sharingWaitFor("publish"))
+	sharing, err := waitForSharingWithDiagnostics(ctx, opts, client, local, stateDir, local.ServingEpoch, opts.sharingWaitLimit)
 	if err != nil {
 		return err
 	}
@@ -850,7 +850,7 @@ func runForegroundLocalPublish(
 	if err != nil {
 		return err
 	}
-	sharing, err := waitForSharingWithDiagnostics(ctx, opts, client, local, stateDir, local.ServingEpoch, opts.sharingWaitFor("publish"))
+	sharing, err := waitForSharingWithDiagnostics(ctx, opts, client, local, stateDir, local.ServingEpoch, opts.sharingWaitLimit)
 	if err != nil {
 		return err
 	}

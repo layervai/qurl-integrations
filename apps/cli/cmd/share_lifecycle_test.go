@@ -4231,6 +4231,7 @@ func TestDeleteFailureWithdrawsOnlyConfirmedRevokedShare(t *testing.T) {
 type delayedRetirementClient struct {
 	qurlapi.Client
 	readyAt time.Time
+	epoch   uint64
 }
 
 func (c delayedRetirementClient) Sharing(_ context.Context, id string) (*qurlapi.Sharing, error) {
@@ -4238,30 +4239,36 @@ func (c delayedRetirementClient) Sharing(_ context.Context, id string) (*qurlapi
 	if !time.Now().Before(c.readyAt) {
 		state = qurlapi.ConnectionServing
 	}
-	return &qurlapi.Sharing{CRID: id, ResourceID: "resource", ServingEpoch: 4, DesiredState: qurlapi.DesiredStateOn, ConnectionState: state}, nil
+	return &qurlapi.Sharing{CRID: id, ResourceID: "resource", ServingEpoch: c.epoch, DesiredState: qurlapi.DesiredStateOn, ConnectionState: state}, nil
 }
 
 func TestSharingWaitCoversPriorSessionRetirement(t *testing.T) {
-	for _, action := range []string{"start", "restart", "publish"} {
-		t.Run(action, func(t *testing.T) {
+	for _, tc := range []struct {
+		name                              string
+		epoch                             uint64
+		readyAfter, override, wantTimeout time.Duration
+	}{
+		{"initial publish", 1, 36 * time.Second, 0, 30 * time.Second},
+		{"republish", 2, 36 * time.Second, 0, 0},
+		{"start after stop", 3, 59 * time.Second, 0, 0},
+		{"restart", 4, 62 * time.Second, 0, 0},
+		{"stalled retirement", 4, 76 * time.Second, 0, 75 * time.Second},
+		{"explicit limit", 4, 36 * time.Second, time.Second, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				opts := &globalOpts{}
 				start := time.Now()
-				client := delayedRetirementClient{readyAt: start.Add(36 * time.Second)}
+				client := delayedRetirementClient{epoch: tc.epoch, readyAt: start.Add(tc.readyAfter)}
 				local := &connectorstate.LocalShare{ResourceID: "resource", CRID: "share"}
-				result, err := waitForSharing(t.Context(), client, local, 4, opts.sharingWaitFor(action))
-				if action == "publish" {
-					if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 30*time.Second {
-						t.Fatalf("publish after %v: %v", time.Since(start), err)
+				result, err := waitForSharingWithDiagnostics(t.Context(), &globalOpts{}, client, local, "", tc.epoch, tc.override)
+				if tc.wantTimeout != 0 {
+					if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != tc.wantTimeout {
+						t.Fatalf("after %v: %v, want deadline at %v", time.Since(start), err, tc.wantTimeout)
 					}
 					return
 				}
-				if err != nil || result == nil || result.ConnectionState != qurlapi.ConnectionServing || result.ServingEpoch != 4 {
+				if err != nil || result == nil || result.ConnectionState != qurlapi.ConnectionServing || result.ServingEpoch != tc.epoch {
 					t.Fatalf("after retirement: %+v, %v", result, err)
-				}
-				opts.sharingWaitLimit = time.Second
-				if opts.sharingWaitFor(action) != time.Second {
-					t.Fatal("explicit wait limit ignored")
 				}
 			})
 		})
