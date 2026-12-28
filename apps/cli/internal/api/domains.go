@@ -91,6 +91,9 @@ func ValidDomain(name string) bool {
 	return true
 }
 
+// TODO(upstream-contract): SuccessList omits empty data but always sends has_more.
+// Get includes eligible sign-in resources only with check_access_entrance.
+// Verify selects the exact eligible CRID and returns parent DNS checks only.
 const domainsPath = "/v1/domains"
 
 // List returns one page, including an empty page when the service omits data.
@@ -164,6 +167,7 @@ func (d *Domains) Verify(ctx context.Context, name, id, prefix string) (*Domain,
 	}
 	result.Checks = verified.Checks
 	if id != "" {
+		// An omitted prefix keeps the saved hostname or accepts the service default.
 		expected := ""
 		if prefix == "@" {
 			expected = name
@@ -195,7 +199,11 @@ func domainResponse(reply *restReply, err error, name string, status int) (*Doma
 
 // Map sets a resource domain or clears it when name is empty.
 func (d *Domains) Map(ctx context.Context, id, name string) (*DomainMapping, error) {
-	reply, err := d.c.doRESTOnce(ctx, http.MethodPatch, "/v1/resources/"+url.PathEscape(id), map[string]string{"custom_domain": name})
+	id, path, err := deviceGrantsPath(id)
+	if err != nil {
+		return nil, err
+	}
+	reply, err := d.c.doRESTOnce(ctx, http.MethodPatch, path, map[string]string{"custom_domain": name})
 	if err != nil {
 		return nil, err
 	}
@@ -203,10 +211,16 @@ func (d *Domains) Map(ctx context.Context, id, name string) (*DomainMapping, err
 		return nil, reply.problem()
 	}
 	var env struct {
-		Data DomainMapping `json:"data"`
+		Data struct {
+			DomainMapping
+			ResourceID string `json:"resource_id"`
+		} `json:"data"`
 	}
-	if json.Unmarshal(reply.body, &env) != nil || env.Data.CRID != id || env.Data.Domain != name {
-		return nil, fmt.Errorf("%w: resource domain not confirmed", qurl.ErrInvalidAPIResponse)
+	if json.Unmarshal(reply.body, &env) != nil || env.Data.Domain != name {
+		return nil, fmt.Errorf("%w: update accepted but resource domain not confirmed, check resource settings before retrying", qurl.ErrInvalidAPIResponse)
 	}
-	return &env.Data, nil
+	if err := validateSharingIdentity(id, &sharingRow{ResourceID: env.Data.ResourceID, CRID: env.Data.CRID}); err != nil {
+		return nil, fmt.Errorf("update accepted but resource identity not confirmed: %w", err)
+	}
+	return &env.Data.DomainMapping, nil
 }

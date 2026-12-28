@@ -13,7 +13,8 @@ import (
 )
 
 func TestDomains(t *testing.T) {
-	id := apitest.FixedResourceKey(t).CRID
+	key := apitest.FixedResourceKey(t)
+	id := key.CRID
 	const name = "app.example.com"
 	const get = "GET /v1/domains/app.example.com?check_access_entrance=true"
 	const verify = "POST /v1/domains/app.example.com/verify"
@@ -35,8 +36,10 @@ func TestDomains(t *testing.T) {
 		{"register", []string{"add", "APP.example.com"}, []step{{"POST /v1/domains", `{"domain":"app.example.com"}`, domain}}, "proof", false},
 		{"status", []string{"get", name}, []step{{get, "", domain}}, "active", false},
 		{"verify", []string{"verify", name}, []step{{verify, "", domain}, {get, "", domain}}, "active", false},
-		{"map", []string{"map", name, id, "-o", "json"}, []step{{patch, `{"custom_domain":"app.example.com"}`, fmt.Sprintf(`{"data":{"crid":%q,"custom_domain":"app.example.com"}}`, id)}}, name, false},
-		{"unmap", []string{"unmap", id}, []step{{patch, `{"custom_domain":""}`, fmt.Sprintf(`{"data":{"crid":%q}}`, id)}}, "unmapped", false},
+		{"map", []string{"map", name, id, "-o", "json"}, []step{{patch, `{"custom_domain":"app.example.com"}`, fmt.Sprintf(`{"data":{"resource_id":%q,"crid":%q,"custom_domain":"app.example.com"}}`, key.ResourceID, id)}}, name, false},
+		{"unmap", []string{"unmap", id}, []step{{patch, `{"custom_domain":""}`, fmt.Sprintf(`{"data":{"resource_id":%q,"crid":%q}}`, key.ResourceID, id)}}, "unmapped", false},
+		{"wrong key", []string{"map", name, id}, []step{{patch, `{"custom_domain":"app.example.com"}`, fmt.Sprintf(`{"data":{"resource_id":%q,"crid":%q,"custom_domain":"app.example.com"}}`, apitest.GenerateResourceKey(t).ResourceID, id)}}, "", true},
+		{"default hostname", []string{"sign-in", name, id}, []step{{verify + "?access_resource=" + id, "", domain}, {get, "", sign("access." + name)}}, "access." + name, false},
 		{"wrong resource", []string{"map", name, id}, []step{{patch, `{"custom_domain":"app.example.com"}`, `{"data":{"crid":"other","custom_domain":"app.example.com"}}`}}, "", true},
 		{"apex", []string{"sign-in", name, id, "--prefix", "@"}, []step{{verify + "?access_prefix=%40&access_resource=" + id, "", domain}, {get, "", sign(name)}}, id, false},
 		{"prefix", []string{"sign-in", name, id, "--prefix", "login"}, []step{{verify + "?access_prefix=login&access_resource=" + id, "", domain}, {get, "", sign("login." + name)}}, "login." + name, false},
