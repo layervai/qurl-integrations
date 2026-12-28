@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.16.0](https://github.com/layervai/qurl-integrations/compare/v4.15.1...v4.16.0) (2026-12-28)
+
+
+### Features
+
+* **cli:** Manage custom domains, map a domain to a resource, and set the sign-in destination with `qurl domains`. ([#2252](https://github.com/layervai/qurl-integrations/pull/2252))
+* **cli:** Use one link for multiple verified email domains and individual addresses. Pass a quoted list such as `--email-domain '*@example.org, *@example.net, guest@example.com'` to publish, create a rule, or update an existing resource with `qurl access configure`. ([#2248](https://github.com/layervai/qurl-integrations/pull/2248))
+
 ## [4.15.1](https://github.com/layervai/qurl-integrations/compare/v4.15.0...v4.15.1) (2026-12-28)
 
 
