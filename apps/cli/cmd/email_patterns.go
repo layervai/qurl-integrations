@@ -9,7 +9,7 @@ import (
 const emailPatternHelp = "exact domain or comma-separated patterns, e.g. *@example.org,*@example.net,guest@example.com"
 
 // Reserve explicit wildcard input for domains. Keep mailbox local parts intact.
-func parseEmailPatterns(raw string) (string, []string, error) {
+func parseEmailPatterns(raw string) (primary string, entries []string, err error) {
 	if !strings.Contains(raw, ",") && !strings.HasPrefix(raw, "*@") {
 		return raw, nil, nil
 	}
