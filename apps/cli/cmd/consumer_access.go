@@ -109,7 +109,7 @@ Changing the policy can end access granted under the previous version.`,
 	cmd.Flags().StringVar(&stripePrice, stripePriceFlag, "", "Stripe price for paid contract access; LayerV collects 3%")
 	cmd.Flags().Int64Var(&paymentAccessSeconds, paymentAccessSecondsFlag, 0, "one-time access duration; zero lasts for the resource lifetime; subscriptions require zero")
 	cmd.Flags().BoolVar(&requirePasskey, requirePasskeyFlag, false, "email access: require a passkey after email verification")
-	cmd.Flags().StringVar(&emailDomain, consumerEmailDomainFlag, "", "exact lowercase email domain for email_domain access")
+	cmd.Flags().StringVar(&emailDomain, consumerEmailDomainFlag, "", emailPatternHelp)
 	cmd.Flags().StringVar(&email, "email", "", "email address for an invitation")
 	cmd.Flags().StringVar(&mode, modeFlag, "", "private access policy")
 	cmd.Flags().StringVar(&contract, consumerContract, "", "publisher contract identifier")
@@ -152,6 +152,7 @@ const (
 )
 
 type consumerAccessInput struct {
+	allowedEmails                                                                                              []string
 	requirePasskey                                                                                             bool
 	stripeAccount, stripePrice                                                                                 string
 	paymentAccessSeconds                                                                                       int64
@@ -228,6 +229,13 @@ func validateConsumerFields(input *consumerAccessInput) error {
 		// Exact receipt retries can recover a pending notification after expiry.
 		input.expiresAt = &parsed
 	}
+	if input.action == consumerConfigure && input.policy == nil {
+		primary, entries, err := parseEmailPatterns(input.emailDomain)
+		if err != nil {
+			return exitcode.UsageError(err)
+		}
+		input.emailDomain, input.allowedEmails = primary, entries
+	}
 	if input.action == consumerConfigure && input.policy == nil && qurlapi.ValidateConsumerPolicyFields(input.mode, input.contract, input.emailDomain) != nil {
 		return exitcode.UsageError(errors.New("choose a valid --mode; --email-domain requires email_domain mode and an exact lowercase DNS domain; --contract requires contract mode"))
 	}
@@ -290,7 +298,7 @@ func executeConsumerAction(ctx context.Context, owner qurlapi.ConsumerManagement
 	case consumerRevokeGrant:
 		result.Grant, err = owner.RevokeConsumerGrant(ctx, crid, input.decision, input.version)
 	case consumerConfigure:
-		policy := qurl.ConsumerAccessPolicy{RequirePasskey: input.requirePasskey, Mode: input.mode, Version: input.version + 1, ContractID: input.contract, EmailDomain: input.emailDomain}
+		policy := qurl.ConsumerAccessPolicy{RequirePasskey: input.requirePasskey, Mode: input.mode, Version: input.version + 1, ContractID: input.contract, EmailDomain: input.emailDomain, AllowedEmails: input.allowedEmails}
 		if input.policy != nil {
 			policy = *input.policy
 		}

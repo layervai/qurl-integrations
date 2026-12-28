@@ -1058,6 +1058,18 @@ On a deployment that supports consumer policies, choose private access with
 For a company mailbox domain, use `--access email_domain --email-domain example.com`.
 The domain must be lowercase and exact: it does not include subdomains or other domains.
 Consumers verify their mailbox before access.
+
+For multiple domains, quote the full list. Include at least one `*@domain`.
+You can add exact mailboxes. Each verified mailbox needs to match only one entry.
+To replace the list on the same link, use the current policy version.
+
+```bash
+qurl access configure <CRID> --mode email_domain --version <current-version> \
+  --email-domain '*@example.org, *@example.net, guest@example.com'
+```
+
+The same list works with `qurl publish` and `qurl rules create`.
+
 Contract mode also needs `--contract <identifier>`. These flags cannot be
 combined with `--public`, legacy access requests, or legacy device allowlists.
 The reply must confirm `private: true` and the requested `consumer_access` policy.
