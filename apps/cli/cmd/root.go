@@ -505,9 +505,6 @@ func (o *globalOpts) applyDefaults() {
 	if o.resolveSessionConfig == nil {
 		o.resolveSessionConfig = sessionconfig.Resolve
 	}
-	if o.sharingWaitLimit <= 0 {
-		o.sharingWaitLimit = 30 * time.Second
-	}
 	if o.openRegisteredClient == nil {
 		o.openRegisteredClient = o.openNativeRegisteredClient
 	}

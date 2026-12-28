@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	connectorshare "github.com/layervai/qurl-connector/pkg/share"
@@ -4223,6 +4224,46 @@ func TestDeleteFailureWithdrawsOnlyConfirmedRevokedShare(t *testing.T) {
 					}
 				}
 			}
+		})
+	}
+}
+
+type delayedRetirementClient struct {
+	qurlapi.Client
+	readyAt time.Time
+}
+
+func (c delayedRetirementClient) Sharing(_ context.Context, id string) (*qurlapi.Sharing, error) {
+	state := qurlapi.ConnectionConnecting
+	if !time.Now().Before(c.readyAt) {
+		state = qurlapi.ConnectionServing
+	}
+	return &qurlapi.Sharing{CRID: id, ResourceID: "resource", ServingEpoch: 4, DesiredState: qurlapi.DesiredStateOn, ConnectionState: state}, nil
+}
+
+func TestSharingWaitCoversPriorSessionRetirement(t *testing.T) {
+	for _, action := range []string{"start", "restart", "publish"} {
+		t.Run(action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				opts := &globalOpts{}
+				start := time.Now()
+				client := delayedRetirementClient{readyAt: start.Add(36 * time.Second)}
+				local := &connectorstate.LocalShare{ResourceID: "resource", CRID: "share"}
+				result, err := waitForSharing(t.Context(), client, local, 4, opts.sharingWaitFor(action))
+				if action == "publish" {
+					if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 30*time.Second {
+						t.Fatalf("publish after %v: %v", time.Since(start), err)
+					}
+					return
+				}
+				if err != nil || result == nil || result.ConnectionState != qurlapi.ConnectionServing || result.ServingEpoch != 4 {
+					t.Fatalf("after retirement: %+v, %v", result, err)
+				}
+				opts.sharingWaitLimit = time.Second
+				if opts.sharingWaitFor(action) != time.Second {
+					t.Fatal("explicit wait limit ignored")
+				}
+			})
 		})
 	}
 }

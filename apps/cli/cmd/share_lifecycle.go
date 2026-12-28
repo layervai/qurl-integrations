@@ -39,6 +39,9 @@ type localShareRegistry interface {
 const connectorResourceType = "tunnel"
 
 const (
+	shareActionStart   = "start"
+	shareActionRestart = "restart"
+
 	sharingDiagnosticSettleLimit = 500 * time.Millisecond
 	sharingDiagnosticSettlePoll  = 25 * time.Millisecond
 	sharingPollRequestLimit      = 3 * time.Second
@@ -55,7 +58,7 @@ func shareStartCmd(opts *globalOpts) *cobra.Command {
 	return &cobra.Command{
 		Use: "start <CRID>", Short: "Start sharing a local app", Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return changeShareState(cmd.Context(), opts, args[0], "start", nil)
+			return changeShareState(cmd.Context(), opts, args[0], shareActionStart, nil)
 		},
 	}
 }
@@ -93,7 +96,7 @@ origin.`,
 			if err := trust.apply(cmd, destination); err != nil {
 				return err
 			}
-			return changeShareState(cmd.Context(), opts, args[0], "restart", destination)
+			return changeShareState(cmd.Context(), opts, args[0], shareActionRestart, destination)
 		},
 	}
 	trust.bind(cmd)
@@ -199,6 +202,20 @@ func isPotentialNonConnectorSharingError(err error) bool {
 		apiErr.Code == "invalid_input"
 }
 
+func (o *globalOpts) sharingWaitFor(action string) time.Duration {
+	if o.sharingWaitLimit > 0 {
+		return o.sharingWaitLimit
+	}
+	const readiness = 30 * time.Second
+	if action == shareActionStart || action == shareActionRestart {
+		// A start can race the preceding stop. The Connector must confirm exact
+		// retirement before admitting a replacement. Allow its 5s stop, one 30s
+		// recovery pass and 10s for retry and polling, then normal readiness.
+		return 45*time.Second + readiness
+	}
+	return readiness
+}
+
 // changeShareState drives start, stop, and restart. A non-nil target is a restart
 // that moves the share: the destination is preflighted instead of the stored
 // origin, which may already be gone, and it is stored with the epoch the
@@ -233,12 +250,12 @@ func changeShareState(ctx context.Context, opts *globalOpts, id, action string, 
 		return err
 	}
 	authorityAction := action
-	if action == "start" && local.DesiredState == string(qurlapi.DesiredStateOff) && prior.DesiredState == qurlapi.DesiredStateOn {
+	if action == shareActionStart && local.DesiredState == string(qurlapi.DesiredStateOff) && prior.DesiredState == qurlapi.DesiredStateOn {
 		// A resource-local terminal denial turns only the local row off. The
 		// service can still be desired-on at the old epoch. A plain idempotent
 		// PUT would return that same fenced epoch and the local registry must
 		// reject an off-to-on contradiction at it, so start rotates the epoch.
-		authorityAction = "restart"
+		authorityAction = shareActionRestart
 	}
 	sharing, compensateOff, err := changeAuthoritativeSharing(ctx, client, local.CRID, prior, authorityAction)
 	if err != nil {
@@ -274,7 +291,7 @@ func changeShareState(ctx context.Context, opts *globalOpts, id, action string, 
 	if err := daemon.Ensure(ctx); err != nil {
 		return compensateShareChange(err, compensateOff, client, registry, local, sharing)
 	}
-	sharing, err = waitForSharingWithDiagnostics(ctx, opts, client, local, stateDir, sharing.ServingEpoch, opts.sharingWaitLimit)
+	sharing, err = waitForSharingWithDiagnostics(ctx, opts, client, local, stateDir, sharing.ServingEpoch, opts.sharingWaitFor(action))
 	if err != nil {
 		return err
 	}
@@ -320,10 +337,10 @@ func requireLocalShareSupport(goos string) error {
 
 func changeAuthoritativeSharing(ctx context.Context, client qurlapi.Client, id string, prior *qurlapi.Sharing, action string) (*qurlapi.Sharing, bool, error) {
 	switch action {
-	case "start":
+	case shareActionStart:
 		sharing, err := client.SetSharing(ctx, id, qurlapi.DesiredStateOn)
 		return sharing, prior.DesiredState == qurlapi.DesiredStateOff, err
-	case "restart":
+	case shareActionRestart:
 		sharing, err := restartSharingReconciled(ctx, client, id, prior)
 		// Restart fences the prior serving epoch before the local daemon takes
 		// ownership of the replacement. If that handoff fails, turn sharing off
