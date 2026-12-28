@@ -1,0 +1,13 @@
+[Unit]
+Description=qURL tunnel socket
+
+[Socket]
+ListenStream=/run/qurl-paths.sock
+Accept=yes
+MaxConnections=32
+MaxConnectionsPerSource=8
+SocketMode=0666
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

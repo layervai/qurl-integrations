@@ -1,0 +1,13 @@
+#!/bin/sh
+case "${1-}" in
+    remove|0)
+        rm -f /var/lib/qurl-paths/installed
+        rmdir /var/lib/qurl-paths 2>/dev/null || :
+        if [ -d /run/systemd/system ]; then
+            systemctl disable --now qurl-paths.socket || :
+            systemctl stop qurl-paths.service || :
+            rmdir /run/qurl-paths 2>/dev/null || :
+        fi
+        ;;
+esac
+exit 0
