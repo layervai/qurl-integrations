@@ -494,6 +494,14 @@ type registeredClient struct{ Client }
 // serves both the SDK-backed calls and the direct REST calls, so headers,
 // retry, and redaction cannot diverge between them.
 func New(cfg *Config) (AccountClient, error) {
+	c, err := newAccountClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func newAccountClient(cfg *Config) (*client, error) {
 	if cfg == nil || cfg.BaseURL == "" {
 		return nil, fmt.Errorf("%w: base URL must not be empty", qurl.ErrInvalidClientConfig)
 	}
