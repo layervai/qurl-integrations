@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.15.0](https://github.com/layervai/qurl-integrations/compare/v4.14.0...v4.15.0) (2026-12-28)
+
+
+### Features
+
+* **cli:** The Linux Debian and RPM packages now include a socket service for automatic cross-zone paths on compatible systemd hosts. The service uses an isolated network namespace and leaves host IP forwarding and the host MPTCP path manager unchanged. Standalone binaries continue to work without the service. [Linux setup](https://github.com/layervai/qurl-integrations/blob/v4.15.0/apps/cli/README.md#multipath-tcp-on-managed-linux-hosts) ([#2244](https://github.com/layervai/qurl-integrations/pull/2244))
+
 ## [4.14.0](https://github.com/layervai/qurl-integrations/compare/v4.13.0...v4.14.0) (2026-12-26)
 
 
