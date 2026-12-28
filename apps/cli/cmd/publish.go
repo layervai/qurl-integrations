@@ -228,7 +228,7 @@ owns the share and turns it off when it exits.`,
 	cmd.Flags().StringVar(&stripePrice, stripePriceFlag, "", "Stripe price for paid contract access; LayerV collects 3%")
 	cmd.Flags().Int64Var(&paymentAccessSeconds, paymentAccessSecondsFlag, 0, "one-time access duration; zero lasts for the resource lifetime; subscriptions require zero")
 	cmd.Flags().BoolVar(&requirePasskey, requirePasskeyFlag, false, "email access: require a passkey after email verification")
-	cmd.Flags().StringVar(&emailDomain, consumerEmailDomainFlag, "", "exact lowercase email domain for email_domain access")
+	cmd.Flags().StringVar(&emailDomain, consumerEmailDomainFlag, "", emailPatternHelp)
 	cmd.Flags().Int64Var(&creditPrice, creditPriceFlag, 0, "price in credits for one hour of access to a private URL (1–10)")
 	cmd.Flags().StringVar(&consumerMode, "access", "", "private access mode: keys, invite_only, email_capture, email_domain, review or contract")
 	cmd.Flags().StringVar(&contractID, "contract", "", "publisher contract identifier for contract access")
@@ -1002,10 +1002,14 @@ func setPublishConsumerPolicy(access *qurlapi.PublishOptions, mode, contract, em
 	if access.Public || access.AllowRequests || len(access.AllowedDeviceKeys) != 0 {
 		return exitcode.UsageError(errors.New("--access cannot be combined with --public, --allow-requests or --allow-device-key"))
 	}
+	emailDomain, entries, err := parseEmailPatterns(emailDomain)
+	if err != nil {
+		return exitcode.UsageError(err)
+	}
 	if qurlapi.ValidateConsumerPolicyFields(mode, contract, emailDomain) != nil {
 		return exitcode.UsageError(errors.New("--access must be keys, invite_only, email_capture, email_domain, review or contract; --email-domain requires email_domain mode and an exact lowercase DNS domain; --contract is required only for contract mode and must have at most 128 characters"))
 	}
-	access.ConsumerAccess = &qurl.ConsumerAccessPolicy{RequirePasskey: requirePasskey, Mode: mode, Version: 1, ContractID: contract, EmailDomain: emailDomain}
+	access.ConsumerAccess = &qurl.ConsumerAccessPolicy{RequirePasskey: requirePasskey, Mode: mode, Version: 1, ContractID: contract, EmailDomain: emailDomain, AllowedEmails: entries}
 	return nil
 }
 

@@ -539,13 +539,17 @@ the Stripe account connected then (qurl payments account).`, Example: `  qurl ru
 		if err != nil {
 			return err
 		}
-		definition := accessrules.Definition{ID: id, Name: strings.TrimSpace(args[0]), Mode: mode, EmailDomain: strings.ToLower(strings.TrimSpace(domain)), ContractID: contract}
+		primary, entries, err := parseEmailPatterns(strings.TrimSpace(domain))
+		if err != nil {
+			return exitcode.UsageError(err)
+		}
+		definition := accessrules.Definition{ID: id, Name: strings.TrimSpace(args[0]), Mode: mode, EmailDomain: strings.ToLower(primary), AllowedEmails: entries, ContractID: contract}
 		if cmd.Flags().Changed(emailsFileFlag) {
 			emails, err := readAllowedEmails(cmd, opts, emailsFile)
 			if err != nil {
 				return err
 			}
-			definition.AllowedEmails = emails
+			definition.AllowedEmails = append(definition.AllowedEmails, emails...)
 		}
 		if err := settings.apply(cmd, &definition); err != nil {
 			return exitcode.UsageError(err)
@@ -568,7 +572,7 @@ the Stripe account connected then (qurl payments account).`, Example: `  qurl ru
 		return opts.printer().AccessRule(&definition)
 	}}
 	cmd.Flags().StringVar(&mode, modeFlag, "", modeChoices)
-	cmd.Flags().StringVar(&domain, consumerEmailDomainFlag, "", "email domain for domain access, such as acme.com")
+	cmd.Flags().StringVar(&domain, consumerEmailDomainFlag, "", emailPatternHelp)
 	cmd.Flags().StringVar(&contract, consumerContract, "", "integration reference for Custom access, where your service decides who gets in")
 	cmd.Flags().StringVar(&emailsFile, emailsFileFlag, "", "use - to read optional additional email addresses as a JSON array")
 	cmd.Flags().StringVar(&price, stripePriceFlag, "", "contract rules: Stripe price people pay; LayerV collects 3%")
