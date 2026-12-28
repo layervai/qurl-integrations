@@ -697,6 +697,16 @@ func inspectLocalSharing(ctx context.Context, opts *globalOpts, local *connector
 func waitForSharingWithDiagnostics(ctx context.Context, opts *globalOpts, client qurlapi.Client,
 	local *connectorstate.LocalShare, stateDir string, epoch uint64, limit time.Duration,
 ) (*qurlapi.Sharing, error) {
+	if limit <= 0 {
+		limit = 30 * time.Second
+		// TODO(upstream-contract): qurl-service starts at epoch 1. Later epochs
+		// can require exact retirement, including a publish that changes targets.
+		// Allow qurl-connector's 5s stop and one 30s durable recovery pass plus
+		// 10s for retry and polling before the normal readiness window.
+		if epoch > 1 {
+			limit += 45 * time.Second
+		}
+	}
 	sharing, err := waitForSharing(ctx, client, local, epoch, limit)
 	if err == nil || local == nil || stateDir == "" {
 		return sharing, err

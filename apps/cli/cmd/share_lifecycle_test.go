@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	connectorshare "github.com/layervai/qurl-connector/pkg/share"
@@ -4223,6 +4224,53 @@ func TestDeleteFailureWithdrawsOnlyConfirmedRevokedShare(t *testing.T) {
 					}
 				}
 			}
+		})
+	}
+}
+
+type delayedRetirementClient struct {
+	qurlapi.Client
+	readyAt time.Time
+	epoch   uint64
+}
+
+func (c delayedRetirementClient) Sharing(_ context.Context, id string) (*qurlapi.Sharing, error) {
+	state := qurlapi.ConnectionConnecting
+	if !time.Now().Before(c.readyAt) {
+		state = qurlapi.ConnectionServing
+	}
+	return &qurlapi.Sharing{CRID: id, ResourceID: "resource", ServingEpoch: c.epoch, DesiredState: qurlapi.DesiredStateOn, ConnectionState: state}, nil
+}
+
+func TestSharingWaitCoversPriorSessionRetirement(t *testing.T) {
+	for _, tc := range []struct {
+		name                              string
+		epoch                             uint64
+		readyAfter, override, wantTimeout time.Duration
+	}{
+		{"initial publish", 1, 36 * time.Second, 0, 30 * time.Second},
+		{"republish", 2, 36 * time.Second, 0, 0},
+		{"start after stop", 3, 59 * time.Second, 0, 0},
+		{"restart", 4, 62 * time.Second, 0, 0},
+		{"stalled retirement", 4, 76 * time.Second, 0, 75 * time.Second},
+		{"explicit limit", 4, 36 * time.Second, time.Second, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				client := delayedRetirementClient{epoch: tc.epoch, readyAt: start.Add(tc.readyAfter)}
+				local := &connectorstate.LocalShare{ResourceID: "resource", CRID: "share"}
+				result, err := waitForSharingWithDiagnostics(t.Context(), &globalOpts{}, client, local, "", tc.epoch, tc.override)
+				if tc.wantTimeout != 0 {
+					if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != tc.wantTimeout {
+						t.Fatalf("after %v: %v, want deadline at %v", time.Since(start), err, tc.wantTimeout)
+					}
+					return
+				}
+				if err != nil || result == nil || result.ConnectionState != qurlapi.ConnectionServing || result.ServingEpoch != tc.epoch {
+					t.Fatalf("after retirement: %+v, %v", result, err)
+				}
+			})
 		})
 	}
 }
