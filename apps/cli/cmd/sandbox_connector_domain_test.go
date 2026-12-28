@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"html"
 	"io"
@@ -32,24 +31,13 @@ func TestSandboxConnectorCustomDomain(t *testing.T) {
 	}
 	fixture := startSandboxLocalPublish(t, "smoke", "--verbose")
 	defer fixture.interruptAndValidate(t)
-	endpoint := fixture.env["QURL_ENDPOINT"] + "/v1/resources/" + url.PathEscape(fixture.local.ResourceID)
-	body, err := json.Marshal(map[string]string{"custom_domain": sandboxConnectorProofDomain})
-	if err != nil {
-		t.Fatal("encode Sandbox Connector domain update")
-	}
-	update, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, endpoint, bytes.NewReader(body))
-	if err != nil {
-		t.Fatal("build Sandbox Connector domain update")
-	}
-	update.Header.Set("Authorization", "Bearer "+fixture.key)
-	update.Header.Set("Content-Type", "application/json")
-	updated, err := sandboxCleanupHTTPClient.Do(update)
-	if err != nil {
-		t.Fatal("send Sandbox Connector domain update")
-	}
-	_ = updated.Body.Close()
-	if updated.StatusCode != http.StatusOK {
-		t.Fatalf("Sandbox Connector domain update returned HTTP %d", updated.StatusCode)
+	// Only this account operation needs the key. Share still uses the device.
+	mappingEnv := cloneSandboxEnv(fixture.env)
+	mappingEnv["QURL_API_KEY"] = fixture.key
+	mapped := runSandboxLocalCLI(t, fixture.binary, mappingEnv, fixture.stateDir,
+		"--quiet", "domains", "map", sandboxConnectorProofDomain, fixture.local.CRID)
+	if mapped.code != 0 || strings.TrimSpace(mapped.stdout.String()) != fixture.local.CRID {
+		t.Fatalf("Sandbox Connector domain mapping was not confirmed (exit %d)", mapped.code)
 	}
 	grantFor := func(duration string) (*sandboxGrantedRoute, string) {
 		shared := runSandboxLocalCLI(t, fixture.binary, fixture.env, fixture.stateDir, "--quiet", "share", fixture.local.CRID, "--session-duration", duration)

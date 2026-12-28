@@ -362,6 +362,7 @@ Existing accounts can still use "qurl login" or QURL_API_KEY for enrollment.`,
 	cmd.AddCommand(
 		accountCmd(opts),
 		rulesCmd(opts),
+		domainsCmd(opts),
 		publishCmd(opts),
 		shareCmd(opts),
 		grantsCmd(opts),
@@ -699,7 +700,7 @@ func (o *globalOpts) apiCredential() (string, error) {
 
 // apiClient builds the API client around one explicit key. login uses it
 // directly (the key it validates is the one just typed, never a stored one);
-// everything else goes through newClient.
+// device commands go through newClient. Domains has a separate account client.
 func (o *globalOpts) apiClient(key string) (qurlapi.AccountClient, error) {
 	o.warnInsecureEndpoint()
 	return qurlapi.New(o.accountConfig(key, ""))

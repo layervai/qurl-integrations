@@ -290,14 +290,14 @@ explicitly: an elevated PowerShell process can create a file with a different
 default owner. Remove the file immediately after `qurl login`.
 The CLI rejects an inherited or broadly readable ACL with the exact failing
 ACL condition. For most Windows CI jobs, use the one-command `QURL_API_KEY`
-environment value instead; qurl consumes it only for enrollment and does not
-store it.
+environment value instead; qurl does not store it.
 
 The CLI validates the account key and uses it once to enroll a restricted
 device identity. Only that device identity and its restricted credential enter
 the owner-only local state directory. The account API key and one-time
 enrollment credential remain in memory and are not stored by qurl. A warm
-command reuses the device identity and does not read `QURL_API_KEY`.
+device command reuses that identity. The account-only `qurl domains` commands
+read the API key on each invocation.
 
 If enrollment stops before it completes, run `qurl login` again with a key for
 the same account. The CLI resumes enrollment with the saved device identity.
@@ -586,6 +586,7 @@ than switching in place.
 | `qurl deny <CRID> <device id>` | Refuse one person's request for access to a private resource |
 | `qurl get <CRID>` | Fetch what a CRID points to: browser on a terminal, or download with `--file` |
 | `qurl list` | List your active published resources |
+| `qurl domains` | Register domains, map an existing resource and configure a sign-in hostname |
 | `qurl start <CRID>` | Turn on a previously published local share |
 | `qurl stop <CRID>` | Turn off a local share without deleting it |
 | `qurl restart <CRID>` | Rotate and restart a local share, or move it to a new loopback target with `--target` |
@@ -1799,6 +1800,41 @@ or a custom deployment, set `QURL_DEPLOYMENT` to that deployment's settings file
 fails with exit code 3 before printing a link, opening a browser, or downloading.
 Direct or pre-signed URLs in share responses are rejected because they cannot
 be checked against the advertised CRID.
+
+### qurl domains
+
+Use an account API key with `qurl:read` for status and `qurl:write` for changes.
+Set `QURL_API_KEY_FILE` to the absolute path of a private key file, or supply
+`QURL_API_KEY` through your secret manager. Device login alone cannot manage domains.
+Use the account that owns both the resource and the domain.
+
+```sh
+qurl domains list -o json
+qurl domains add app.example.com
+# Install the DNS records shown above, then check verification.
+qurl domains verify app.example.com
+qurl domains get app.example.com -o json
+# When ready_for_qurls is true, set CRID to your existing resource ID.
+qurl domains map app.example.com "$CRID"
+```
+
+Skip registration for an existing domain. Pass `--cursor` with the returned
+`next_cursor` to list another page. To remove only the resource mapping, run
+`qurl domains unmap "$CRID"`. This keeps the domain registered.
+
+For a branded sign-in page, select a CRID from `access_entrance.resources`.
+If `prefix_editable` is true, choose a hostname on the first selection.
+For example, to use `login.app.example.com`, run
+
+```sh
+qurl domains sign-in app.example.com "$CRID" --prefix login
+qurl domains get app.example.com -o json
+```
+
+Use `--prefix @` for the registered hostname itself only when the resource
+reports `supports_apex`. Omit the prefix to keep the existing hostname or use
+the service default. Install any additional DNS records. A successful selection
+confirms the destination. Check `access_entrance.page_ready` before sharing it.
 
 ### qurl list
 
