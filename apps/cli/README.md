@@ -1703,6 +1703,11 @@ publish the resource as private.
 
 ### qurl get
 
+Use `qurl get admin.yourcompany.com` for a domain with a published sign-in
+page. The CLI looks up the page’s public CRID through the configured qURL API.
+No credentials go to the domain during lookup. A name alone grants no access.
+For an ordinary origin without a published sign-in page, use its CRID.
+
 `qurl get <CRID>` mints a share link exactly like `qurl share`, with this
 device's identity and the same access rule, verifies it, then opens or
 downloads — nothing is ever acted on unverified:

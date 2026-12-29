@@ -807,3 +807,41 @@ func TestGetJSONModeRefusesBrowser(t *testing.T) {
 		t.Error("the refusal must fire before any request")
 	}
 }
+
+func TestGetMappedDomain(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		ok     bool
+	}{
+		{"mapped", 200, "", true}, {"unknown", 404, "", false}, {"redirect", 302, "", false}, {"malformed", 200, `{"crid":"invalid"}`, false}, {"oversize", 200, strings.Repeat(" ", 1025), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := apitest.NewServer(t)
+			srv.Script("GET", "/v1/access-entrances/admin.example.com", func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+					t.Error("credential in public lookup")
+				}
+				if tc.status == 302 {
+					w.Header().Set("Location", "/other")
+				}
+				w.WriteHeader(tc.status)
+				if tc.ok {
+					_ = json.NewEncoder(w).Encode(map[string]string{"crid": srv.Key.CRID})
+				} else {
+					_, _ = w.Write([]byte(tc.body))
+				}
+			})
+			browser := &fakeBrowser{}
+			res := runCLI(t, &runOpts{args: []string{"--endpoint", srv.URL, "get", "Admin.Example.COM"}, tty: true, browser: browser})
+			if tc.ok {
+				if res.code != 0 || len(browser.opened) != 1 {
+					t.Fatalf("exit %d: %s", res.code, res.stderr.String())
+				}
+			} else if res.code == 0 || len(browser.opened) != 0 || len(srv.Requests()) != 1 || (tc.status == 404 && res.code != exitcode.NotFound) {
+				t.Fatalf("exit %d requests %d: %s", res.code, len(srv.Requests()), res.stderr.String())
+			}
+		})
+	}
+}

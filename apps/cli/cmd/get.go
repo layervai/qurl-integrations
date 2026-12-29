@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -32,9 +34,13 @@ func getCmd(opts *globalOpts) *cobra.Command {
 	var flags getFlags
 
 	cmd := &cobra.Command{
-		Use:   "get <CRID>",
-		Short: "Fetch what a CRID points to",
-		Long: `Fetch the content behind a CRID.
+		Use:   "get <CRID-or-domain>",
+		Short: "Open a resource by CRID or mapped domain",
+		Long: `Fetch the content behind a CRID or a published sign-in domain.
+
+For a domain, the CLI asks the configured qURL API for its public CRID.
+It does not contact the portal for this lookup. The same access rules apply.
+Use a hostname without a URL scheme, port or path.
 
 get uses this device's identity and ignores link limits saved by a rule;
 qurl share uses them. It works on the resource owner's devices
@@ -80,7 +86,7 @@ shown as UNVERIFIED unless LayerV has verified them. --quiet omits that report.
 
 When stdout is not a terminal, get never opens a browser: pass --file, or
 use ` + "`qurl share`" + ` if you only need the link.`,
-		Example: "  qurl get " + exampleCRID + "\n" +
+		Example: "  qurl get admin.yourcompany.com\n" + "  qurl get " + exampleCRID + "\n" +
 			"  qurl get " + exampleCRID + " --file report.pdf\n" +
 			"  qurl get " + exampleCRID + " --file - | shasum",
 		Args: exactArgs(1),
@@ -118,15 +124,6 @@ func runGet(ctx context.Context, opts *globalOpts, operand string, flags getFlag
 	if flags.sessionDuration != 0 && (flags.sessionDuration < 0 || flags.sessionDuration%time.Second != 0) {
 		return exitcode.UsageError(fmt.Errorf("--session-duration %s must be a positive whole number of seconds", flags.sessionDuration))
 	}
-	assessment, err := cridux.Assess(operand)
-	if err != nil {
-		return err
-	}
-	printer := opts.printer()
-	if err := applyCRIDGuards(printer, assessment, opts.productionEndpoint(), flags.yes); err != nil {
-		return err
-	}
-
 	action, err := consume.Decide(opts.streams.OutIsTTY, flags.file)
 	if err != nil {
 		return err
@@ -137,6 +134,26 @@ func runGet(ctx context.Context, opts *globalOpts, operand string, flags getFlag
 		if err := consume.CheckDestination(flags.file, flags.force); err != nil {
 			return err
 		}
+	}
+
+	host := strings.ToLower(operand)
+	if qurlapi.ValidDomain(host) && net.ParseIP(host) == nil {
+		id, lookupErr := qurlapi.PublicSignInCRID(ctx, opts.resolvedEndpoint, host)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if id == "" {
+			return consume.ErrCRIDNotFound
+		}
+		operand = id
+	}
+	assessment, err := cridux.Assess(operand)
+	if err != nil {
+		return err
+	}
+	printer := opts.printer()
+	if err := applyCRIDGuards(printer, assessment, opts.productionEndpoint(), flags.yes); err != nil {
+		return err
 	}
 
 	// mint gets a link and verifies it; every path below — the browser
