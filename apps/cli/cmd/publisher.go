@@ -53,6 +53,7 @@ Plain --quiet prints only the name, and nothing when none is set.`,
 		},
 	}
 	cmd.AddCommand(publisherSetCmd(opts), publisherClearCmd(opts))
+	cmd.AddCommand(brandingCommands(opts)...)
 	return cmd
 }
 

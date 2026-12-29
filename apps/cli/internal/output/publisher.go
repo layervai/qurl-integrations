@@ -332,3 +332,16 @@ func (p *Printer) PublisherProfile(publisher *qurlapi.Publisher, change Publishe
 	}
 	return nil
 }
+
+// BrandingSaved distinguishes a pending logo from a saved color.
+func (p *Printer) BrandingSaved(upload bool) error {
+	status := "saved"
+	if upload {
+		status = "processing"
+	}
+	if p.format == FormatJSON {
+		return p.writeJSON(map[string]string{"status": status})
+	}
+	_, err := fmt.Fprintln(p.out, status)
+	return err
+}
