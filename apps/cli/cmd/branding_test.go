@@ -33,3 +33,12 @@ func TestPublisherBranding(t *testing.T) {
 		})
 	}
 }
+
+func TestBrandingUsage(t *testing.T) {
+	for _, args := range [][]string{{"logo-background", "red"}, {"page-background", "default", "--theme", "unknown"}} {
+		result := runCLI(t, &runOpts{args: append([]string{"publisher"}, args...)})
+		if result.code == 0 || !strings.Contains(result.stderr.String(), "choose") {
+			t.Fatalf("invalid option accepted: %v %v", args, result.stderr.String())
+		}
+	}
+}

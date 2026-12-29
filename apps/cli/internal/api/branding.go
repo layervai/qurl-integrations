@@ -50,6 +50,7 @@ func UploadBrandLogo(ctx context.Context, cfg *Config, path string) error {
 	if err != nil {
 		return err
 	}
+	// TODO(upstream-contract): PublisherLogoUploadRequest in qurl-service.
 	const maxSize = 1 << 20
 	if !stat.Mode().IsRegular() || stat.Size() < 1 || stat.Size() > maxSize {
 		return errors.New("choose a nonempty logo file of at most 1 MiB")
@@ -84,5 +85,8 @@ func UploadBrandLogo(ctx context.Context, cfg *Config, path string) error {
 		return errors.New("invalid logo upload response")
 	}
 	form := qurl.PreviewUploadForm{URL: env.Data.URL, Headers: env.Data.Headers}
-	return sendPreviewFile(ctx, previewUploadHTTPClient(), &form, bytes.NewReader(data), stat.Size())
+	if err := sendPreviewFile(ctx, previewUploadHTTPClient(), &form, bytes.NewReader(data), stat.Size()); err != nil {
+		return errors.New("publisher logo upload failed; check your network and request a new upload")
+	}
+	return nil
 }
