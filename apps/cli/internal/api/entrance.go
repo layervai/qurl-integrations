@@ -14,9 +14,12 @@ import (
 )
 
 var (
-	ErrDomainUnmapped    = errors.New("no public sign-in page was found for this domain")
+	// ErrDomainUnmapped indicates the name has no published entrance.
+	ErrDomainUnmapped = errors.New("no public sign-in page was found for this domain")
+	// ErrDomainUnavailable reports a temporary lookup failure.
 	ErrDomainUnavailable = errors.New("cannot look up this domain right now. Check your connection and try again")
-	ErrDomainLimited     = errors.New("too many domain lookups. Wait a moment and try again")
+	// ErrDomainLimited reports a lookup quota refusal.
+	ErrDomainLimited = errors.New("too many domain lookups. Wait a moment and try again")
 )
 
 // PublicSignInCRID looks up a published entrance at the configured API only.
