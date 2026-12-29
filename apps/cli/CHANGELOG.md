@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.18.0](https://github.com/layervai/qurl-integrations/compare/v4.17.0...v4.18.0) (2026-12-29)
+
+
+### Features
+
+* **cli:** Open a published sign-in domain with `qurl get admin.yourcompany.com`. The CLI asks the configured qURL API for the public resource ID. The same access and link verification checks apply. ([#2255](https://github.com/layervai/qurl-integrations/pull/2255))
+
 ## [4.17.0](https://github.com/layervai/qurl-integrations/compare/v4.16.0...v4.17.0) (2026-12-28)
 
 
