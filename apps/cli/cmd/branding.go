@@ -20,7 +20,8 @@ func brandingCommands(opts *globalOpts) []*cobra.Command {
 	tint := &cobra.Command{Use: "logo-background <color>", Short: "Set the logo background (#RRGGBB or default)", Args: exactArgs(1)}
 	page := &cobra.Command{Use: "page-background <color>", Short: "Set the sign-in background (#RRGGBB or default) and optional theme", Args: exactArgs(1)}
 	page.Flags().StringVar(&theme, "theme", "", "keep the current background by passing its value; button and text colors: ocean, forest, plum or default")
-	commands := []*cobra.Command{logo, tint, page}
+	commands := make([]*cobra.Command, 0, 4)
+	commands = append(commands, logo, tint, page)
 	for _, command := range commands {
 		command.Long = command.Short + ". Requires QURL_API_KEY_FILE or QURL_API_KEY with qurl:branding and qurl:write. Changes apply across eligible resources for the account."
 		command.RunE = func(cmd *cobra.Command, args []string) error {

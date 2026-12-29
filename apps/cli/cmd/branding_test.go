@@ -64,7 +64,7 @@ func TestBrandingReadAndLogo(t *testing.T) {
 		t.Fatal("unexpected branding output")
 	}
 	path := filepath.Join(t.TempDir(), "logo.png")
-	if err := os.WriteFile(path, []byte("\x89PNG\r\n\x1a\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("\x89PNG\r\n\x1a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	upload := runCLI(t, &runOpts{args: append(base, "logo", path)})
