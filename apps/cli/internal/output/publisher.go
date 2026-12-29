@@ -332,3 +332,35 @@ func (p *Printer) PublisherProfile(publisher *qurlapi.Publisher, change Publishe
 	}
 	return nil
 }
+
+// BrandingSaved distinguishes a pending logo from a saved color.
+func (p *Printer) BrandingSaved(upload bool) error {
+	status := "saved"
+	if upload {
+		status = "processing"
+	}
+	if p.format == FormatJSON {
+		return p.writeJSON(map[string]string{"status": status})
+	}
+	_, err := fmt.Fprintln(p.out, status)
+	return err
+}
+
+// Branding shows the current colors without exposing a signed media URL.
+func (p *Printer) Branding(b *qurlapi.Branding) error {
+	if p.format == FormatJSON {
+		return p.writeJSON(b)
+	}
+	if p.quiet {
+		_, err := fmt.Fprintln(p.out, b.Logo.State)
+		return err
+	}
+	value := func(s string) string {
+		if s == "" {
+			return "default"
+		}
+		return s
+	}
+	_, err := fmt.Fprintf(p.out, "Logo: %s\nLogo background: %s\nPage background: %s\nTheme: %s\n", b.Logo.State, value(b.Logo.Background), value(b.Background), value(b.Theme))
+	return err
+}

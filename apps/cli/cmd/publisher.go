@@ -15,12 +15,11 @@ import (
 
 // publisherCmd shows and changes the publisher profile of this device's
 // owner: the self-declared name recipients see beside every CRID that owner
-// published. It uses the same registered device identity as whoami and never
-// asks for an account or an API key.
+// published. Name commands use the device identity. Branding uses an account key.
 func publisherCmd(opts *globalOpts) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "publisher",
-		Short: "Show or change the publisher name shown with your CRIDs",
+		Short: "Manage the publisher name, logo and sign-in colors",
 		Long: `Show the publisher profile people see with your CRIDs.
 
 Anyone who requests a link for one of your CRIDs with "qurl share" or
@@ -34,10 +33,16 @@ otherwise it shows UNVERIFIED.
 The same name appears on every CRID this device's owner publishes, so people
 can tell those CRIDs come from the same publisher.
 
+Read current settings with qurl publisher branding before changing colors.
+
 Plain --quiet prints only the name, and nothing when none is set.`,
 		Example: `  qurl publisher
   qurl publisher set "Acme Docs"
   qurl publisher clear
+  qurl publisher branding
+  qurl publisher logo mark.png
+  qurl publisher logo-background '#FFFFFF'
+  qurl publisher page-background '#172B4D' --theme ocean
   qurl publisher -o json`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -53,6 +58,7 @@ Plain --quiet prints only the name, and nothing when none is set.`,
 		},
 	}
 	cmd.AddCommand(publisherSetCmd(opts), publisherClearCmd(opts))
+	cmd.AddCommand(brandingCommands(opts)...)
 	return cmd
 }
 
