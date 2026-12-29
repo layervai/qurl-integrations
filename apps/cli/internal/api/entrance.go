@@ -13,8 +13,14 @@ import (
 	"github.com/layervai/qurl-go/qurl"
 )
 
+var (
+	ErrDomainUnmapped    = errors.New("no public sign-in page was found for this domain")
+	ErrDomainUnavailable = errors.New("cannot look up this domain right now. Check your connection and try again")
+	ErrDomainLimited     = errors.New("too many domain lookups. Wait a moment and try again")
+)
+
 // PublicSignInCRID looks up a published entrance at the configured API only.
-// The named origin receives no request. An unmapped name returns an empty ID.
+// The named origin receives no request.
 // TODO(upstream-contract): qurl-service#2351 returns a bare crid on success and 404 for no mapping.
 func PublicSignInCRID(ctx context.Context, cfg *Config, host string) (string, error) {
 	endpoint := cfg.BaseURL
@@ -23,7 +29,7 @@ func PublicSignInCRID(ctx context.Context, cfg *Config, host string) (string, er
 	}
 	base, err := url.Parse(endpoint)
 	if err != nil || base.User != nil || base.RawQuery != "" || base.Fragment != "" || !ValidDomain(host) {
-		return "", errors.New("invalid sign-in lookup")
+		return "", ErrAccountEndpoint
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+"/v1/access-entrances/"+host, http.NoBody)
 	if err != nil {
@@ -38,17 +44,17 @@ func PublicSignInCRID(ctx context.Context, cfg *Config, host string) (string, er
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", qurl.ErrCRIDLinkUnavailable
+		return "", ErrDomainUnavailable
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		return "", nil
+		return "", ErrDomainUnmapped
 	case http.StatusTooManyRequests:
-		return "", qurl.ErrCRIDLinkRateLimited
+		return "", ErrDomainLimited
 	default:
-		return "", qurl.ErrCRIDLinkUnavailable
+		return "", ErrDomainUnavailable
 	}
 	var result struct {
 		CRID string `json:"crid"`

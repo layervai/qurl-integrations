@@ -283,6 +283,12 @@ func cliSentinelCode(err error) (int, bool) { //nolint:gocyclo // Keep the close
 	case errors.Is(err, accessrules.ErrDuplicateName), errors.Is(err, accessrules.ErrLibraryLimit), errors.Is(err, accessrules.ErrNewerRule):
 		return InvalidInput, true
 
+	case errors.Is(err, qurlapi.ErrDomainUnmapped):
+		return NotFound, true
+	case errors.Is(err, qurlapi.ErrDomainUnavailable):
+		return Unavailable, true
+	case errors.Is(err, qurlapi.ErrDomainLimited):
+		return RateLimited, true
 	case errors.Is(err, qurlapi.ErrAccountPort), errors.Is(err, qurlapi.ErrAccountEndpoint):
 		return Config, true
 	case errors.Is(err, qurlapi.ErrAccountDenied):

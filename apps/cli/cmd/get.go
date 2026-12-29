@@ -272,10 +272,7 @@ func prepareGet(ctx context.Context, opts *globalOpts, operand string, flags get
 	}
 	id, err := qurlapi.PublicSignInCRID(ctx, opts.apiConfig(opts.resolvedEndpoint), host)
 	if err != nil {
-		return nil, 0, consume.ClassifyCRIDLinkError(err, false)
-	}
-	if id == "" {
-		return nil, 0, consume.ErrCRIDNotFound
+		return nil, 0, err
 	}
 	a, err = assess(id)
 	return a, action, err

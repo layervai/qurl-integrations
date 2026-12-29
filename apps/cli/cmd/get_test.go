@@ -839,7 +839,13 @@ func TestGetMappedDomain(t *testing.T) {
 				if res.code != 0 || len(browser.opened) != 1 {
 					t.Fatalf("exit %d: %s", res.code, res.stderr.String())
 				}
-			} else if res.code == 0 || len(browser.opened) != 0 || (tc.status != 429 && tc.status != 503 && len(srv.Requests()) != 1) || (tc.status == 404 && res.code != exitcode.NotFound) || (tc.status == 429 && res.code != 9) || (tc.status == 503 && res.code != 11) {
+				return
+			}
+			want := map[int]int{404: exitcode.NotFound, 429: exitcode.RateLimited, 503: exitcode.Unavailable}
+			if code, ok := want[tc.status]; ok && (res.code != code || !strings.Contains(res.stderr.String(), "domain")) {
+				t.Fatalf("exit %d: %s", res.code, res.stderr.String())
+			}
+			if res.code == 0 || len(browser.opened) != 0 || (tc.status != 429 && tc.status != 503 && len(srv.Requests()) != 1) {
 				t.Fatalf("exit %d requests %d: %s", res.code, len(srv.Requests()), res.stderr.String())
 			}
 		})
