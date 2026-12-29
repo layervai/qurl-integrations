@@ -27,7 +27,19 @@ func brandingCommands(opts *globalOpts) []*cobra.Command {
 			return runBranding(cmd, opts, args[0], theme, cmd == logo, cmd == tint)
 		}
 	}
-	return commands
+	show := &cobra.Command{Use: "branding", Short: "Show the logo status and colors (requires qurl:read)", Args: noArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		key, err := opts.apiCredential()
+		if err != nil {
+			return fmt.Errorf("branding requires QURL_API_KEY_FILE or QURL_API_KEY: %w", err)
+		}
+		opts.warnInsecureEndpoint()
+		b, err := qurlapi.ReadBranding(cmd.Context(), opts.accountConfig(key, ""))
+		if err != nil {
+			return err
+		}
+		return opts.printer().Branding(b)
+	}}
+	return append(commands, show)
 }
 
 func brandTheme(name string) (*string, error) {

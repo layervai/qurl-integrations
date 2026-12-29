@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 
 	"github.com/layervai/qurl-go/qurl"
 )
@@ -89,4 +90,44 @@ func UploadBrandLogo(ctx context.Context, cfg *Config, path string) error {
 		return errors.New("publisher logo upload failed; check your network and request a new upload")
 	}
 	return nil
+}
+
+// Branding omits the signed logo address, profile identity and linked accounts.
+type Branding struct {
+	Background string `json:"page_background"`
+	Theme      string `json:"page_theme"`
+	Logo       struct {
+		State      string `json:"state"`
+		Background string `json:"background"`
+	} `json:"logo"`
+}
+
+// ReadBranding returns the account settings used by the next branding change.
+func ReadBranding(ctx context.Context, cfg *Config) (*Branding, error) {
+	c, err := newAccountClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	reply, err := c.doREST(ctx, http.MethodGet, "/v1/me/publisher", nil)
+	if err != nil {
+		return nil, err
+	}
+	if reply.status != http.StatusOK {
+		return nil, reply.problem()
+	}
+	var env struct {
+		Data Branding `json:"data"`
+	}
+	if json.Unmarshal(reply.body, &env) != nil {
+		return nil, qurl.ErrInvalidAPIResponse
+	}
+	b := &env.Data
+	if !regexp.MustCompile("^(none|processing|ready|failed)$").MatchString(b.Logo.State) || !regexp.MustCompile("^(ocean|forest|plum)?$").MatchString(b.Theme) {
+		return nil, qurl.ErrInvalidAPIResponse
+	}
+	color := regexp.MustCompile("^(#[0-9a-fA-F]{6})?$")
+	if !color.MatchString(b.Background) || !color.MatchString(b.Logo.Background) {
+		return nil, qurl.ErrInvalidAPIResponse
+	}
+	return b, nil
 }

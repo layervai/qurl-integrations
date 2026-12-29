@@ -168,6 +168,7 @@ homebrew_casks:
       - manpages/qurl-preview-upload.1
       - manpages/qurl-preview-remove.1
       - manpages/qurl-preview-clear.1
+      - manpages/qurl-publisher-branding.1
       - manpages/qurl-publisher-clear.1
       - manpages/qurl-publisher-logo-background.1
       - manpages/qurl-publisher-logo.1
