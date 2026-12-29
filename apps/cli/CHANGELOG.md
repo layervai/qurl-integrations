@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.17.0](https://github.com/layervai/qurl-integrations/compare/v4.16.0...v4.17.0) (2026-12-28)
+
+
+### Features
+
+* **cli:** Use `qurl publisher branding` to check the logo and colors. With an account key that has `qurl:branding` and `qurl:write`, use `qurl publisher logo`, `logo-background` and `page-background` to change them. ([#2253](https://github.com/layervai/qurl-integrations/pull/2253))
+
 ## [4.16.0](https://github.com/layervai/qurl-integrations/compare/v4.15.1...v4.16.0) (2026-12-28)
 
 
