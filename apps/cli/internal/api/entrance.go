@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/layervai/qurl-go/crid"
 	"github.com/layervai/qurl-go/qurl"
@@ -16,7 +15,9 @@ import (
 
 // PublicSignInCRID looks up a published entrance at the configured API only.
 // The named origin receives no request. An unmapped name returns an empty ID.
-func PublicSignInCRID(ctx context.Context, endpoint, host string) (string, error) {
+// TODO(upstream-contract): qurl-service#2351 returns a bare crid on success and 404 for no mapping.
+func PublicSignInCRID(ctx context.Context, cfg *Config, host string) (string, error) {
+	endpoint := cfg.BaseURL
 	if err := validateAccountEndpoint(endpoint); err != nil {
 		return "", err
 	}
@@ -24,21 +25,30 @@ func PublicSignInCRID(ctx context.Context, endpoint, host string) (string, error
 	if err != nil || base.User != nil || base.RawQuery != "" || base.Fragment != "" || !ValidDomain(host) {
 		return "", errors.New("invalid sign-in lookup")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+"/v1/access-entrances/"+host, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+"/v1/access-entrances/"+host, http.NoBody)
 	if err != nil {
 		return "", err
 	}
-	client := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	public := *cfg
+	public.APIKey, public.OwnerID = "", ""
+	client := newTransport(&public)
+	client.next.Jar = nil
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", qurl.ErrCRIDLinkUnavailable
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
 		return "", nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", errors.New("cannot look up the sign-in domain right now")
+	case http.StatusTooManyRequests:
+		return "", qurl.ErrCRIDLinkRateLimited
+	default:
+		return "", qurl.ErrCRIDLinkUnavailable
 	}
 	var result struct {
 		CRID string `json:"crid"`

@@ -815,11 +815,11 @@ func TestGetMappedDomain(t *testing.T) {
 		body   string
 		ok     bool
 	}{
-		{"mapped", 200, "", true}, {"unknown", 404, "", false}, {"redirect", 302, "", false}, {"malformed", 200, `{"crid":"invalid"}`, false}, {"oversize", 200, strings.Repeat(" ", 1025), false},
+		{"mapped", 200, "", true}, {"unknown", 404, "", false}, {"limited", 429, "", false}, {"unavailable", 503, "", false}, {"redirect", 302, "", false}, {"malformed", 200, `{"crid":"invalid"}`, false}, {"oversize", 200, strings.Repeat(" ", 1025), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := apitest.NewServer(t)
-			srv.Script("GET", "/v1/access-entrances/admin.example.com", func(w http.ResponseWriter, r *http.Request) {
+			srv.ScriptRepeat("GET", "/v1/access-entrances/admin.example.com", 5, func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
 					t.Error("credential in public lookup")
 				}
@@ -839,7 +839,7 @@ func TestGetMappedDomain(t *testing.T) {
 				if res.code != 0 || len(browser.opened) != 1 {
 					t.Fatalf("exit %d: %s", res.code, res.stderr.String())
 				}
-			} else if res.code == 0 || len(browser.opened) != 0 || len(srv.Requests()) != 1 || (tc.status == 404 && res.code != exitcode.NotFound) {
+			} else if res.code == 0 || len(browser.opened) != 0 || (tc.status != 429 && tc.status != 503 && len(srv.Requests()) != 1) || (tc.status == 404 && res.code != exitcode.NotFound) || (tc.status == 429 && res.code != 9) || (tc.status == 503 && res.code != 11) {
 				t.Fatalf("exit %d requests %d: %s", res.code, len(srv.Requests()), res.stderr.String())
 			}
 		})

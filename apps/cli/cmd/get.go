@@ -124,37 +124,11 @@ func runGet(ctx context.Context, opts *globalOpts, operand string, flags getFlag
 	if flags.sessionDuration != 0 && (flags.sessionDuration < 0 || flags.sessionDuration%time.Second != 0) {
 		return exitcode.UsageError(fmt.Errorf("--session-duration %s must be a positive whole number of seconds", flags.sessionDuration))
 	}
-	action, err := consume.Decide(opts.streams.OutIsTTY, flags.file)
-	if err != nil {
-		return err
-	}
-	if action == consume.ActionSaveFile {
-		// Refuse a doomed destination before touching credentials or the
-		// network: no share link is minted for a download that could never land.
-		if err := consume.CheckDestination(flags.file, flags.force); err != nil {
-			return err
-		}
-	}
-
-	host := strings.ToLower(operand)
-	if qurlapi.ValidDomain(host) && net.ParseIP(host) == nil {
-		id, lookupErr := qurlapi.PublicSignInCRID(ctx, opts.resolvedEndpoint, host)
-		if lookupErr != nil {
-			return lookupErr
-		}
-		if id == "" {
-			return consume.ErrCRIDNotFound
-		}
-		operand = id
-	}
-	assessment, err := cridux.Assess(operand)
+	assessment, action, err := prepareGet(ctx, opts, operand, flags)
 	if err != nil {
 		return err
 	}
 	printer := opts.printer()
-	if err := applyCRIDGuards(printer, assessment, opts.productionEndpoint(), flags.yes); err != nil {
-		return err
-	}
 
 	// mint gets a link and verifies it; every path below — the browser
 	// launch, the download, and the mid-download retry — goes through it, so
@@ -263,4 +237,46 @@ func openInBrowser(ctx context.Context, opts *globalOpts, printer *output.Printe
 		return fmt.Errorf(msgBrowserFailed, err)
 	}
 	return nil
+}
+
+// Keep invalid IDs local. A domain lookup also waits until the requested
+// output can be used. Both paths apply the same CRID guards before minting.
+func prepareGet(ctx context.Context, opts *globalOpts, operand string, flags getFlags) (*cridux.Assessment, consume.Action, error) {
+	assess := func(id string) (*cridux.Assessment, error) {
+		a, err := cridux.Assess(id)
+		if err != nil {
+			return nil, err
+		}
+		return a, applyCRIDGuards(opts.printer(), a, opts.productionEndpoint(), flags.yes)
+	}
+	host := strings.ToLower(operand)
+	var a *cridux.Assessment
+	var err error
+	if !qurlapi.ValidDomain(host) || net.ParseIP(host) != nil {
+		a, err = assess(operand)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	action, err := consume.Decide(opts.streams.OutIsTTY, flags.file)
+	if err != nil {
+		return nil, 0, err
+	}
+	if action == consume.ActionSaveFile {
+		if err := consume.CheckDestination(flags.file, flags.force); err != nil {
+			return nil, 0, err
+		}
+	}
+	if a != nil {
+		return a, action, nil
+	}
+	id, err := qurlapi.PublicSignInCRID(ctx, opts.apiConfig(opts.resolvedEndpoint), host)
+	if err != nil {
+		return nil, 0, consume.ClassifyCRIDLinkError(err, false)
+	}
+	if id == "" {
+		return nil, 0, consume.ErrCRIDNotFound
+	}
+	a, err = assess(id)
+	return a, action, err
 }
