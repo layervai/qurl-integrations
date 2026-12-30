@@ -1,0 +1,128 @@
+name: "cli: Publish WinGet"
+
+# Called directly after the verified CLI release is made public. A release
+# event alone would miss releases published by the GITHUB_TOKEN.
+on:
+  workflow_call:
+    inputs:
+      cli_tag:
+        required: true
+        type: string
+      submit:
+        required: true
+        type: boolean
+  workflow_dispatch:
+    inputs:
+      cli_tag:
+        description: "Existing stable public CLI release tag (e.g. v4.18.0)"
+        required: true
+        type: string
+      submit:
+        description: "Submit a WinGet PR (false: generate audited manifests only)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: cli-winget-${{ inputs.cli_tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish-winget:
+    name: Prepare and submit WinGet manifests
+    if: github.repository == 'layervai/qurl-integrations' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: cli-winget-publishing
+    permissions:
+      contents: read
+    env:
+      CLI_TAG: ${{ inputs.cli_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require a stable public CLI release and download exact archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:CLI_TAG -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw 'WinGet requires a stable CLI tag vX.Y.Z'
+          }
+          $release = gh release view $env:CLI_TAG --repo layervai/qurl-integrations --json tagName,isDraft,isPrerelease | ConvertFrom-Json
+          if ($release.tagName -cne $env:CLI_TAG -or $release.isDraft -ne $false -or $release.isPrerelease -ne $false) {
+            throw 'WinGet requires the exact public, non-prerelease CLI release'
+          }
+          $version = $env:CLI_TAG.Substring(1)
+          $downloads = Join-Path $env:RUNNER_TEMP 'qurl-winget-downloads'
+          New-Item -ItemType Directory -Path $downloads | Out-Null
+          gh release download $env:CLI_TAG --repo layervai/qurl-integrations --dir $downloads --pattern 'checksums.txt' --pattern 'checksums.txt.sigstore.json' --pattern "qurl_$($version)_windows_amd64.zip" --pattern "qurl_$($version)_windows_arm64.zip"
+
+      - name: Install pinned Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: 'v3.0.6'
+
+      - name: Verify signed release checksums and generate both architectures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $downloads = Join-Path $env:RUNNER_TEMP 'qurl-winget-downloads'
+          $manifests = Join-Path $env:RUNNER_TEMP 'qurl-winget-manifests'
+          cosign verify-blob --bundle (Join-Path $downloads 'checksums.txt.sigstore.json') --certificate-identity 'https://github.com/layervai/qurl-integrations/.github/workflows/release-please.yml@refs/heads/main' --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' (Join-Path $downloads 'checksums.txt')
+          python scripts/generate-winget-manifests.py --tag $env:CLI_TAG --downloads $downloads --output $manifests
+
+      - name: Preserve audited manifests for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qurl-winget-${{ inputs.cli_tag }}
+          path: ${{ runner.temp }}/qurl-winget-manifests
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Install pinned Microsoft WinGet Manifest Creator
+        if: inputs.submit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tool = Join-Path $env:RUNNER_TEMP 'wingetcreate.exe'
+          Invoke-WebRequest -Uri 'https://github.com/microsoft/winget-create/releases/download/v1.12.13.0/wingetcreate.exe' -OutFile $tool
+          if ((Get-FileHash -Algorithm SHA256 $tool).Hash -ne '24042BD37915805615E6CF969AC57C6439124C3FE85823327F5F3FB24BD9FFEA') {
+            throw 'WinGet Manifest Creator checksum mismatch'
+          }
+
+      - name: Submit the WinGet update unless it already exists
+        if: inputs.submit
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+            throw 'Configure WINGET_GITHUB_TOKEN in the cli-winget-publishing environment'
+          }
+          $version = $env:CLI_TAG.Substring(1)
+          $versions = @(gh api 'repos/microsoft/winget-pkgs/contents/manifests/l/LayerV/Qurl?ref=master' --jq '.[].name')
+          if ($versions -contains $version) {
+            Write-Host "LayerV.Qurl $version already exists in winget-pkgs."
+            exit 0
+          }
+          $title = "New version: LayerV.Qurl version $version"
+          $login = gh api user --jq '.login'
+          $open = gh pr list --repo microsoft/winget-pkgs --state open --author $login --search "$version in:title" --limit 100 --json title,url | ConvertFrom-Json
+          $existing = @($open | Where-Object { $_.title -ceq $title })
+          if ($existing.Count -gt 0) {
+            Write-Host "WinGet update already submitted: $($existing[0].url)"
+            exit 0
+          }
+          $tool = Join-Path $env:RUNNER_TEMP 'wingetcreate.exe'
+          $manifests = Join-Path $env:RUNNER_TEMP 'qurl-winget-manifests'
+          # submit validates the manifest directory before opening a PR.
+          & $tool submit $manifests --token $env:GH_TOKEN --prtitle $title --no-open

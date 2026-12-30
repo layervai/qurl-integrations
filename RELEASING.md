@@ -197,6 +197,48 @@ marks the file as downloaded from the internet, and runs both builds. The x64
 build runs under emulation in this check and also runs on the separate native
 x64 validation runner.
 
+### WinGet distribution (Windows)
+
+The Microsoft community package is [LayerV.Qurl](https://github.com/microsoft/winget-pkgs/tree/master/manifests/l/LayerV/Qurl).
+Once Microsoft's manifest PR is validated, merged, and indexed, customers can
+install or upgrade using:
+
+    winget install --id LayerV.Qurl --exact
+    winget upgrade --id LayerV.Qurl --exact
+
+The release workflow calls `cli-winget.yml` **only after** the verified CLI
+release is public. It verifies the signed `checksums.txt`, downloads the
+exact x64 and Arm64 ZIPs, checks both SHA-256 digests, and generates the
+portable manifests with the existing `qurl` command alias. It uses the
+pinned Microsoft WinGet Manifest Creator to submit a community PR. The PR
+does not replace or remove previous package versions; Microsoft review and
+indexing are separate from our release. A submission error is visible in
+the release run but does not roll back the published GitHub release or
+block Homebrew.
+
+One-time maintainer setup (before enabling submissions):
+
+1. Create the GitHub Actions environment `cli-winget-publishing` with a
+   deployment branch rule permitting only `main`.
+2. Use a dedicated publisher account that can fork and submit PRs to
+   `microsoft/winget-pkgs`. Give its classic PAT only the `public_repo`
+   scope (Microsoft's Manifest Creator requires access to the public
+   repository and the publisher's fork). Set it as the environment secret
+   `WINGET_GITHUB_TOKEN`; do not use the repository's broad release token.
+   Renew the credential before it expires. Fork PR workflows never access
+   this environment or secret.
+3. For the first update or independent retry, dispatch the WinGet workflow
+   from `main` against an existing public release. Start with the default
+   dry run, which uploads the generated manifests for review; then enable
+   submission:
+
+       gh workflow run cli-winget.yml -R layervai/qurl-integrations --ref main -f cli_tag=v4.18.0 -f submit=false
+       gh workflow run cli-winget.yml -R layervai/qurl-integrations --ref main -f cli_tag=v4.18.0 -f submit=true
+
+The exact version is skipped if it is already in the community repository
+or an open PR of the same title exists from the publisher account.
+No rebuild, tag change, or release republish is needed.
+
 ## Verify a release
 
 Requires [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
