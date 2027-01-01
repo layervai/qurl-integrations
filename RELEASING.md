@@ -216,7 +216,8 @@ indexing are separate from our release. A submission error is visible in
 the release run but does not roll back the published GitHub release or
 block Homebrew.
 
-One-time maintainer setup (before enabling submissions):
+By default, each release generates and archives the manifests for review.
+To enable automatic submissions, complete these steps first.
 
 1. Create the GitHub Actions environment `cli-winget-publishing` with a
    deployment branch rule permitting only `main`.
@@ -234,6 +235,9 @@ One-time maintainer setup (before enabling submissions):
 
        gh workflow run cli-winget.yml -R layervai/qurl-integrations --ref main -f cli_tag=v4.18.0 -f submit=false
        gh workflow run cli-winget.yml -R layervai/qurl-integrations --ref main -f cli_tag=v4.18.0 -f submit=true
+
+4. After the first successful submission, set the repository variable
+   `WINGET_AUTO_SUBMIT` to `true`. Remove the variable to return to dry runs.
 
 The exact version is skipped if it is already in the community repository
 or an open PR of the same title exists from the publisher account.

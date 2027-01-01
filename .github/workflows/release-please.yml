@@ -1521,7 +1521,7 @@ jobs:
       contents: read
     with:
       cli_tag: ${{ needs.cli-release-gate.outputs.cli_tag }}
-      submit: true
+      submit: ${{ vars.WINGET_AUTO_SUBMIT == 'true' }}
 
   publish-homebrew-cask:
     name: Publish the audited Homebrew cask
