@@ -1,3 +1,4 @@
+const deliveryHeaders = require('./helpers/delivery-headers');
 
 const crypto = require('crypto');
 const express = require('express');
@@ -125,7 +126,7 @@ describe('POST /webhooks/qurl — sender view-counter fast-path gate (feat #60, 
     return request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
   };
 
@@ -171,7 +172,7 @@ describe('POST /webhooks/qurl — subscription-registry primed-vs-unprimed seman
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(503);
   });
@@ -184,7 +185,7 @@ describe('POST /webhooks/qurl — subscription-registry primed-vs-unprimed seman
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(401);
   });
@@ -197,7 +198,7 @@ describe('POST /webhooks/qurl — subscription-registry primed-vs-unprimed seman
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(503);
   });
@@ -209,7 +210,7 @@ describe('POST /webhooks/qurl — signature verification', () => {
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'recorded' });
@@ -226,7 +227,7 @@ describe('POST /webhooks/qurl — signature verification', () => {
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw, 'wrong-secret'))
+      .set(deliveryHeaders(raw, 'wrong-secret'))
       .send(raw);
     expect(res.status).toBe(401);
     expect(mockRecordQurlView).not.toHaveBeenCalled();
@@ -269,7 +270,7 @@ describe('POST /webhooks/qurl — payload handling', () => {
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(200);
     expect(res.body).toEqual(expect.objectContaining({ status: 'ignored' }));
@@ -283,7 +284,7 @@ describe('POST /webhooks/qurl — payload handling', () => {
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'invalid-payload' });
@@ -296,7 +297,7 @@ describe('POST /webhooks/qurl — payload handling', () => {
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'invalid-payload' });
@@ -318,7 +319,7 @@ describe('POST /webhooks/qurl — payload handling', () => {
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'invalid-payload' });
@@ -333,7 +334,7 @@ describe('POST /webhooks/qurl — payload handling', () => {
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'invalid-payload' });
@@ -347,7 +348,7 @@ describe('POST /webhooks/qurl — payload handling', () => {
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'dedup' });
@@ -359,7 +360,7 @@ describe('POST /webhooks/qurl — payload handling', () => {
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(500);
   });
@@ -369,7 +370,7 @@ describe('POST /webhooks/qurl — payload handling', () => {
     await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(mockRecordQurlView).toHaveBeenCalledWith(expect.objectContaining({
       eventId: 'evt-1',
@@ -382,7 +383,7 @@ describe('POST /webhooks/qurl — payload handling', () => {
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'invalid-payload' });
@@ -395,7 +396,7 @@ describe('POST /webhooks/qurl — payload handling', () => {
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'invalid-payload' });
@@ -408,7 +409,7 @@ describe('POST /webhooks/qurl — payload handling', () => {
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'invalid-payload' });
@@ -421,7 +422,7 @@ describe('POST /webhooks/qurl — payload handling', () => {
     await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(mockRecordQurlView).toHaveBeenCalledWith(expect.objectContaining({ consumed: false }));
   });
@@ -451,24 +452,24 @@ describe('POST /webhooks/qurl — unknown-owner limiter (looser threshold)', () 
       await request(isolatedApp)
         .post('/webhooks/qurl')
         .set('Content-Type', 'application/json')
-        .set('QURL-Signature', signBody(unknownRaw))
+        .set(deliveryHeaders(unknownRaw))
         .send(unknownRaw);
     }
     const limited = await request(isolatedApp)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(unknownRaw))
+      .set(deliveryHeaders(unknownRaw))
       .send(unknownRaw);
     expect(limited.status).toBe(429);
     const siblingRaw = JSON.stringify({ ...VALID_PAYLOAD, owner_id: 'usr_other_unknown' });
     const sibling = await request(isolatedApp)
       .post('/webhooks/qurl').set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(siblingRaw)).send(siblingRaw);
+      .set(deliveryHeaders(siblingRaw)).send(siblingRaw);
     expect(sibling.status).toBe(401);
     const validRaw = JSON.stringify(VALID_PAYLOAD);
     const valid = await request(isolatedApp)
       .post('/webhooks/qurl').set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(validRaw)).send(validRaw);
+      .set(deliveryHeaders(validRaw)).send(validRaw);
     expect(valid.status).toBe(200);
   });
 
@@ -480,13 +481,13 @@ describe('POST /webhooks/qurl — unknown-owner limiter (looser threshold)', () 
       // eslint-disable-next-line no-await-in-loop
       const attempt = await request(isolatedApp)
         .post('/webhooks/qurl').set('Content-Type', 'application/json')
-        .set('QURL-Signature', signBody(missingRaw)).send(missingRaw);
+        .set(deliveryHeaders(missingRaw)).send(missingRaw);
       expect(attempt.status).toBe(i < 150 ? 401 : 429);
     }
     const validRaw = JSON.stringify(VALID_PAYLOAD);
     const valid = await request(isolatedApp)
       .post('/webhooks/qurl').set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(validRaw)).send(validRaw);
+      .set(deliveryHeaders(validRaw)).send(validRaw);
     expect(valid.status).toBe(200);
   });
 
@@ -496,12 +497,12 @@ describe('POST /webhooks/qurl — unknown-owner limiter (looser threshold)', () 
       const raw = JSON.stringify({ ...VALID_PAYLOAD, owner_id: `usr_rotating_${i}` });
       // eslint-disable-next-line no-await-in-loop
       const response = await request(isolatedApp).post('/webhooks/qurl')
-        .set('Content-Type', 'application/json').set('QURL-Signature', signBody(raw)).send(raw);
+        .set('Content-Type', 'application/json').set(deliveryHeaders(raw)).send(raw);
       expect(response.status).toBe(i < 1500 ? 401 : 429);
     }
     const raw = JSON.stringify(VALID_PAYLOAD);
     const registered = await request(isolatedApp).post('/webhooks/qurl')
-      .set('Content-Type', 'application/json').set('QURL-Signature', signBody(raw)).send(raw);
+      .set('Content-Type', 'application/json').set(deliveryHeaders(raw)).send(raw);
     expect(registered.status).toBe(200);
   }, 15000);
 
@@ -509,7 +510,7 @@ describe('POST /webhooks/qurl — unknown-owner limiter (looser threshold)', () 
     const isolatedApp = require('../src/server').app;
     const raw = JSON.stringify({ ...VALID_PAYLOAD, owner_id });
     const response = await request(isolatedApp).post('/webhooks/qurl')
-      .set('Content-Type', 'application/json').set('QURL-Signature', signBody(raw)).send(raw);
+      .set('Content-Type', 'application/json').set(deliveryHeaders(raw)).send(raw);
     expect(response.status).toBe(401);
   });
 
@@ -537,7 +538,7 @@ describe('POST /webhooks/qurl — unknown-owner capacity preservation', () => {
     const send = (ownerId) => {
       const raw = JSON.stringify({ ...VALID_PAYLOAD, owner_id: ownerId });
       return request(isolatedApp).post('/webhooks/qurl')
-        .set('Content-Type', 'application/json').set('QURL-Signature', signBody(raw)).send(raw);
+        .set('Content-Type', 'application/json').set(deliveryHeaders(raw)).send(raw);
     };
     for (let i = 0; i < 150; i++) {
       // eslint-disable-next-line no-await-in-loop
@@ -573,7 +574,7 @@ describe('POST /webhooks/qurl — bad-sig limiter scope (only HMAC failures coun
       const r = await request(isolatedApp)
         .post('/webhooks/qurl')
         .set('Content-Type', 'application/json')
-        .set('QURL-Signature', signBody(unknownRaw))
+        .set(deliveryHeaders(unknownRaw))
         .send(unknownRaw);
       expect(r.status).toBe(401);
     }
@@ -582,7 +583,7 @@ describe('POST /webhooks/qurl — bad-sig limiter scope (only HMAC failures coun
     const valid = await request(isolatedApp)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(validRaw))
+      .set(deliveryHeaders(validRaw))
       .send(validRaw);
     expect(valid.status).toBe(200);
   });
@@ -597,7 +598,7 @@ describe('POST /webhooks/qurl — multi-secret HMAC selection (BYOK view counter
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw, 'secret-B'))
+      .set(deliveryHeaders(raw, 'secret-B'))
       .send(raw);
     expect(res.status).toBe(401);
     expect(mockRecordQurlView).not.toHaveBeenCalled();
@@ -610,7 +611,7 @@ describe('POST /webhooks/qurl — multi-secret HMAC selection (BYOK view counter
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw, 'guild-specific-secret'))
+      .set(deliveryHeaders(raw, 'guild-specific-secret'))
       .send(raw);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'recorded' });
@@ -624,7 +625,7 @@ describe('POST /webhooks/qurl — raw body owner_id parse failure modes', () => 
       .post('/webhooks/qurl')
       .set('X-Forwarded-For', '198.51.100.42')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'recorded' });
@@ -643,7 +644,7 @@ describe('POST /webhooks/qurl — raw body owner_id parse failure modes', () => 
       .post('/webhooks/qurl')
       .set('X-Forwarded-For', '198.51.100.43')
       .set('Content-Type', 'application/octet-stream')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(401);
     expect(mockLoggerWarn).toHaveBeenCalledWith(
@@ -660,7 +661,7 @@ describe('POST /webhooks/qurl — raw body owner_id parse failure modes', () => 
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(401);
     expect(mockRecordQurlView).not.toHaveBeenCalled();
@@ -672,7 +673,7 @@ describe('POST /webhooks/qurl — raw body owner_id parse failure modes', () => 
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(401);
   });
@@ -683,7 +684,7 @@ describe('POST /webhooks/qurl — raw body owner_id parse failure modes', () => 
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect(res.status).toBe(401);
   });
@@ -693,7 +694,7 @@ describe('POST /webhooks/qurl — raw body owner_id parse failure modes', () => 
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     expect([400, 500]).toContain(res.status);
     expect(mockLoggerWarn).not.toHaveBeenCalledWith(
@@ -708,7 +709,7 @@ describe('POST /webhooks/qurl — raw body owner_id parse failure modes', () => 
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(big))
+      .set(deliveryHeaders(big))
       .send(big);
     expect([400, 413, 500]).toContain(res.status);
     expect(mockRecordQurlView).not.toHaveBeenCalled();
@@ -721,7 +722,7 @@ describe('POST /webhooks/qurl — raw body owner_id parse failure modes', () => 
     await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', signBody(raw))
+      .set(deliveryHeaders(raw))
       .send(raw);
     const auditCalls = mockAudit.mock.calls;
     const ownerMissCall = auditCalls.find(([event]) => event === 'qurl_webhook_cache_miss_unknown_owner');
@@ -748,14 +749,14 @@ describe('POST /webhooks/qurl — bad-signature rate limit', () => {
         await request(isolatedApp)
           .post('/webhooks/qurl')
           .set('Content-Type', 'application/json')
-          .set('QURL-Signature', signBody(raw, 'wrong-secret'))
+          .set(deliveryHeaders(raw, 'wrong-secret'))
           .send(raw)
           .expect(401);
       }
       const res = await request(isolatedApp)
         .post('/webhooks/qurl')
         .set('Content-Type', 'application/json')
-        .set('QURL-Signature', signBody(raw))
+        .set(deliveryHeaders(raw))
         .send(raw);
       expect(res.status).toBe(429);
       expect(res.body.error).toBe('Too many invalid webhook attempts');
@@ -763,11 +764,63 @@ describe('POST /webhooks/qurl — bad-signature rate limit', () => {
       await request(isolatedApp)
         .post('/webhooks/qurl')
         .set('Content-Type', 'application/json')
-        .set('QURL-Signature', signBody(raw))
+        .set(deliveryHeaders(raw))
         .send(raw)
         .expect(200);
     } finally {
       clock.mockRestore();
     }
+  });
+});
+
+describe('signed webhook delivery time', () => {
+  const raw = JSON.stringify(VALID_PAYLOAD);
+  const send = headers => request(app).post('/webhooks/qurl').set('Content-Type', 'application/json').set(headers).send(raw);
+  test.each([-300, 300])('accepts a signed retry on the boundary (%i seconds)', async offset => {
+    const now = Math.floor(Date.now() / 1000);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now * 1000);
+    try {
+      expect((await send(deliveryHeaders(raw, undefined, now + offset))).status).toBe(200);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test.each([-301, 301])('rejects an attempt outside the window (%i seconds)', async offset => {
+    const now = Math.floor(Date.now() / 1000);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now * 1000);
+    try {
+      expect((await send(deliveryHeaders(raw, undefined, now + offset))).status).toBe(401);
+      expect(mockAudit).toHaveBeenCalledWith(AUDIT_EVENTS.QURL_WEBHOOK_REPLAY_REJECTED, expect.any(Object));
+      expect(mockRecordQurlView).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test.each(['0123456789', '1700000000000', 'invalid', '1700000000, 1700000000'])('rejects malformed attempt time %s', async value => {
+    expect((await send(deliveryHeaders(raw, undefined, value))).status).toBe(401);
+    expect(mockAudit).toHaveBeenCalledWith(AUDIT_EVENTS.QURL_WEBHOOK_REPLAY_REJECTED, expect.objectContaining({ total_in_window: null }));
+    expect(mockRecordQurlView).not.toHaveBeenCalled();
+  });
+
+  test('requires the lowercase v2 proof even with a valid v1 signature', async () => {
+    const headers = deliveryHeaders(raw);
+    const uppercase = { ...headers, 'QURL-Signature-V2': headers['QURL-Signature-V2'].toUpperCase() };
+    delete headers['QURL-Signature-V2'];
+    expect((await send(headers)).status).toBe(401);
+    expect((await send(uppercase)).status).toBe(401);
+    expect(mockRecordQurlView).not.toHaveBeenCalled();
+  });
+
+  test('rejects a stripped timestamp and a changed timestamp with a valid body signature', async () => {
+    const headers = deliveryHeaders(raw);
+    const changed = { ...headers, 'QURL-Timestamp': String(Number(headers['QURL-Timestamp']) - 1) };
+    delete headers['QURL-Timestamp'];
+    expect((await send(headers)).status).toBe(401);
+    expect(mockAudit).toHaveBeenCalledWith(AUDIT_EVENTS.QURL_WEBHOOK_REPLAY_REJECTED, expect.any(Object));
+    expect((await send(changed)).status).toBe(401);
+    expect(mockAudit).toHaveBeenCalledWith(AUDIT_EVENTS.QURL_WEBHOOK_SIGNATURE_INVALID, expect.any(Object));
+    expect(mockRecordQurlView).not.toHaveBeenCalled();
   });
 });

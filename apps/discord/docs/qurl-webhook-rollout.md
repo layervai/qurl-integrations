@@ -93,6 +93,18 @@ finds the existing sub, sees the SSM secret matches, returns `reused`).
 
 ## Wire shape (pinned)
 
+Before updating Discord, verify qurl-service signs every delivery attempt
+and ingress preserves both signatures and the timestamp. An older sender
+will receive HTTP 401. Keep the clocks synchronized.
+
+- `QURL-Timestamp` contains the delivery time in Unix seconds. Retries have a
+  new timestamp even when the event in the body is older than five minutes.
+- `QURL-Signature-V2` contains the lowercase hex HMAC-SHA256 of the ASCII
+  prefix `v2.<timestamp>.` followed by the exact body bytes. Accept at most
+  300 seconds of clock skew in either direction. Check
+  `qurl_webhook_replay_rejected` for missing proof or expired attempts.
+  Keep event ID deduplication for repeats inside this window.
+
 - Header: `QURL-Signature` = bare-hex HMAC-SHA256 over the raw body.
   No `sha256=` prefix — that's the GitHub wire shape, NOT this one.
 - Body: `{id, type, data:{qurl_id, resource_id, access_count, consumed},
