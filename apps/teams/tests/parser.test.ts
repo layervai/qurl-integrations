@@ -12,6 +12,14 @@ describe('Teams command parser', () => {
     expect(() => tokenize('get $docs reason:"private docs')).toThrow('unterminated quoted value');
   });
 
+  it('handles a quoted resource and preserves the display name tail', () => {
+    expect(parseCommand('/qurl set-display-name "my docs"   New  name')).toMatchObject({
+      resource: 'my docs', text: 'New  name',
+    });
+    expect(() => parseCommand('set-display-name "unfinished')).toThrow('unterminated quoted value');
+    expect(() => parseCommand('set-display-name docs')).toThrow('display name is required');
+  });
+
   it('preserves embedded and lone quotes in display names', () => {
     for (const text of ['My "cool" name', 'My "cool name']) {
       expect(parseCommand(`set-display-name $docs ${text}`)).toMatchObject({

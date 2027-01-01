@@ -56,12 +56,24 @@ function alias(value: string): string {
   return result;
 }
 
+// Only the resource uses quoting rules. Leave the display name verbatim.
+function commandTokens(raw: string): string[] {
+  const prefix = /^(?:\/?qurl(?:-admin)?\s+)?set-display-name\s+/i.exec(raw);
+  if (!prefix) return tokenize(raw);
+  const start = prefix[0].length;
+  let quoted = false;
+  for (let i = start; i < raw.length; i++) {
+    if (raw[i] === '"') quoted = !quoted;
+    if (!quoted && /\s/.test(raw.charAt(i))) {
+      return ['set-display-name', ...tokenize(raw.slice(start, i)), raw.slice(i).trimStart()];
+    }
+  }
+  return tokenize(raw);
+}
+
 export function parseCommand(input: string): TeamsCommand {
   const raw = input.trim();
-  // Like Slack, display names are a raw text tail. Tokenize only the verb and
-  // resource so literal quotes survive without changing get/reason parsing.
-  const displayName = /^(?:\/?qurl(?:-admin)?\s+)?(set-display-name)\s+((?:[^\s"]|"[^"]*")+)\s+([\s\S]+)$/i.exec(raw);
-  const tokens = displayName ? [...tokenize(displayName.slice(1, 3).join(' ')), displayName[3] ?? ''] : tokenize(raw);
+  const tokens = commandTokens(raw);
   if (tokens[0]?.toLowerCase() === 'qurl' || tokens[0]?.toLowerCase() === '/qurl'
     || tokens[0]?.toLowerCase() === 'qurl-admin' || tokens[0]?.toLowerCase() === '/qurl-admin') tokens.shift();
   const verb = (tokens.shift() ?? 'help').toLowerCase();
