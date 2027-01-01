@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.14](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.13...discord-v0.2.14) (2027-01-01)
+
+### Bug Fixes
+
+* Update ws to 8.23.4 to prevent memory exhaustion and refresh bot dependencies. ([#2267](https://github.com/layervai/qurl-integrations/pull/2267))
+
 ## [0.2.13](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.12...discord-v0.2.13) (2026-12-21)
 
 
