@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.15](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.14...discord-v0.2.15) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** patch glob and minimatch for Discord and offline tests ([#2273](https://github.com/layervai/qurl-integrations/issues/2273)) ([e55d867](https://github.com/layervai/qurl-integrations/commit/e55d86722843123c8ace15871c1a7e0de6361967))
+
 ## [0.2.14](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.13...discord-v0.2.14) (2027-01-01)
 
 ### Bug Fixes
