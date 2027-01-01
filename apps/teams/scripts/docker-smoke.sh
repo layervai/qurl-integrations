@@ -5,7 +5,7 @@ set -euo pipefail
 image=${1:?Usage: docker-smoke.sh IMAGE}
 container=$(docker run --detach --network none \
   -e HOST=0.0.0.0 -e PORT=3000 -e AWS_REGION=us-east-1 -e AWS_EC2_METADATA_DISABLED=true \
-  -e TEAMS_BASE_URL=https://teams.example.com -e QURL_ENDPOINT=https://qurl.example.com \
+  -e TEAMS_TRUSTED_PROXY_HOPS=0 -e TEAMS_BASE_URL=https://teams.example.com -e QURL_ENDPOINT=https://qurl.example.com \
   -e TEAMS_APP_ID=a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d -e TEAMS_APP_PASSWORD=synthetic-bot-secret \
   -e BOT_TENANT_ID=b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e \
   -e QURL_IMAGE=ghcr.io/layervai/qurl@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
