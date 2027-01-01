@@ -63,7 +63,7 @@ func (h *Handler) handleInteraction(w http.ResponseWriter, body []byte) {
 		default:
 			// Unknown callback_id — ack 200 (Slack hangs the modal
 			// otherwise) and log so a future view drift is visible.
-			slog.Info("unknown view_submission callback_id", "callback_id", payload.View.CallbackID)
+			slog.Info("unknown view_submission callback_id", "callback_id", sanitizeLogValue(payload.View.CallbackID))
 			respondJSON(w, http.StatusOK, map[string]any{})
 		}
 	default:
@@ -76,11 +76,11 @@ func (h *Handler) handleInteraction(w http.ResponseWriter, body []byte) {
 
 func logInteractionReceived(payload *interactionPayload) {
 	slog.Info("interaction received",
-		"type", payload.Type,
-		"callback_id", payload.View.CallbackID,
-		"team_id", payload.Team.ID,
-		"user_id", payload.User.ID,
-		"view_id", payload.View.ID,
+		"type", sanitizeLogValue(payload.Type),
+		"callback_id", sanitizeLogValue(payload.View.CallbackID),
+		"team_id", sanitizeLogValue(payload.Team.ID),
+		"user_id", sanitizeLogValue(payload.User.ID),
+		"view_id", sanitizeLogValue(payload.View.ID),
 	)
 }
 
@@ -161,7 +161,7 @@ func (h *Handler) handleBlockActions(w http.ResponseWriter, payload *interaction
 		// Log the action_ids present so a future button that's rendered
 		// into a message but never wired here surfaces as a breadcrumb
 		// rather than a silent no-op.
-		slog.Info("block_actions: no recognized action", "team_id", payload.Team.ID, "action_ids", blockActionIDs(payload.Actions))
+		slog.Info("block_actions: no recognized action", "team_id", sanitizeLogValue(payload.Team.ID), "action_ids", blockActionIDs(payload.Actions))
 		respondJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
@@ -169,9 +169,9 @@ func (h *Handler) handleBlockActions(w http.ResponseWriter, payload *interaction
 	responseURL := payload.ResponseURL
 	log := slog.With(
 		"command", "list_create_qurl",
-		"team_id", payload.Team.ID,
-		"channel_id", payload.Channel.ID,
-		"user_id", payload.User.ID,
+		"team_id", sanitizeLogValue(payload.Team.ID),
+		"channel_id", sanitizeLogValue(payload.Channel.ID),
+		"user_id", sanitizeLogValue(payload.User.ID),
 	)
 
 	// The button value is the `$<slug>`/`$<alias>` token (sigil stripped)
@@ -255,7 +255,7 @@ func findActionByID(actions []interactionAction, actionID string) (interactionAc
 func blockActionIDs(actions []interactionAction) []string {
 	ids := make([]string, 0, len(actions))
 	for _, a := range actions {
-		ids = append(ids, a.ActionID)
+		ids = append(ids, sanitizeLogValue(a.ActionID))
 	}
 	return ids
 }
@@ -276,23 +276,23 @@ func (h *Handler) handleTunnelInstallSubmission(w http.ResponseWriter, payload *
 		// Without parseable modal metadata from the signed Slack request, there is
 		// no trusted approver/target pair to attach to an App Home row; keep this
 		// as structured logs only.
-		slog.Warn("tunnel install modal metadata parse failed", "error", err, "team_id", payload.Team.ID, "user_id", payload.User.ID, "view_id", payload.View.ID)
+		slog.Warn("tunnel install modal metadata parse failed", "error", err, "team_id", sanitizeLogValue(payload.Team.ID), "user_id", sanitizeLogValue(payload.User.ID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondConnectorInstallModalError(w, "Could not verify this modal. Run /qurl-admin protect-connector again.")
 		return
 	}
 	if meta.TeamID == "" || meta.ChannelID == "" || meta.UserID == "" || meta.ResponseURL == "" {
 		// Same as the JSON parse failure: incomplete metadata cannot name a
 		// durable approver-scoped audit row without risking misleading output.
-		slog.Warn("tunnel install modal metadata incomplete", "team_id", payload.Team.ID, "user_id", payload.User.ID, "view_id", payload.View.ID)
+		slog.Warn("tunnel install modal metadata incomplete", "team_id", sanitizeLogValue(payload.Team.ID), "user_id", sanitizeLogValue(payload.User.ID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondConnectorInstallModalError(w, "Could not verify this modal. Run /qurl-admin protect-connector again.")
 		return
 	}
 	log := slog.With(
 		"command", "tunnel_install_modal",
-		"team_id", meta.TeamID,
-		"channel_id", meta.ChannelID,
-		"user_id", meta.UserID,
-		"view_id", payload.View.ID,
+		"team_id", sanitizeLogValue(meta.TeamID),
+		"channel_id", sanitizeLogValue(meta.ChannelID),
+		"user_id", sanitizeLogValue(meta.UserID),
+		"view_id", sanitizeLogValue(payload.View.ID),
 	)
 	agentAudit, agentActionOK := tunnelInstallAgentAuditFromMetadata(log, &meta, args)
 	req := &tunnelInstallRequest{
@@ -317,7 +317,7 @@ func (h *Handler) handleTunnelInstallSubmission(w http.ResponseWriter, payload *
 	// fail closed instead of minting a fresh enrollment token from stale state.
 	modalAge := h.now().Sub(time.Unix(meta.CreatedAtUnix, 0))
 	if meta.CreatedAtUnix <= 0 || modalAge > tunnelInstallModalTTL || modalAge < -tunnelBootstrapSkew {
-		slog.Warn("tunnel install modal expired", "team_id", meta.TeamID, "user_id", meta.UserID, "view_id", payload.View.ID, "created_at_unix", meta.CreatedAtUnix, "modal_age_ms", modalAge.Milliseconds())
+		slog.Warn("tunnel install modal expired", "team_id", sanitizeLogValue(meta.TeamID), "user_id", sanitizeLogValue(meta.UserID), "view_id", sanitizeLogValue(payload.View.ID), "created_at_unix", meta.CreatedAtUnix, "modal_age_ms", modalAge.Milliseconds())
 		respondConnectorInstallModalError(w, "This modal expired. Run /qurl-admin protect-connector again.")
 		h.recordTunnelInstallAgentAuditAsync(log, req, agentProtectConnectorAuditModalRejectedResult)
 		return
@@ -326,13 +326,13 @@ func (h *Handler) handleTunnelInstallSubmission(w http.ResponseWriter, payload *
 	// itself. These request-field cross-checks prevent replaying modal state
 	// across workspaces or users.
 	if payload.Team.ID == "" || payload.Team.ID != meta.TeamID {
-		slog.Warn("tunnel install modal team mismatch", "payload_team_id", payload.Team.ID, "metadata_team_id", meta.TeamID, "view_id", payload.View.ID)
+		slog.Warn("tunnel install modal team mismatch", "payload_team_id", sanitizeLogValue(payload.Team.ID), "metadata_team_id", sanitizeLogValue(meta.TeamID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondConnectorInstallModalError(w, "This modal was opened for a different workspace. Run /qurl-admin protect-connector again.")
 		h.recordTunnelInstallAgentAuditAsync(log, req, agentProtectConnectorAuditModalRejectedResult)
 		return
 	}
 	if payload.User.ID == "" || payload.User.ID != meta.UserID {
-		slog.Warn("tunnel install modal user mismatch", "payload_user_id", payload.User.ID, "metadata_user_id", meta.UserID, "view_id", payload.View.ID)
+		slog.Warn("tunnel install modal user mismatch", "payload_user_id", sanitizeLogValue(payload.User.ID), "metadata_user_id", sanitizeLogValue(meta.UserID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondConnectorInstallModalError(w, "Only the admin who opened this modal can submit it. Run /qurl-admin protect-connector again to start a new setup.")
 		// Keep the App Home row scoped to the legitimate modal opener/approver
 		// from signed metadata; the mismatched submitter stays in the warning log.

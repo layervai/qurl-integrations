@@ -396,7 +396,7 @@ func (h *Handler) resolveAndBindTunnelSlugAliasResult(ctx context.Context, log *
 		return newActionCoreResult(false, reply, reply)
 	}
 	if err != nil {
-		log.Error("setalias precheck failed", "error", err, "team_id", teamID, "channel_id", channelID, "alias", alias)
+		log.Error("setalias precheck failed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "alias", sanitizeLogValue(alias))
 		return newActionCoreResult(false, "Failed to update alias. Please try again.", "Alias could not be updated.")
 	}
 	if found {
@@ -407,7 +407,7 @@ func (h *Handler) resolveAndBindTunnelSlugAliasResult(ctx context.Context, log *
 		return newActionCoreResult(false, reply, reply)
 	}
 	if err != nil {
-		log.Error("setalias tunnel slug target resolution failed", "error", err, "team_id", teamID, "channel_id", channelID, "alias", alias, "slug", slug)
+		log.Error("setalias tunnel slug target resolution failed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "alias", sanitizeLogValue(alias), "slug", sanitizeLogValue(slug))
 		if errors.Is(err, errTunnelSlugNotFound) {
 			return newActionCoreResult(false, fmt.Sprintf("qURL Connector `$%s` was not found. Run `/qurl-admin protect-connector %s` first, then retry this alias.", slug, slug), "qURL Connector was not found.")
 		}
@@ -429,7 +429,7 @@ func (h *Handler) resolveAndBindTunnelSlugAliasResult(ctx context.Context, log *
 		return newActionCoreResult(false, reply, reply)
 	}
 	if err != nil {
-		log.Error("setalias write failed", "error", err, "team_id", teamID, "channel_id", channelID, "alias", alias)
+		log.Error("setalias write failed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "alias", sanitizeLogValue(alias))
 		return newActionCoreResult(false, "Failed to update alias. Please try again.", "Alias could not be updated.")
 	}
 	// Admin-verb audit trail: log the bound (alias, slug, resource_id)
@@ -540,18 +540,18 @@ func (h *Handler) unbindAliasResult(ctx context.Context, teamID, channelID, alia
 func (h *Handler) unbindAliasCoreResult(ctx context.Context, teamID, channelID, alias string) actionCoreResult {
 	err := h.aliasStore.UnbindChannelAlias(ctx, teamID, channelID, alias)
 	if reply := policyMutationReply(err); reply != "" {
-		slog.Warn("alias policy scope changed", "error", err, "team_id", teamID, "channel_id", channelID)
+		slog.Warn("alias policy scope changed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID))
 		return newActionCoreResult(false, reply, reply)
 	}
 	switch {
 	case errors.Is(err, slackdata.ErrAliasNotFound):
 		return newActionCoreResult(false, fmt.Sprintf("Alias `$%s` is not bound in this channel. Nothing to clear.", escapeMrkdwnCode(alias)), "Alias was not bound in this channel.")
 	case err != nil:
-		slog.Error("unsetalias write failed", "error", err, "team_id", teamID, "channel_id", channelID, "alias", alias)
+		slog.Error("unsetalias write failed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "alias", sanitizeLogValue(alias))
 		return newActionCoreResult(false, "Failed to clear alias. Please try again.", "Alias could not be cleared.")
 	default:
 		// Admin-verb audit trail: counterpart to the setalias "alias bound" line.
-		slog.Info("alias cleared", "team_id", teamID, "channel_id", channelID, "alias", alias)
+		slog.Info("alias cleared", "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "alias", sanitizeLogValue(alias))
 		return newActionCoreResult(true, fmt.Sprintf("Alias `$%s` is no longer bound to this channel.", escapeMrkdwnCode(alias)), "Alias is no longer bound to this channel.")
 	}
 }

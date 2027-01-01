@@ -1123,7 +1123,7 @@ func (h *Handler) channelAliasesByResourceID(ctx context.Context, log *slog.Logg
 	entries, err := h.cfg.AdminStore.GetChannelPolicy(ctx, teamID, channelID)
 	if err != nil {
 		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "list: channel-policy fetch for alias display failed",
-			"error", err, "team_id", teamID, "channel_id", channelID)
+			"error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID))
 		return nil
 	}
 	out := make(map[string][]string)
@@ -1160,7 +1160,7 @@ func mapListResourcesError(log *slog.Logger, teamID string, err error) string {
 		}
 		return listResourcesFailedMessage(apiErr.RequestID)
 	}
-	log.Warn(listResourcesFailedLogMessage, "error", err, "team_id", teamID)
+	log.Warn(listResourcesFailedLogMessage, "error", err, "team_id", sanitizeLogValue(teamID))
 	return serviceUnreachableMessage
 }
 

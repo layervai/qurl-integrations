@@ -270,10 +270,10 @@ func (h *Handler) resolveAndSetTunnelDisplayName(ctx context.Context, log *slog.
 		return msg
 	}
 	if _, err := c.UpdateResource(ctx, resource.ResourceID, &client.UpdateResourceInput{Description: &name}); err != nil {
-		log.Error("set-display-name update failed", "error", err, "team_id", teamID, "id", id, "resource_id", resource.ResourceID)
+		log.Error("set-display-name update failed", "error", err, "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id), "resource_id", resource.ResourceID)
 		return sanitizeAPIError(err, "Failed to update the Display Name")
 	}
-	slog.Info("tunnel display name set", "team_id", teamID, "id", id, "resource_id", resource.ResourceID)
+	slog.Info("tunnel display name set", "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id), "resource_id", resource.ResourceID)
 	return fmt.Sprintf("✅ Display Name updated for %s: %s", inlineCode(id), escapeMrkdwnText(name))
 }
 
@@ -294,10 +294,10 @@ func (h *Handler) resolveAndResetTunnelDisplayName(ctx context.Context, log *slo
 	// connector slug can differ, so reset off the resolved resource, not id.
 	reset := defaultTunnelDisplayName(resource.Slug)
 	if _, err := c.UpdateResource(ctx, resource.ResourceID, &client.UpdateResourceInput{Description: &reset}); err != nil {
-		log.Error("unset-display-name update failed", "error", err, "team_id", teamID, "id", id, "resource_id", resource.ResourceID)
+		log.Error("unset-display-name update failed", "error", err, "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id), "resource_id", resource.ResourceID)
 		return sanitizeAPIError(err, "Failed to reset the Display Name")
 	}
-	slog.Info("tunnel display name reset", "team_id", teamID, "id", id, "resource_id", resource.ResourceID)
+	slog.Info("tunnel display name reset", "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id), "resource_id", resource.ResourceID)
 	return fmt.Sprintf("✅ Display Name reset for %s.", inlineCode(id))
 }
 
@@ -326,12 +326,12 @@ func (h *Handler) resolveAndResetTunnelDisplayName(ctx context.Context, log *slo
 func (h *Handler) resolveTunnelByID(ctx context.Context, log *slog.Logger, teamID, channelID, id string) (c *client.Client, resource *client.Resource, userMsg string) {
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "display-name: failed to get API key", "error", err, "team_id", teamID, "id", id)
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "display-name: failed to get API key", "error", err, "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id))
 		return nil, nil, authErrorMessage(err, commandUser)
 	}
 	page, err := c.ListResources(ctx, client.ListResourcesInput{Slug: id})
 	if err != nil {
-		log.Error("display-name: tunnel id resolution failed", "error", err, "team_id", teamID, "id", id)
+		log.Error("display-name: tunnel id resolution failed", "error", err, "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id))
 		return nil, nil, sanitizeAPIError(err, "Failed to look up the qURL Connector")
 	}
 	for i := range page.Resources {
@@ -357,7 +357,7 @@ func (h *Handler) resolveTunnelByID(ctx context.Context, log *slog.Logger, teamI
 			// the service-unavailable signal (matching resolveTokenForGet) rather than
 			// falling through to the "no such id" copy, which would misdiagnose an
 			// outage as a typo.
-			log.Log(ctx, storeErrorLogLevel(ctx, lookupErr, slog.LevelWarn), "display-name: channel alias lookup failed", "error", lookupErr, "team_id", teamID, "channel_id", channelID, "id", id)
+			log.Log(ctx, storeErrorLogLevel(ctx, lookupErr, slog.LevelWarn), "display-name: channel alias lookup failed", "error", lookupErr, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "id", sanitizeLogValue(id))
 			return nil, nil, serviceUnreachableMessage
 		case found:
 			// Legacy guard, mirroring resolveTokenForGet: a pre-resource set-alias
@@ -366,7 +366,7 @@ func (h *Handler) resolveTunnelByID(ctx context.Context, log *slog.Logger, teamI
 			// resource scan it could never match (which, in a >first-page workspace,
 			// would otherwise misreport it as a lookup limit).
 			if isLegacyDirectURLBinding(boundID) {
-				log.Warn("display-name: channel alias bound to a non-resource-id target", "team_id", teamID, "channel_id", channelID, "id", id)
+				log.Warn("display-name: channel alias bound to a non-resource-id target", "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "id", sanitizeLogValue(id))
 				return nil, nil, legacyAliasBindingMessage(id)
 			}
 			r, msg := h.resolveActiveTunnelByResourceID(ctx, log, c, teamID, id, boundID)
@@ -377,7 +377,7 @@ func (h *Handler) resolveTunnelByID(ctx context.Context, log *slog.Logger, teamI
 		}
 	}
 
-	log.Info("display-name: no active tunnel for id", "team_id", teamID, "id", id)
+	log.Info("display-name: no active tunnel for id", "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id))
 	return nil, nil, fmt.Sprintf("No qURL Connector with id %s was found. Run `/qurl list` to see your qURL Connector ids.", inlineCode(id))
 }
 
@@ -396,7 +396,7 @@ func (h *Handler) resolveTunnelByID(ctx context.Context, log *slog.Logger, teamI
 func (h *Handler) resolveActiveTunnelByResourceID(ctx context.Context, log *slog.Logger, c *client.Client, teamID, id, resourceID string) (resource *client.Resource, userMsg string) {
 	page, err := c.ListResources(ctx, client.ListResourcesInput{Limit: listResourcesScanLimit})
 	if err != nil {
-		log.Error("display-name: resource lookup by id failed", "error", err, "team_id", teamID, "id", id, "resource_id", resourceID)
+		log.Error("display-name: resource lookup by id failed", "error", err, "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id), "resource_id", resourceID)
 		return nil, sanitizeAPIError(err, "Failed to look up the qURL Connector")
 	}
 	// Track whether resourceID was SEEN on this page, separately from whether it
@@ -412,7 +412,7 @@ func (h *Handler) resolveActiveTunnelByResourceID(ctx context.Context, log *slog
 		}
 		seen = true
 		if r.Type != client.ResourceTypeTunnel {
-			log.Info("display-name: channel alias points at non-tunnel resource", "team_id", teamID, "id", id, "resource_id", resourceID, "resource_type", r.Type)
+			log.Info("display-name: channel alias points at non-tunnel resource", "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id), "resource_id", resourceID, "resource_type", r.Type)
 			return nil, inlineCode(id) + " is an alias in this channel, but Display Names apply only to qURL Connectors, not URL resources. Run `/qurl list` to see active connectors."
 		}
 		if r.Status == client.StatusActive {
@@ -425,12 +425,12 @@ func (h *Handler) resolveActiveTunnelByResourceID(ctx context.Context, log *slog
 		// unset-alias: following that hint would unbind a possibly-live alias. Same
 		// listResourcesScanLimit bound `/qurl list` carries (tracked by #590); the
 		// difference is this is a mutation verb, so the copy stays non-destructive.
-		log.Info("display-name: channel alias target not on first resource page; more pages exist", "team_id", teamID, "id", id, "resource_id", resourceID, "scan_limit", listResourcesScanLimit)
+		log.Info("display-name: channel alias target not on first resource page; more pages exist", "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id), "resource_id", resourceID, "scan_limit", listResourcesScanLimit)
 		return nil, fmt.Sprintf("Couldn't locate the qURL Connector bound to %s among the first %d resources, and your workspace has more — this is a lookup limit, not necessarily a stale alias.", inlineCode(id), listResourcesScanLimit)
 	}
 	// Either a seen-but-inactive tunnel, or a complete scan (no more pages) without
 	// a match — both definitively mean the alias no longer resolves to an active
 	// connector, so the unset-alias hint is correct.
-	log.Info("display-name: channel alias points at no active tunnel", "team_id", teamID, "id", id, "resource_id", resourceID, "seen_on_first_page", seen)
+	log.Info("display-name: channel alias points at no active tunnel", "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id), "resource_id", resourceID, "seen_on_first_page", seen)
 	return nil, fmt.Sprintf("%s is an alias in this channel but no longer points at an active qURL Connector. Run `/qurl list` to see active connectors, or `/qurl-admin unset-alias $%s` to clear the alias.", inlineCode(id), id)
 }

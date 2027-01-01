@@ -380,7 +380,7 @@ func (h *Handler) workspaceAgentEnabled(ctx context.Context, log *slog.Logger, t
 	}
 	enabled, set, err := h.cfg.AdminStore.AgentEnabledFor(ctx, teamID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "agent: per-workspace toggle read failed; treating as disabled", "team_id", teamID, "error", err)
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "agent: per-workspace toggle read failed; treating as disabled", "team_id", sanitizeLogValue(teamID), "error", err)
 		return false
 	}
 	if set {
@@ -423,11 +423,11 @@ func (h *Handler) agentTurnLimited(ctx context.Context, log *slog.Logger, env *s
 func (h *Handler) overTurnLimit(ctx context.Context, log *slog.Logger, teamID, scope string, limit int) bool {
 	count, err := h.cfg.AgentStore.BumpTurnCount(ctx, teamID, scope, agentTurnRateWindow)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), agentTurnRateCounterFailOpenMsg, "scope", scope, "team_id", teamID, "error", err)
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), agentTurnRateCounterFailOpenMsg, "scope", sanitizeLogValue(scope), "team_id", sanitizeLogValue(teamID), "error", err)
 		return false
 	}
 	if count > int64(limit) {
-		log.Info("agent: turn rate limit reached", "scope", scope, "team_id", teamID, "count", count, "limit", limit)
+		log.Info("agent: turn rate limit reached", "scope", sanitizeLogValue(scope), "team_id", sanitizeLogValue(teamID), "count", count, "limit", limit)
 		return true
 	}
 	return false
@@ -698,10 +698,10 @@ func (h *Handler) handleAgentEvent(env *slackEventEnvelope) {
 func agentEventLogger(env *slackEventEnvelope) *slog.Logger {
 	return slog.With(
 		"surface", "agent",
-		"team_id", env.TeamID,
-		"enterprise_id", env.EnterpriseID,
-		"channel_id", env.Event.Channel,
-		"event_id", env.EventID,
+		"team_id", sanitizeLogValue(env.TeamID),
+		"enterprise_id", sanitizeLogValue(env.EnterpriseID),
+		"channel_id", sanitizeLogValue(env.Event.Channel),
+		"event_id", sanitizeLogValue(env.EventID),
 	)
 }
 
@@ -1627,7 +1627,7 @@ func (h *Handler) claimMediaNotice(ctx context.Context, log *slog.Logger, env *s
 		"files_visible", env.Event.Files.count,
 		"files_field_present", env.Event.Files.present,
 		"file_share_subtype", env.Event.Subtype == slackMessageSubtypeFileShare,
-		"user_id", env.Event.User,
+		"user_id", sanitizeLogValue(env.Event.User),
 		"notice_posted", first)
 	return first
 }
@@ -1670,7 +1670,7 @@ func logAgentChannelUploadUnanswered(log *slog.Logger, env *slackEventEnvelope) 
 		"files_visible", env.Event.Files.count,
 		"files_field_present", env.Event.Files.present,
 		"file_share_subtype", env.Event.Subtype == slackMessageSubtypeFileShare,
-		"user_id", env.Event.User,
+		"user_id", sanitizeLogValue(env.Event.User),
 		"channel_upload_unanswered", true)
 }
 
@@ -1913,7 +1913,7 @@ func (h *Handler) callerIsAdmin(log *slog.Logger, teamID, userID string) bool {
 		// (requireAdminSync, the owner gate) so a systematic admin-check failure
 		// — DDB throttling, a perms regression — is visible on the agent path
 		// rather than silently denying admin features.
-		log.Error("agent: admin check failed; treating caller as non-admin", "error", err, "team_id", teamID, "user_id", userID)
+		log.Error("agent: admin check failed; treating caller as non-admin", "error", err, "team_id", sanitizeLogValue(teamID), "user_id", sanitizeLogValue(userID))
 		return false
 	}
 	return isAdmin

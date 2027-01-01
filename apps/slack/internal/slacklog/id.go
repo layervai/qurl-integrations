@@ -1,4 +1,4 @@
-// Package slacklog formats Slack identifiers for structured logs.
+// Package slacklog formats Slack identifiers and untrusted fields for structured logs.
 package slacklog
 
 import "fmt"

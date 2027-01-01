@@ -14,3 +14,11 @@ func TestSanitizeLogValueEscapesLineBreaks(t *testing.T) {
 		t.Fatalf("sanitizeLogValue() retained a line break: %q", got)
 	}
 }
+
+func TestBlockActionIDsEscapeOnlyTheLogCopy(t *testing.T) {
+	actions := []interactionAction{{ActionID: "open\r\nentry"}}
+	got := blockActionIDs(actions)
+	if len(got) != 1 || got[0] != `open\r\nentry` || actions[0].ActionID != "open\r\nentry" {
+		t.Fatal("action IDs must be escaped only in the log copy")
+	}
+}

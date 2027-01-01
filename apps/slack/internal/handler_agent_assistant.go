@@ -86,9 +86,9 @@ func (h *Handler) scheduleAssistantContainerEvent(env *slackEventEnvelope, event
 	log := slog.With(
 		"surface", "agent",
 		"event", eventType,
-		"team_id", env.TeamID,
-		"enterprise_id", env.EnterpriseID,
-		"channel_id", at.ChannelID,
+		"team_id", sanitizeLogValue(env.TeamID),
+		"enterprise_id", sanitizeLogValue(env.EnterpriseID),
+		"channel_id", sanitizeLogValue(at.ChannelID),
 	)
 	teamID, enterpriseID := env.TeamID, env.EnterpriseID
 	atCopy := *at

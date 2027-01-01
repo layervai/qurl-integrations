@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
 )
 
 // In-memory buckets are per process. Multiple Slack OAuth replicas behind the
@@ -204,7 +206,7 @@ func rateLimitOAuth(limiter *oauthRateLimiter, next http.Handler) http.Handler {
 			slog.Warn("oauth rate limit exceeded",
 				"ip", ip,
 				"rate_limit_key", key,
-				"path", r.URL.Path,
+				"path", slacklog.Value(r.URL.Path),
 				"retry_after_seconds", decision.retryAfterSeconds,
 				"suppressed_since_last_log", decision.suppressedSinceLastLog)
 		}
@@ -265,7 +267,7 @@ func warnOAuthClientIPFallback(limiter *oauthClientIPFallbackLogLimiter, r *http
 		return
 	}
 	slog.Warn("oauth client ip using fallback",
-		"path", r.URL.Path,
+		"path", slacklog.Value(r.URL.Path),
 		"reason", reason,
 		"fallback", fallback)
 }

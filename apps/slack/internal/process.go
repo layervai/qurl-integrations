@@ -72,10 +72,10 @@ func (h *Handler) runAsync(w http.ResponseWriter, command string, values url.Val
 	// as the request-path slog sites in handler.go.
 	log := slog.With(
 		"command", command,
-		"team_id", values.Get(fieldTeamID),
-		"enterprise_id", values.Get(fieldEnterpriseID),
-		"channel_id", values.Get(fieldChannelID),
-		"trigger_id", values.Get(fieldTriggerID),
+		"team_id", sanitizeLogValue(values.Get(fieldTeamID)),
+		"enterprise_id", sanitizeLogValue(values.Get(fieldEnterpriseID)),
+		"channel_id", sanitizeLogValue(values.Get(fieldChannelID)),
+		"trigger_id", sanitizeLogValue(values.Get(fieldTriggerID)),
 	)
 
 	if !h.startAsyncWorker(log, work) {
