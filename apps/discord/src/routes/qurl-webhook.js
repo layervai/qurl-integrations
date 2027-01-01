@@ -896,7 +896,6 @@ function editSenderCounterInBackground({
         }
         cacheSenderCounterRenderState(sendId, latestState);
         state = latestState;
-        renderStateCached = false;
         if (state.fastPathOff) {
           logger.debug('qURL webhook sender-counter: skip — fast path off', { qurl_id: qurlId, send_id: sendId });
           return { status: 'fast_path_off' };

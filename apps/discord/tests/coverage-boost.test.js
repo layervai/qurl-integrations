@@ -101,7 +101,7 @@ const originalRandomUUID = crypto.randomUUID;
 crypto.randomUUID = jest.fn(() => 'mock-uuid-9999');
 
 const { commands, handleCommand, _test } = require('../src/commands');
-const { sendCooldowns, setCooldown, isGoogleMapsURL } = _test;
+const { sendCooldowns, isGoogleMapsURL } = _test;
 
 const { makeInteraction } = require('./helpers/discord-mock');
 
