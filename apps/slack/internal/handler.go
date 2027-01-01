@@ -1198,7 +1198,7 @@ func (h *Handler) verifySlackRequest(r *http.Request, body []byte) error {
 	err := verifySlackSignature(h.cfg.SlackSigningSecret, body, sig, ts, h.now())
 	if err != nil {
 		attrs := []any{
-			"path", r.URL.Path,
+			"path", sanitizeLogValue(r.URL.Path),
 			"reason", classifySlackErr(err),
 			"has_signature", sig != "",
 			"has_timestamp", ts != "",

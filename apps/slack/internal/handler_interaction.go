@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
 )
 
 const (
@@ -816,10 +818,10 @@ type interactionSelectedOption struct {
 
 func (v interactionStateValue) logValue() any {
 	if text := v.text(); text != "" {
-		return text
+		return slacklog.Value(text)
 	}
 	if len(v.SelectedConversations) > 0 {
-		return append([]string(nil), v.SelectedConversations...)
+		return slacklog.Values(v.SelectedConversations)
 	}
 	return ""
 }
@@ -838,12 +840,12 @@ func (p *interactionPayload) LogValue() slog.Value {
 		return slog.AnyValue(nil)
 	}
 	return slog.GroupValue(
-		slog.String("type", p.Type),
-		slog.String("team_id", p.Team.ID),
-		slog.String("user_id", p.User.ID),
-		slog.String("trigger_id", p.TriggerID),
-		slog.String("view_id", p.View.ID),
-		slog.String("callback_id", p.View.CallbackID),
+		slog.String("type", slacklog.Value(p.Type)),
+		slog.String("team_id", slacklog.Value(p.Team.ID)),
+		slog.String("user_id", slacklog.Value(p.User.ID)),
+		slog.String("trigger_id", slacklog.Value(p.TriggerID)),
+		slog.String("view_id", slacklog.Value(p.View.ID)),
+		slog.String("callback_id", slacklog.Value(p.View.CallbackID)),
 		slog.Any("state_values", interactionStateLogValues(p.View.State.Values)),
 	)
 }
@@ -875,11 +877,11 @@ func (p ViewSubmission) LogValue() slog.Value {
 
 func viewSubmissionLogAttrs(p *ViewSubmission) []slog.Attr {
 	return []slog.Attr{
-		slog.String("type", p.Type),
-		slog.String("team_id", p.Team.ID),
-		slog.String("user_id", p.User.ID),
-		slog.String("view_id", p.View.ID),
-		slog.String("callback_id", p.View.CallbackID),
+		slog.String("type", slacklog.Value(p.Type)),
+		slog.String("team_id", slacklog.Value(p.Team.ID)),
+		slog.String("user_id", slacklog.Value(p.User.ID)),
+		slog.String("view_id", slacklog.Value(p.View.ID)),
+		slog.String("callback_id", slacklog.Value(p.View.CallbackID)),
 		slog.Any("state_values", sanitizedViewSubmissionStateValues(p.View.State.Values)),
 	}
 }
@@ -901,12 +903,12 @@ func sanitizedViewSubmissionStateValues(values map[string]map[string]interaction
 	logValues := make(map[string]any, len(values))
 	for blockID, actions := range values {
 		if IsRedactedSubmissionBlock(blockID) {
-			logValues[blockID] = redactedSubmissionBlockValue(blockID)
+			logValues[slacklog.Value(blockID)] = redactedSubmissionBlockValue(slacklog.Value(blockID))
 			continue
 		}
 		allowedActions, ok := viewSubmissionStateLogAllowlist[blockID]
 		if !ok {
-			logValues[blockID] = redactedSubmissionBlockValue(blockID)
+			logValues[slacklog.Value(blockID)] = redactedSubmissionBlockValue(slacklog.Value(blockID))
 			continue
 		}
 		inner := make(map[string]any, len(actions))
