@@ -495,12 +495,25 @@ func (p *DDBProvider) apiKeyFromValidatedCache(ctx context.Context, workspaceID 
 	return start.apiKey, true, nil
 }
 
+// Only log bounded identifiers. Storage and authorization use the original values.
+func auditID(id string) string {
+	if len(id) > 128 {
+		return "[invalid-id]"
+	}
+	for _, c := range id {
+		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return "[invalid-id]"
+		}
+	}
+	return id
+}
+
 func retryAPIKeyCacheValidationLoop(ctx context.Context, workspaceID string, rechecks *int) error {
 	// One budget covers all validation re-loop reasons because each means this
 	// caller has not yet validated the currently local cache token.
 	if *rechecks >= apiKeyValidationRecheckLimit {
 		slog.WarnContext(ctx, "DDBProvider.APIKey cache validation did not converge",
-			slog.String("workspace_id", workspaceID),
+			slog.String("workspace_id", auditID(workspaceID)),
 			slog.Int("rechecks", *rechecks),
 			slog.Int("limit", apiKeyValidationRecheckLimit),
 		)
@@ -1006,8 +1019,8 @@ func (p *DDBProvider) setAPIKey(ctx context.Context, operation, workspaceID, api
 	if out != nil {
 		if _, rotated := out.Attributes[attrQURLAPIKey]; rotated {
 			slog.Warn(operation+" overwrote existing workspace API key",
-				"workspace_id", workspaceID,
-				"configured_by", configuredBy)
+				"workspace_id", auditID(workspaceID),
+				"configured_by", auditID(configuredBy))
 		}
 	}
 	p.seedAPIKeyCache(workspaceID, apiKey, newAPIKeyCacheToken(ct, wrapped), now)
@@ -1108,11 +1121,11 @@ func (p *DDBProvider) SetSlackBotToken(ctx context.Context, workspaceID string, 
 		return fmt.Errorf("DDBProvider.SetSlackBotToken: UpdateItem: %w", err)
 	}
 	slog.Info("DDBProvider.SetSlackBotToken stored Slack app bot token metadata",
-		"workspace_id", workspaceID,
-		"installed_by", install.InstalledBy,
-		"bot_user_id", install.BotUserID,
-		"app_id", install.AppID,
-		"enterprise_id", install.EnterpriseID,
+		"workspace_id", auditID(workspaceID),
+		"installed_by", auditID(install.InstalledBy),
+		"bot_user_id", auditID(install.BotUserID),
+		"app_id", auditID(install.AppID),
+		"enterprise_id", auditID(install.EnterpriseID),
 		"scope_count", len(scopes))
 	return nil
 }
