@@ -2,10 +2,9 @@
 
 ## [0.2.14](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.13...discord-v0.2.14) (2027-01-01)
 
-
 ### Bug Fixes
 
-* **deps:** patch websocket dependencies and refresh integration libraries ([#2267](https://github.com/layervai/qurl-integrations/issues/2267)) ([3652849](https://github.com/layervai/qurl-integrations/commit/3652849a0a9c9739262a5d21adffe684ff1fe440)), closes [#2266](https://github.com/layervai/qurl-integrations/issues/2266) [#2265](https://github.com/layervai/qurl-integrations/issues/2265) [#2264](https://github.com/layervai/qurl-integrations/issues/2264) [#2263](https://github.com/layervai/qurl-integrations/issues/2263) [#2261](https://github.com/layervai/qurl-integrations/issues/2261) [#2260](https://github.com/layervai/qurl-integrations/issues/2260) [#2250](https://github.com/layervai/qurl-integrations/issues/2250) [#2243](https://github.com/layervai/qurl-integrations/issues/2243) [#2238](https://github.com/layervai/qurl-integrations/issues/2238) [#2236](https://github.com/layervai/qurl-integrations/issues/2236) [#2235](https://github.com/layervai/qurl-integrations/issues/2235) [#2234](https://github.com/layervai/qurl-integrations/issues/2234) [#2228](https://github.com/layervai/qurl-integrations/issues/2228) [#2226](https://github.com/layervai/qurl-integrations/issues/2226)
+* Update ws to 8.23.4 to prevent memory exhaustion and refresh bot dependencies. ([#2267](https://github.com/layervai/qurl-integrations/pull/2267))
 
 ## [0.2.13](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.12...discord-v0.2.13) (2026-12-21)
 
