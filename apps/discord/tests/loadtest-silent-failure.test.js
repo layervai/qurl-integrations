@@ -1093,7 +1093,8 @@ describe('loadtest script — static checks on call sites no test can reach', ()
   ];
 
   const LEDGER_WRITES = [
-    { writer: 'preflightLedger', primitive: 'openSync' },
+    { writer: 'openLedger', primitive: 'openSync' },
+    { writer: 'pruneLedger', primitive: 'ftruncateSync' },
     { writer: 'recordResource', primitive: 'appendFileSync' },
     { writer: 'pruneLedger', primitive: 'writeFileSync' },
   ];
@@ -1101,6 +1102,11 @@ describe('loadtest script — static checks on call sites no test can reach', ()
   const LEDGER_TARGET = /^(?:LEDGER_PATH|ledgerPath)$/;
 
   it('writes nothing to disk outside the reclaim ledger', () => {
+    const opens = callsNamed('openLedger');
+    expect(opens).toHaveLength(4);
+    for (const call of opens) {
+      expect(call.arguments[0]).toMatchObject({ type: 'Identifier', name: expect.stringMatching(LEDGER_TARGET) });
+    }
     const exempt = new Set(LEDGER_WRITES.map(({ writer, primitive }) => {
       const fn = findFunction(writer);
       expect({ writer, found: Boolean(fn) }).toEqual({ writer, found: true });
@@ -1109,7 +1115,19 @@ describe('loadtest script — static checks on call sites no test can reach', ()
         .toEqual({ writer, primitive, calls: 1 });
       const [target] = owned[0].arguments;
       expect({ writer, target: target?.type === 'Identifier' ? target.name : `${target?.type}` })
-        .toEqual({ writer, target: expect.stringMatching(LEDGER_TARGET) });
+        .toEqual({ writer, target: writer === 'openLedger' ? 'ledgerPath' : 'fd' });
+      if (writer !== 'openLedger') {
+        const [open] = callsWithin(fn, 'openLedger');
+        expect(open).toBeDefined();
+        let binding;
+        traverse(ast, {
+          CallExpression(p) {
+            if (p.node === owned[0]) binding = p.scope.getBinding('fd');
+          },
+        });
+        expect(binding?.constant).toBe(true);
+        expect(binding?.path.node.init).toBe(open);
+      }
       return owned[0];
     }));
     for (const primitive of WRITE_PRIMITIVES) {

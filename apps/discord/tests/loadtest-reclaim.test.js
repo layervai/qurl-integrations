@@ -102,6 +102,15 @@ describe('preflightLedger', () => {
   });
 });
 
+test('ledger reads and pruning reject a symlink without changing its target', () => {
+  const target = tempLedger(line('r_keep'));
+  const linked = absentLedgerPath('link');
+  fs.symlinkSync(target, linked);
+  expect(() => readLedger(linked)).toThrow();
+  pruneLedger(linked, new Set());
+  expect(readLedger(target)).toEqual(['r_keep']);
+});
+
 describe('readLedger', () => {
   it('keeps every intact entry when the final line is torn', () => {
     const ledger = tempLedger(`${line('r_1')}${line('r_2')}{"resource_id":"r_3`);
