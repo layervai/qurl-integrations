@@ -19,5 +19,10 @@
     "ts-jest": "^29.4.15",
     "typescript": "^6.0.2",
     "typescript-native": "npm:typescript@7.0.2"
+  },
+  "overrides": {
+    "glob": "15.0.14",
+    "minimatch": "11.0.26",
+    "@isaacs/nonrecursive-glob-match": "1.1.13"
   }
 }
