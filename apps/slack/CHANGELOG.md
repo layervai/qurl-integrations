@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.9](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.8...slack-v0.6.9) (2027-01-01)
+
+
+### Bug Fixes
+
+* **slack:** escape untrusted log fields and omit OAuth key prefixes ([#2274](https://github.com/layervai/qurl-integrations/issues/2274)) ([4f82f34](https://github.com/layervai/qurl-integrations/commit/4f82f34e6ed18ee3452f6f63cd614a0c6ffc8ff2))
+
 ## [0.6.8](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.7...slack-v0.6.8) (2027-01-01)
 
 
