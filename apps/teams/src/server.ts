@@ -5,6 +5,7 @@ import { realpathSync } from 'node:fs';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
+import ipaddr from 'ipaddr.js';
 import type { Application, Request, ErrorRequestHandler } from 'express';
 import { App, ExpressAdapter } from '@microsoft/teams.apps';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
@@ -104,7 +105,10 @@ function oauthRateLimit() {
       counts.clear();
       reset = now + WINDOW_MS;
     }
-    const peer = request.ip ?? 'unknown';
+    const ip = request.ip;
+    const peer = ip && ipaddr.isValid(ip)
+      ? ipaddr.process(ip).toByteArray().slice(0, 8).join('.') // IPv4 or IPv6 /64
+      : 'unknown';
     const count = counts.get(peer) ?? 0;
     if (count >= MAX_REQUESTS) {
       response.setHeader('Retry-After', String(Math.ceil((reset - now) / 1000)));
@@ -115,6 +119,7 @@ function oauthRateLimit() {
       const oldest = counts.keys().next();
       if (!oldest.done) counts.delete(oldest.value);
     }
+    counts.delete(peer); // Keep active clients when evicting the least recent entry.
     counts.set(peer, count + 1);
     return true;
   };
@@ -367,7 +372,7 @@ export async function createProductionTeamsConfig(): Promise<TeamsProductionConf
   const expressApp = express();
   // TODO(upstream-contract): enable only behind a fixed, enforced proxy
   // chain that appends the actual source address at each hop.
-  const hops = process.env.TEAMS_TRUSTED_PROXY_HOPS?.trim() || '0';
+  const hops = env('TEAMS_TRUSTED_PROXY_HOPS');
   if (!/^[0-9]$/.test(hops)) throw new Error('TEAMS_TRUSTED_PROXY_HOPS must be a single digit');
   expressApp.set('trust proxy', Number(hops));
   const configuredServiceUrl = process.env.TEAMS_SERVICE_URL?.trim();

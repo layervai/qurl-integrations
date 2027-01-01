@@ -245,6 +245,7 @@ itself enforces.
 
 | Variable | Required | Notes |
 |---|---|---|
+| `TEAMS_TRUSTED_PROXY_HOPS` | yes | Required before starting the new image. Use 0 only for direct connections. Configure the exact enforced proxy count (1–9) behind ingress. Express also trusts forwarded protocol and host from the proxy. |
 | `TEAMS_BASE_URL` | yes | Public HTTPS origin serving the OAuth routes. The callback is derived as `<origin>/oauth/qurl/callback`. Origin only — no path, query, fragment, or credentials. |
 | `QURL_ENDPOINT` | yes | qURL API HTTPS origin, same origin-only rule. |
 | `AWS_REGION` | yes | Region for the DynamoDB and KMS clients. |
@@ -317,11 +318,11 @@ or retry.
   before binding. These rows have no TTL, and never-bound tenants cannot use
   normal owner-authorized uninstall cleanup. Choose a retention/deletion policy
   before activation.
-- Each OAuth route allows 120 requests per Express client IP per minute per
-  process. Each fixed window tracks 4096 clients and evicts the oldest on
+- Each OAuth route allows 120 requests per IPv4 address or IPv6 /64 per minute per
+  process. Each fixed window tracks 4096 clients and evicts the least recently used client on
   overflow. Start and callback have separate counters. Keep per-client WAF
   limits across replicas. IPv6 address rotation can defeat local counters.
-- By default Express trusts only the socket peer. With one sidecar this
+- An explicit zero trusts only the socket peer. With one sidecar this
   creates a shared per-task limit for all tenants. Before activation, set
   `TEAMS_TRUSTED_PROXY_HOPS` (0–9) to the exact proxy count only when all
   paths have that length, direct access is blocked and each hop appends

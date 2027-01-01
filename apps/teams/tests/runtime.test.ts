@@ -24,7 +24,7 @@ describe('Teams runtime adapters', () => {
 
   it.each(['production', 'development'])('mounts the real SDK with safe HTTP errors in %s', async nodeEnv => {
     const environment = {
-      TEAMS_BASE_URL: 'https://teams.example.com', QURL_ENDPOINT: 'https://qurl.example.com', AWS_REGION: 'us-east-1',
+      TEAMS_TRUSTED_PROXY_HOPS: '0', TEAMS_BASE_URL: 'https://teams.example.com', QURL_ENDPOINT: 'https://qurl.example.com', AWS_REGION: 'us-east-1',
       TEAMS_APP_ID: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', TEAMS_APP_PASSWORD: 'synthetic-bot-secret',
       BOT_TENANT_ID: 'b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e',
       QURL_IMAGE: `ghcr.io/layervai/qurl@sha256:${'a'.repeat(64)}`,

@@ -69,12 +69,25 @@ async function invoke(handler: RouteHandler, query: Record<string, string>, cook
 }
 
 describe('Teams OAuth routes', () => {
-  it('admits new clients when the window is full', async () => {
+  it('shares one limit across an IPv6 /64', async () => {
     const handler = routes().get('/oauth/qurl/start')!;
-    for (let i = 0; i <= 4096; i++) {
+    for (let i = 0; i <= 120; i++) {
       const result = await invoke(handler, { state: OPAQUE_STATE }, undefined, '2001:db8::' + i.toString(16));
+      expect(result.status).toBe(i === 120 ? 429 : 302);
+    }
+  });
+
+  it('retains a recently active client when the window is full', async () => {
+    const handler = routes().get('/oauth/qurl/start')!;
+    const hit = (address: string) => invoke(handler, { state: OPAQUE_STATE }, undefined, address);
+    await hit('192.0.2.1');
+    for (let i = 1; i < 4096; i++) {
+      const result = await invoke(handler, { state: OPAQUE_STATE }, undefined, '2001:db8:' + i.toString(16) + '::1');
       expect(result.status).toBe(302);
     }
+    for (let i = 1; i < 120; i++) await hit('::ffff:192.0.2.1');
+    expect((await hit('192.0.2.2')).status).toBe(302);
+    expect((await hit('192.0.2.1')).status).toBe(429);
   });
 
   it.each(['start', 'callback'])('limits %s before state access and resets after a minute', async route => {
@@ -392,7 +405,7 @@ describe('Teams production message handling', () => {
 
   function configureEnvironment(): void {
     const values = {
-      TEAMS_BASE_URL: 'https://teams.example.com', QURL_ENDPOINT: 'https://qurl.example.com', AWS_REGION: 'us-east-1',
+      TEAMS_TRUSTED_PROXY_HOPS: '0', TEAMS_BASE_URL: 'https://teams.example.com', QURL_ENDPOINT: 'https://qurl.example.com', AWS_REGION: 'us-east-1',
       TEAMS_APP_ID: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', TEAMS_APP_PASSWORD: 'synthetic-bot-secret',
       BOT_TENANT_ID: '22222222-2222-4222-8222-222222222222',
       QURL_IMAGE: `ghcr.io/layervai/qurl@sha256:${'a'.repeat(64)}`,
@@ -406,6 +419,12 @@ describe('Teams production message handling', () => {
     };
     for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   }
+
+  it.each(['', '-1', 'true', '1.5'])('requires explicit proxy topology (%s)', async value => {
+    configureEnvironment();
+    vi.stubEnv('TEAMS_TRUSTED_PROXY_HOPS', value);
+    await expect(createProductionTeamsConfig()).rejects.toThrow('TEAMS_TRUSTED_PROXY_HOPS');
+  });
 
   const activity = {
     type: 'message', id: 'activity-1', channelId: 'msteams', text: 'qurl help',
