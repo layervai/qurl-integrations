@@ -317,12 +317,15 @@ or retry.
   before binding. These rows have no TTL, and never-bound tenants cannot use
   normal owner-authorized uninstall cleanup. Choose a retention/deletion policy
   before activation.
-- Each OAuth route allows 120 requests per socket peer per minute per
-  process before state access. Each window tracks at most 4096 peers.
-  Additional peers receive HTTP 429 until the next window. Start and callback
-  use separate counters. Clients behind one proxy share its budget. Keep
-  per-client limits at ingress across replicas and check proxy capacity
-  before activation.
+- Each OAuth route allows 120 requests per Express client IP per minute per
+  process. Each fixed window tracks 4096 clients and evicts the oldest on
+  overflow. Start and callback have separate counters. Keep per-client WAF
+  limits across replicas. IPv6 address rotation can defeat local counters.
+- By default Express trusts only the socket peer. With one sidecar this
+  creates a shared per-task limit for all tenants. Before activation, set
+  `TEAMS_TRUSTED_PROXY_HOPS` (0–9) to the exact proxy count only when all
+  paths have that length, direct access is blocked and each hop appends
+  the real source to X-Forwarded-For. A shorter path permits spoofing.
 
 ## Deployment
 
@@ -421,7 +424,7 @@ and rejected claims as well as invalid signatures.
 The Teams runtime remains in private infrastructure PR #1442; current
 infrastructure main has only the credential-state stack. Before a production
 launch, the rollout owner must prove metric/alarm binding on an approved test
-request and approve WAF limits against measured task capacity. The held runtime's
+request, verify client IP attribution through the proxy chain, and approve WAF limits against measured task capacity. The held runtime's
 10,000-request per-source five-minute limit, two small production tasks, and
 absence of a global cap are not capacity proof. Keep production launch on hold
 until an approved load test sets both the per-source and fleet limits and

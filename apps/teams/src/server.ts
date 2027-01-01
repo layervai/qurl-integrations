@@ -90,23 +90,30 @@ function logOAuthFailure(logger: Logger | undefined, message: string, error: unk
   logger?.[expected ? 'warn' : 'error'](message, { error });
 }
 
-// Use the socket peer. Neither a query value nor a forwarded header can
-// create new buckets. Ingress still enforces per-client limits across replicas.
+// Bound per-route memory and rate. Fixed windows allow bursts across the
+// boundary. Ingress must still enforce per-client limits across replicas.
+const WINDOW_MS = 60_000;
+const MAX_CLIENTS = 4096;
+const MAX_REQUESTS = 120;
 function oauthRateLimit() {
   const counts = new Map<string, number>();
-  let reset = Date.now() + 60_000;
+  let reset = Date.now() + WINDOW_MS;
   return (request: Request, response: ServerResponse): boolean => {
     const now = Date.now();
     if (now >= reset) {
       counts.clear();
-      reset = now + 60_000;
+      reset = now + WINDOW_MS;
     }
-    const peer = request.socket.remoteAddress ?? 'unknown';
+    const peer = request.ip ?? 'unknown';
     const count = counts.get(peer) ?? 0;
-    if (count >= 120 || (count === 0 && counts.size >= 4096)) {
+    if (count >= MAX_REQUESTS) {
       response.setHeader('Retry-After', String(Math.ceil((reset - now) / 1000)));
       html(response, 429, 'Too many requests', 'Wait a minute and try again.');
       return false;
+    }
+    if (!count && counts.size >= MAX_CLIENTS) {
+      const oldest = counts.keys().next();
+      if (!oldest.done) counts.delete(oldest.value);
     }
     counts.set(peer, count + 1);
     return true;
@@ -358,6 +365,11 @@ export async function createProductionTeamsConfig(): Promise<TeamsProductionConf
   const binder = new HttpProviderBinder({ endpoint: qurlEndpoint, data, logger });
   const callback = new OAuthCallbackCore({ state: oauthState, tokenClient, idTokenVerifier: verifier, providerBinder: binder, logger });
   const expressApp = express();
+  // TODO(upstream-contract): enable only behind a fixed, enforced proxy
+  // chain that appends the actual source address at each hop.
+  const hops = process.env.TEAMS_TRUSTED_PROXY_HOPS?.trim() || '0';
+  if (!/^[0-9]$/.test(hops)) throw new Error('TEAMS_TRUSTED_PROXY_HOPS must be a single digit');
+  expressApp.set('trust proxy', Number(hops));
   const configuredServiceUrl = process.env.TEAMS_SERVICE_URL?.trim();
   const serviceUrl = configuredServiceUrl ? validateTeamsServiceUrl(configuredServiceUrl) : undefined;
   const app = new App({

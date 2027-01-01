@@ -64,19 +64,33 @@ async function invoke(handler: RouteHandler, query: Record<string, string>, cook
     status: (value: number) => ({ type: () => ({ set: () => ({ send: (payload: unknown) => { status = value; body = JSON.stringify(payload); } }) }) }),
     set: (name: string, value: string) => ({ redirect: (redirectStatus: number, url: string) => { headers.set(name, value); status = redirectStatus; redirect = url; } }),
   };
-  await handler({ socket: { remoteAddress }, query, header: (name: string) => name === 'cookie' ? cookie : undefined } as unknown as Request, response as unknown as ServerResponse & never);
+  await handler({ ip: remoteAddress, query, header: (name: string) => name === 'cookie' ? cookie : undefined } as unknown as Request, response as unknown as ServerResponse & never);
   return { ...(status === undefined ? {} : { status }), headers, body, ...(redirect ? { redirect } : {}) };
 }
 
 describe('Teams OAuth routes', () => {
+  it('admits new clients when the window is full', async () => {
+    const handler = routes().get('/oauth/qurl/start')!;
+    for (let i = 0; i <= 4096; i++) {
+      const result = await invoke(handler, { state: OPAQUE_STATE }, undefined, '2001:db8::' + i.toString(16));
+      expect(result.status).toBe(302);
+    }
+  });
+
   it.each(['start', 'callback'])('limits %s before state access and resets after a minute', async route => {
-    const registered = routes();
+    const authorizationRequest = vi.fn(async () => ({ codeChallenge: 'challenge', nonce: 'nonce', loginHint: '' }));
+    const complete = vi.fn(async () => ({ binding: { status: 'bound' as const } }));
+    const registered = routes({ authorizationRequest, complete });
     const handler = registered.get('/oauth/qurl/' + route)!;
     const query = { state: OPAQUE_STATE, code: 'code' };
     for (let i = 0; i < 120; i++) {
       expect((await invoke(handler, query)).status).toBe(route === 'start' ? 302 : 200);
     }
-    const blocked = await invoke(handler, { state: 'different' });
+    const blocked = await invoke(handler, { ...query, state: 'different' });
+    expect(route === 'start' ? authorizationRequest : complete).toHaveBeenCalledTimes(120);
+    const other = route === 'start' ? 'callback' : 'start';
+    expect((await invoke(registered.get('/oauth/qurl/' + other)!, query)).status).not.toBe(429);
+    expect(Number(blocked.headers.get('Retry-After'))).toBeLessThanOrEqual(60);
     expect(blocked.status).toBe(429);
     expect(Number(blocked.headers.get('Retry-After'))).toBeGreaterThan(0);
     expect(blocked.headers.has('Set-Cookie')).toBe(false);
