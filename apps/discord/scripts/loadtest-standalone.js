@@ -887,6 +887,9 @@ function openLedger(ledgerPath, flags) {
   const fd = fs.openSync(ledgerPath, flags | O_NOFOLLOW | O_NONBLOCK, 0o600);
   try {
     const stat = fs.fstatSync(fd);
+    if (typeof process.getuid === 'function' && stat.isFile() && stat.uid !== process.getuid()) {
+      throw new Error(`Refusing ledger owned by another user: ${ledgerPath}`);
+    }
     if (stat.isDirectory()) throw Object.assign(new Error('Ledger is a directory'), { code: 'EISDIR' });
     if (!stat.isFile() || stat.nlink !== 1) throw new Error(`Refusing non-regular or linked ledger: ${ledgerPath}`);
     return fd;
@@ -2500,7 +2503,7 @@ async function main() {
 // tests/loadtest-reclaim.test.js.
 if (require.main === module) {
   main().catch(async (e) => {
-    console.error('FATAL:', e.message);
+    console.error('FATAL:', e instanceof Error ? e.message : 'Unexpected load test failure');
     // The run may already have created resources before falling over. Reclaim
     // them rather than leave them on a shared tenancy.
     try {
