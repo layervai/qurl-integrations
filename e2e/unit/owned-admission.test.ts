@@ -29,10 +29,10 @@ test.each(['cell0', ''])('receipt with optional cell_id=%s contains only public 
     const raw = readFileSync(path, 'utf8');
     expect(raw).not.toContain('private-secret');
     expect(JSON.parse(raw)).toMatchObject({ owner_id: 'owner', resource_id: 'source', qurl_id: 'child', child_binding: 'pending_independent_readback', public_identity: identity });
-    expect(statSync(path).mode & 0o777).toBe(0o600);
     (spawnSync as jest.Mock).mockReturnValue({ status: 1, stderr: 'private-secret' });
     await expect(recordAdmissionAttempt('private-secret', child, 30_000)).rejects.toThrow('signed ownership verification failed');
     expect(readFileSync(path, 'utf8')).toBe(raw);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
     const reads = (global.fetch as jest.Mock).mock.calls.length;
     await expect(checkOwnershipConfig()).rejects.toThrow('public ownership configuration failed');
     expect((global.fetch as jest.Mock).mock.calls).toHaveLength(reads);

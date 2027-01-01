@@ -136,6 +136,7 @@
  */
 
 const fs = require('fs');
+const { randomUUID } = require('node:crypto');
 const os = require('os');
 const path = require('path');
 
@@ -876,8 +877,36 @@ const TEST_LOCATION_URL = 'https://www.google.com/maps/place/?q=place_id:ChIJLU7
 // in a world-writable /tmp can be pre-created as a symlink, and appendFileSync
 // follows symlinks. The contents are only resource ids, but the write
 // primitive is real.
-const DEFAULT_LEDGER_PATH = path.join(os.tmpdir(), `loadtest-ledger-${Date.now()}.jsonl`);
+const DEFAULT_LEDGER_PATH = path.join(os.tmpdir(), `loadtest-ledger-${randomUUID()}.jsonl`);
 const { ledgerPath: LEDGER_PATH } = resolveLedgerArg(args, DEFAULT_LEDGER_PATH);
+
+// Validate the opened object, not a path that can be replaced after stat.
+function openLedger(ledgerPath, flags) {
+  const { O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  if (!O_NOFOLLOW) throw new Error('Ledger access requires no-follow support');
+  const fd = fs.openSync(ledgerPath, flags | O_NOFOLLOW | O_NONBLOCK, 0o600);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (typeof process.getuid === 'function' && stat.isFile() && stat.uid !== process.getuid()) {
+      throw new Error(`Refusing ledger owned by another user: ${ledgerPath}`);
+    }
+    if (stat.isDirectory()) throw Object.assign(new Error('Ledger is a directory'), { code: 'EISDIR' });
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error(`Refusing non-regular or linked ledger: ${ledgerPath}`);
+    return fd;
+  } catch (error) {
+    fs.closeSync(fd);
+    throw error;
+  }
+}
+
+function ledgerText(ledgerPath) {
+  const fd = openLedger(ledgerPath, fs.constants.O_RDONLY);
+  try {
+    return fs.readFileSync(fd, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 // Prove the ledger is writable BEFORE anything creates a resource. Discovering
 // an unwritable ledger after the first mint orphans that resource: its id was
@@ -898,7 +927,7 @@ function preflightLedger(ledgerPath) {
     // it is not this probe's business. gateway-resume-spike.js does chmod
     // after its write, but the file it may find waiting is its own crashed
     // run's .tmp, not something the operator chose.
-    fs.closeSync(fs.openSync(ledgerPath, 'a', 0o600));
+    fs.closeSync(openLedger(ledgerPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND));
   } catch (e) {
     console.error(`FATAL: reclaim ledger ${ledgerPath} is not writable — ${e.message}`);
     console.error('Refusing to create resources that could not be recorded. Pass --ledger PATH.');
@@ -981,13 +1010,13 @@ function recordResource(resourceId, kind) {
     return;
   }
   try {
-    fs.appendFileSync(
-      LEDGER_PATH,
-      // The endpoint travels with the id: --reclaim resolves its target from
-      // ambient config, so without provenance a ledger handed to an operator
-      // in the wrong shell issues bulk deletes against the wrong tenancy.
-      `${JSON.stringify({ resource_id: resourceId, kind, endpoint: config.QURL_ENDPOINT })}\n`,
-    );
+    const fd = openLedger(LEDGER_PATH, fs.constants.O_APPEND | fs.constants.O_WRONLY | fs.constants.O_CREAT);
+    try {
+      // Keep the endpoint so recovery cannot target a different tenancy.
+      fs.appendFileSync(fd, `${JSON.stringify({ resource_id: resourceId, kind, endpoint: config.QURL_ENDPOINT })}\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch (e) {
     // A ledger we cannot write is a leak we cannot reclaim, so stop minting.
     // Deliberately NOT process.exit: everything recorded before this point is
@@ -1005,17 +1034,15 @@ function recordResource(resourceId, kind) {
 // nothing was swept" versus "nothing is outstanding" — and collapsing them
 // is how an operator walks away believing they are clean.
 function readLedger(ledgerPath, quiet = false) {
-  // statSync rather than existsSync: existsSync is true for a directory, and
-  // readFileSync would then throw EISDIR out of the sweep.
-  let stat;
+  let text;
   try {
-    stat = fs.statSync(ledgerPath);
-  } catch {
-    return null;
+    text = ledgerText(ledgerPath);
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'EISDIR') return null;
+    throw error;
   }
-  if (!stat.isFile()) return null;
   const ids = [];
-  fs.readFileSync(ledgerPath, 'utf8').split('\n').forEach((line, index) => {
+  text.split('\n').forEach((line, index) => {
     const trimmed = line.trim();
     if (!trimmed) return;
     try {
@@ -1043,15 +1070,14 @@ const UNRECORDED_ENDPOINT = '(no endpoint recorded)';
 // tenancy other than the one the resources were created on.
 function ledgerEndpoints(ledgerPath) {
   const endpoints = new Set();
-  // Same stat guard as readLedger rather than existsSync: a directory path
-  // would otherwise throw EISDIR here. Today reclaim returns before reaching
-  // this, but that ordering should not be what keeps it safe.
+  let text;
   try {
-    if (!fs.statSync(ledgerPath).isFile()) return endpoints;
-  } catch {
-    return endpoints;
+    text = ledgerText(ledgerPath);
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'EISDIR') return endpoints;
+    throw error;
   }
-  for (const line of fs.readFileSync(ledgerPath, 'utf8').split('\n')) {
+  for (const line of text.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
@@ -1079,20 +1105,33 @@ function ledgerEndpoints(ledgerPath) {
 // that class of loss impossible rather than merely fixed once.
 function pruneLedger(ledgerPath, remainingIds) {
   try {
-    const kept = [];
-    const seen = new Set();
-    for (const line of fs.readFileSync(ledgerPath, 'utf8').split('\n')) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const { resource_id: id } = JSON.parse(trimmed);
-        if (id && remainingIds.has(id) && !seen.has(id)) {
-          seen.add(id);
-          kept.push(trimmed);
-        }
-      } catch { /* torn line: carries no id, so there is nothing to keep */ }
+    const fd = openLedger(ledgerPath, fs.constants.O_RDWR);
+    try {
+      const kept = [];
+      const seen = new Set();
+      for (const line of fs.readFileSync(fd, 'utf8').split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const { resource_id: id } = JSON.parse(trimmed);
+          if (id && remainingIds.has(id) && !seen.has(id)) {
+            seen.add(id);
+            kept.push(trimmed);
+          }
+        } catch { /* torn line: carries no id, so there is nothing to keep */ }
+      }
+      const body = Buffer.from(kept.length ? `${kept.join('\n')}\n` : '');
+      // The read advanced the descriptor. Write at explicit offsets and
+      // truncate only after all remaining entries are on the same file.
+      for (let offset = 0; offset < body.length;) {
+        const written = fs.writeSync(fd, body, offset, body.length - offset, offset);
+        if (!written) throw new Error('Ledger write made no progress');
+        offset += written;
+      }
+      fs.ftruncateSync(fd, body.length);
+    } finally {
+      fs.closeSync(fd);
     }
-    fs.writeFileSync(ledgerPath, kept.length ? `${kept.join('\n')}\n` : '');
   } catch (e) {
     console.error(`  Could not prune ledger ${ledgerPath} — ${e.message}`);
   }
@@ -1113,7 +1152,7 @@ async function reclaim(ledgerPath) {
   // A ledger with content but no readable ids is corruption, not cleanliness.
   // Recovery mode exists because something already went wrong, so this must
   // not read as an all-clear the way a genuinely empty ledger does.
-  const populatedLines = fs.readFileSync(ledgerPath, 'utf8').split('\n').filter(l => l.trim()).length;
+  const populatedLines = ledgerText(ledgerPath).split('\n').filter(l => l.trim()).length;
   if (initial.length === 0 && populatedLines > 0) {
     console.error(`Reclaim: ${ledgerPath} holds ${populatedLines} line(s) but no readable resource ids — treating as corrupt, not clean.`);
     return { missing: false, revoked: 0, failed: 0, unreadable: true };
@@ -2464,7 +2503,7 @@ async function main() {
 // tests/loadtest-reclaim.test.js.
 if (require.main === module) {
   main().catch(async (e) => {
-    console.error('Fatal:', e);
+    console.error('FATAL:', e instanceof Error ? e.message : 'Unexpected load test failure');
     // The run may already have created resources before falling over. Reclaim
     // them rather than leave them on a shared tenancy.
     try {

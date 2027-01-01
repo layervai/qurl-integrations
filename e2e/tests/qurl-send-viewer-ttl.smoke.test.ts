@@ -23,29 +23,21 @@ describe('Smoke: /qurl send with viewer_ttl_seconds (Snapchat path)', () => {
   // resource from the first call (uploaded WITH viewer_ttl_seconds=1)
   // and the "control" no-TTL case would silently fail to exercise
   // the "use server default" branch it's supposed to pin.
-  const tempFiles: string[] = [];
+  let fixtureDir: string | undefined;
   function freshFixture(label: string): string {
-    // os.tmpdir() rather than __dirname so a killed-mid-test run doesn't
-    // leak fixture files into the e2e source tree (and from there into
-    // `git status`). afterAll cleanup is still best-effort.
-    const f = path.join(
-      os.tmpdir(),
-      `qurl-send-viewer-ttl.smoke.fixture.${label}.${Date.now()}.${Math.random().toString(36).slice(2)}.txt`,
-    );
-    fs.writeFileSync(f, `e2e smoke fixture ${label} ${new Date().toISOString()} ${Math.random()}\n`);
-    tempFiles.push(f);
+    fixtureDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'qurl-viewer-ttl-'));
+    const f = path.join(fixtureDir, `${label}.txt`);
+    fs.writeFileSync(f, `e2e smoke fixture ${label} ${new Date().toISOString()} ${Math.random()}\n`, { flag: 'wx', mode: 0o600 });
     return f;
   }
 
   // Fail the hook on resource cleanup errors, but always remove local fixtures.
-  // A stale temp file is not a leaked live resource, so unlink remains best-effort.
+  // A stale temp file is not a leaked live resource, so remove the private folder after revocation.
   afterAll(async () => {
     try {
       await tracked.revokeAll();
     } finally {
-      for (const f of tempFiles) {
-        try { fs.unlinkSync(f); } catch { /* best-effort */ }
-      }
+      if (fixtureDir) fs.rmSync(fixtureDir, { recursive: true, force: true });
     }
   });
 
