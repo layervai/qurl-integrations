@@ -10,3 +10,13 @@ func Value(value string) string {
 	value = strings.ReplaceAll(value, "\r", `\r`)
 	return strings.ReplaceAll(value, "\n", `\n`)
 }
+
+// Values keeps diagnostic identifiers available for reconciliation, including
+// non-standard IDs. It never changes the inputs used for queue delivery.
+func Values(values []string) []string {
+	result := make([]string, len(values))
+	for i, value := range values {
+		result[i] = Value(value)
+	}
+	return result
+}

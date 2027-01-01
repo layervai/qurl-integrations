@@ -40,3 +40,11 @@ func TestIDsDoesNotChangeInput(t *testing.T) {
 		t.Fatal("input changed")
 	}
 }
+
+func TestValuesPreservesPartitionNamesWithoutLineBreaks(t *testing.T) {
+	input := []string{"legacy-team", "T1\r\nentry"}
+	got := Values(input)
+	if !reflect.DeepEqual(got, []string{"legacy-team", `T1\r\nentry`}) || input[1] != "T1\r\nentry" {
+		t.Fatalf("unexpected log values %#v or changed inputs %#v", got, input)
+	}
+}
