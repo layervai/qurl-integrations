@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.8](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.7...slack-v0.6.8) (2027-01-01)
+
+
+### Bug Fixes
+
+* **slack:** align the S3 website default with the promoted image ([#2270](https://github.com/layervai/qurl-integrations/issues/2270)) ([0a859b2](https://github.com/layervai/qurl-integrations/commit/0a859b2a17b3072dc88954a4b4e3d6f5b1449189))
+
 ## [0.6.7](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.6...slack-v0.6.7) (2026-12-19)
 
 
