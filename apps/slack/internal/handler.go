@@ -2205,7 +2205,7 @@ func (h *Handler) revokeWorkspaceUpstreamKey(ctx context.Context, teamID, userID
 func classifyUninstallRevokeError(revokeErr error, teamID, userID, keyID string) (revoked bool, err error) {
 	if errors.Is(revokeErr, client.ErrRevokeAPIKeyInvalidID) || errors.Is(revokeErr, client.ErrRevokeAPIKeyEmptyID) {
 		// Like legacy rows without an ID, retain the upstream-key warning.
-		slog.Warn("/qurl uninstall: unusable saved qURL key id — local-only disconnect", "team_id", teamID, "caller_user_id", userID)
+		slog.Warn("/qurl uninstall: unusable saved qURL key id — local-only disconnect", "team_id", sanitizeLogValue(teamID), "caller_user_id", sanitizeLogValue(userID))
 		return false, nil
 	}
 	var apiErr *client.APIError

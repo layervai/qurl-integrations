@@ -682,7 +682,7 @@ func (h *Handler) buildTunnelInstall(ctx context.Context, log *slog.Logger, team
 
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel install: failed to get API key", "error", err)
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel install: failed to get API key", "error", sanitizeLogValue(err.Error()))
 		return nil, authErrorMessage(err, commandUser), err
 	}
 	connectorAPIURL := strings.TrimSpace(h.cfg.ConnectorAPIURL)

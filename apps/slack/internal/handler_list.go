@@ -220,7 +220,7 @@ func (h *Handler) listCallerCanEdit(ctx context.Context, log *slog.Logger, teamI
 	defer cancel()
 	isAdmin, _, err := h.cfg.AdminStore.CheckAdmin(gateCtx, teamID, userID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(gateCtx, err, slog.LevelDebug), "list: admin check for Edit button failed — hiding Edit", "error", err, "team_id", teamID)
+		log.Log(ctx, storeErrorLogLevel(gateCtx, err, slog.LevelDebug), "list: admin check for Edit button failed — hiding Edit", "error", sanitizeLogValue(err.Error()), "team_id", sanitizeLogValue(teamID))
 		return false
 	}
 	return isAdmin
@@ -241,7 +241,7 @@ func (h *Handler) listCallerIsAdmin(ctx context.Context, log *slog.Logger, teamI
 	defer cancel()
 	isAdmin, _, err := h.cfg.AdminStore.CheckAdmin(gateCtx, teamID, userID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(gateCtx, err, slog.LevelDebug), "list: admin check failed — using non-admin copy", "purpose", purpose, "error", err, "team_id", teamID)
+		log.Log(ctx, storeErrorLogLevel(gateCtx, err, slog.LevelDebug), "list: admin check failed — using non-admin copy", "purpose", purpose, "error", sanitizeLogValue(err.Error()), "team_id", sanitizeLogValue(teamID))
 		return false
 	}
 	return isAdmin
@@ -381,7 +381,7 @@ func (h *Handler) listChannelScope(ctx context.Context, log *slog.Logger, respon
 	}
 	allowed, err := h.cfg.AdminStore.ChannelScopedResourceIDs(ctx, teamID, channelID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "list: channel allow-set fetch failed — failing closed", "error", err, "team_id", teamID, "channel_id", channelID)
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "list: channel allow-set fetch failed — failing closed", "error", sanitizeLogValue(err.Error()), "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID))
 		_ = h.postResponse(log, responseURL, ":warning: "+serviceUnreachableMessage)
 		return nil, false
 	}
@@ -410,7 +410,7 @@ func (h *Handler) processListResources(ctx context.Context, log *slog.Logger, va
 
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
-		log.Error("list: API key lookup failed", "error", err)
+		log.Error("list: API key lookup failed", "error", sanitizeLogValue(err.Error()))
 		_ = h.postResponse(log, responseURL, ":warning: "+authErrorMessage(err, values.Get(fieldCommand)))
 		return
 	}

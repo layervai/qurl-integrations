@@ -66,7 +66,7 @@ func (h *Handler) processAliases(ctx context.Context, log *slog.Logger, values u
 	// resource-list fanout that make this verb expensive to spam.
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
-		log.Error("aliases: API key lookup failed", "error", err)
+		log.Error("aliases: API key lookup failed", "error", sanitizeLogValue(err.Error()))
 		_ = h.postResponse(log, responseURL, ":warning: "+authErrorMessage(err, values.Get(fieldCommand)))
 		return
 	}
