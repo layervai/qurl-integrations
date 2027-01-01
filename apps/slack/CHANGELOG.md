@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.10](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.9...slack-v0.6.10) (2027-01-01)
+
+
+### Bug Fixes
+
+* **slack:** omit raw get arguments and escape lookup failures ([#2278](https://github.com/layervai/qurl-integrations/issues/2278)) ([2e0870d](https://github.com/layervai/qurl-integrations/commit/2e0870dd1cdda4da8a74c8e224454566023757f5))
+
 ## [0.6.9](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.8...slack-v0.6.9) (2027-01-01)
 
 
