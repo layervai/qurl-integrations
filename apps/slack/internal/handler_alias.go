@@ -448,10 +448,10 @@ func aliasAlreadyBoundResult(alias string) actionCoreResult {
 
 func logAliasBound(teamID, channelID, alias, slug, resourceID string) {
 	slog.LogAttrs(context.Background(), slog.LevelInfo, "alias bound",
-		slog.String("team_id", teamID),
-		slog.String("channel_id", channelID),
-		slog.String("alias", alias),
-		slog.String("slug", slug),
+		slog.String("team_id", sanitizeLogValue(teamID)),
+		slog.String("channel_id", sanitizeLogValue(channelID)),
+		slog.String("alias", sanitizeLogValue(alias)),
+		slog.String("slug", sanitizeLogValue(slug)),
 		slog.String("resource_id", resourceID),
 	)
 }

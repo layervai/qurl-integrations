@@ -525,7 +525,7 @@ func (h *Handler) getWork(ctx context.Context, log *slog.Logger, args *getWorkAr
 		// Distinct internal-error copy (not the retry-friendly
 		// commonGetMintFailedMessage) so a real occurrence correlates to
 		// the log.Error below instead of looping on "please try again".
-		log.Error("get: empty alias token reached getWork — refusing to mint", "raw", args.cmd.Raw)
+		log.Error("get: empty alias token reached getWork — refusing to mint")
 		return getResult{}, &userError{msg: unexpectedGetShapeMessage}
 	}
 
@@ -825,12 +825,12 @@ func (h *Handler) resolveTokenForGet(ctx context.Context, log *slog.Logger, team
 	resolved, err := resolveChannelToken(token, h.channelTokenSourceForGet(ctx, log, teamID, channelID, token))
 	switch {
 	case errors.Is(err, errChannelTokenLegacy):
-		log.Warn("get: channel alias bound to a non-resource-id target — refusing to mint", "team_id", teamID, "channel_id", channelID, "token", token)
+		log.Warn("get: channel alias bound to a non-resource-id target — refusing to mint", "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID))
 		return "", &userError{msg: legacyAliasBindingMessage(token)}
 	case errors.Is(err, errChannelTokenIncomplete):
 		return "", &userError{msg: channelTokenIncompleteMessage}
 	case errors.Is(err, errChannelTokenAmbiguous):
-		log.Debug("get: token matched multiple resources allowed in channel — refusing ambiguous mint", "team_id", teamID, "channel_id", channelID, "user_id", userID, "token", token)
+		log.Debug("get: token matched multiple resources allowed in channel — refusing ambiguous mint", "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "user_id", sanitizeLogValue(userID))
 		return "", &userError{msg: ambiguousResourceAliasMessage(token)}
 	case errors.Is(err, errChannelTokenNotFound):
 		return "", &userError{msg: noResourceForAliasMessage(token)}
@@ -846,7 +846,7 @@ func (h *Handler) channelTokenSourceForGet(ctx context.Context, log *slog.Logger
 		alias: func() (*channelTokenResource, error) {
 			id, found, err := h.cfg.AdminStore.LookupChannelAlias(ctx, teamID, channelID, token)
 			if err != nil {
-				log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "get: alias lookup failed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "token", sanitizeLogValue(token))
+				log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "get: alias lookup failed", "error", sanitizeLogValue(err.Error()), "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID))
 				return nil, &userError{msg: serviceUnreachableMessage}
 			}
 			if !found {
@@ -872,7 +872,7 @@ func (h *Handler) channelTokenSourceForGet(ctx context.Context, log *slog.Logger
 				if via == channelTokenResourceAlias {
 					message = "get: resource-alias fallback lookup failed"
 				}
-				log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), message, "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "token", sanitizeLogValue(token))
+				log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), message, "error", sanitizeLogValue(err.Error()), "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID))
 				return nil, &userError{msg: serviceUnreachableMessage}
 			}
 			return resources, nil
