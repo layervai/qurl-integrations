@@ -72,7 +72,7 @@ func (h *Handler) processAliases(ctx context.Context, log *slog.Logger, values u
 	}
 	ok, retry, err := h.cfg.AdminStore.CheckRateLimit(ctx, userID, teamID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "aliases: rate-limit check failed", "error", err, "team_id", teamID, "user_id", userID)
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "aliases: rate-limit check failed", "error", err, "team_id", sanitizeLogValue(teamID), "user_id", sanitizeLogValue(userID))
 		_ = h.postResponse(log, responseURL, ":warning: "+rateLimitErrorMessage(err))
 		return
 	}
@@ -88,7 +88,7 @@ func (h *Handler) processAliases(ctx context.Context, log *slog.Logger, values u
 		// serviceUnreachableMessage. Auth-class failures land on the
 		// same generic path because the operator-facing detail is in
 		// the slog line, not the wire reply.
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "aliases: GetChannelPolicy failed", "error", err, "team_id", teamID, "channel_id", channelID)
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "aliases: GetChannelPolicy failed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID))
 		_ = h.postResponse(log, responseURL, ":warning: "+serviceUnreachableMessage)
 		return
 	}
@@ -153,7 +153,7 @@ func (h *Handler) processAliases(ctx context.Context, log *slog.Logger, values u
 		// A missing resource can be on a later page or have a stale binding;
 		// the workspace cursor alone cannot distinguish those cases.
 		log.Warn("aliases: listing may be incomplete — a bound resource was not on the scanned page (paginated out, or the binding is stale)",
-			"unresolved_groups", unresolved, "scan_limit", listResourcesScanLimit, "team_id", teamID, "channel_id", channelID)
+			"unresolved_groups", unresolved, "scan_limit", listResourcesScanLimit, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID))
 	}
 
 	body := "*Aliases configured for this channel:*\n" +

@@ -8,6 +8,8 @@
 package slackinstall
 
 import (
+	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
+
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -583,7 +585,7 @@ func safeSlackOAuthErrorCode(raw string) string {
 }
 
 func logSlackInstallCallbackError(errorCode string, errorLen int) {
-	slog.Warn("Slack install callback returned error", "error", errorCode, "error_len", errorLen)
+	slog.Warn("Slack install callback returned error", "error", slacklog.Value(errorCode), "error_len", errorLen)
 }
 
 func logSlackInstallMissingTeamID(appIDPresent bool) {

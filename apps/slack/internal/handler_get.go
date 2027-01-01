@@ -532,7 +532,7 @@ func (h *Handler) getWork(ctx context.Context, log *slog.Logger, args *getWorkAr
 	// AdminStore is required both for token resolution (the channel-alias lookup
 	// in resolveTokenForGet) and for the rate-limit gate further down.
 	if h.cfg.AdminStore == nil {
-		log.Warn("get: AdminStore is nil; token-form lookup unavailable", "team_id", args.teamID)
+		log.Warn("get: AdminStore is nil; token-form lookup unavailable", "team_id", sanitizeLogValue(args.teamID))
 		return getResult{}, errAdminStoreNotConfigured
 	}
 
@@ -599,7 +599,7 @@ func (h *Handler) mintForResource(ctx context.Context, log *slog.Logger, args *g
 	// slash-command throttle, not by spending the user's mint quota on typos.)
 	ok, retry, err := h.cfg.AdminStore.CheckRateLimit(ctx, args.userID, args.teamID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "get: rate-limit check failed", "error", err, "team_id", args.teamID, "user_id", args.userID)
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "get: rate-limit check failed", "error", err, "team_id", sanitizeLogValue(args.teamID), "user_id", sanitizeLogValue(args.userID))
 		return getResult{}, &userError{msg: rateLimitErrorMessage(err)}
 	}
 	if !ok {
@@ -846,7 +846,7 @@ func (h *Handler) channelTokenSourceForGet(ctx context.Context, log *slog.Logger
 		alias: func() (*channelTokenResource, error) {
 			id, found, err := h.cfg.AdminStore.LookupChannelAlias(ctx, teamID, channelID, token)
 			if err != nil {
-				log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "get: alias lookup failed", "error", err, "team_id", teamID, "channel_id", channelID, "token", token)
+				log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "get: alias lookup failed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "token", sanitizeLogValue(token))
 				return nil, &userError{msg: serviceUnreachableMessage}
 			}
 			if !found {
@@ -864,7 +864,7 @@ func (h *Handler) channelTokenSourceForGet(ctx context.Context, log *slog.Logger
 				resources, err = h.lookupListedResourceCandidatesForGet(ctx, log, teamID, allowed)
 			}
 			if errors.Is(err, errChannelTokenIncomplete) {
-				log.Debug("get: channel token candidate set incomplete", "team_id", teamID, "channel_id", channelID)
+				log.Debug("get: channel token candidate set incomplete", "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID))
 				return nil, err
 			}
 			if err != nil {
@@ -872,7 +872,7 @@ func (h *Handler) channelTokenSourceForGet(ctx context.Context, log *slog.Logger
 				if via == channelTokenResourceAlias {
 					message = "get: resource-alias fallback lookup failed"
 				}
-				log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), message, "error", err, "team_id", teamID, "channel_id", channelID, "token", token)
+				log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), message, "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "token", sanitizeLogValue(token))
 				return nil, &userError{msg: serviceUnreachableMessage}
 			}
 			return resources, nil
@@ -920,12 +920,12 @@ func (h *Handler) allowedResourceIDsForGet(ctx context.Context, log *slog.Logger
 	// Needs an AdminStore for the channel allow-set. Same fail-closed posture
 	// as the alias-form lookup on a no-DDB sandbox.
 	if h.cfg.AdminStore == nil {
-		log.Warn("get: AdminStore is nil; authorization unavailable", "team_id", teamID)
+		log.Warn("get: AdminStore is nil; authorization unavailable", "team_id", sanitizeLogValue(teamID))
 		return nil, errAdminStoreNotConfigured
 	}
 	allowed, err := h.cfg.AdminStore.ChannelScopedResourceIDs(ctx, teamID, channelID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "get: allowed-resource fetch failed", "error", err, "team_id", teamID, "channel_id", channelID)
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "get: allowed-resource fetch failed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID))
 		return nil, &userError{msg: serviceUnreachableMessage}
 	}
 	return allowed, nil

@@ -54,10 +54,10 @@ func (h *Handler) handleExpose(requestCtx context.Context, w http.ResponseWriter
 func (h *Handler) handleExposeConnectorClick(w http.ResponseWriter, payload *interactionPayload) {
 	log := slog.With(
 		"command", "protect_connector_click",
-		"team_id", payload.Team.ID,
-		"enterprise_id", payload.Enterprise.ID,
-		"channel_id", payload.Channel.ID,
-		"user_id", payload.User.ID,
+		"team_id", sanitizeLogValue(payload.Team.ID),
+		"enterprise_id", sanitizeLogValue(payload.Enterprise.ID),
+		"channel_id", sanitizeLogValue(payload.Channel.ID),
+		"user_id", sanitizeLogValue(payload.User.ID),
 	)
 	responseURL := payload.ResponseURL
 	if h.cfg.OpenView == nil {
@@ -110,10 +110,10 @@ func (h *Handler) handleExposeConnectorClick(w http.ResponseWriter, payload *int
 func (h *Handler) handleExposeURLClick(w http.ResponseWriter, payload *interactionPayload) {
 	log := slog.With(
 		"command", "protect_url_click",
-		"team_id", payload.Team.ID,
-		"enterprise_id", payload.Enterprise.ID,
-		"channel_id", payload.Channel.ID,
-		"user_id", payload.User.ID,
+		"team_id", sanitizeLogValue(payload.Team.ID),
+		"enterprise_id", sanitizeLogValue(payload.Enterprise.ID),
+		"channel_id", sanitizeLogValue(payload.Channel.ID),
+		"user_id", sanitizeLogValue(payload.User.ID),
 	)
 	responseURL := payload.ResponseURL
 	if h.cfg.OpenView == nil {
@@ -213,7 +213,7 @@ var (
 func (h *Handler) urlResourceSelectOptions(ctx context.Context, log *slog.Logger, teamID string) (options []map[string]any, userMsg string) {
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "protect url: API key lookup failed", "error", err, "team_id", teamID)
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "protect url: API key lookup failed", "error", err, "team_id", sanitizeLogValue(teamID))
 		if reply := policyMutationReply(err); reply != "" {
 			return nil, reply
 		}
@@ -221,7 +221,7 @@ func (h *Handler) urlResourceSelectOptions(ctx context.Context, log *slog.Logger
 	}
 	page, err := c.ListResources(ctx, client.ListResourcesInput{Limit: listResourcesScanLimit})
 	if err != nil {
-		log.Warn("protect url: resource lookup failed", "error", err, "team_id", teamID)
+		log.Warn("protect url: resource lookup failed", "error", err, "team_id", sanitizeLogValue(teamID))
 		return nil, sanitizeAPIError(err, "Failed to look up URL resources")
 	}
 	options = make([]map[string]any, 0, len(page.Resources))
@@ -231,7 +231,7 @@ func (h *Handler) urlResourceSelectOptions(ctx context.Context, log *slog.Logger
 			continue
 		}
 		if len(r.ResourceID) > slackOptionValueMaxChars {
-			log.Warn("protect url: resource_id exceeds Slack option value cap", "team_id", teamID, "resource_id_length", len(r.ResourceID))
+			log.Warn("protect url: resource_id exceeds Slack option value cap", "team_id", sanitizeLogValue(teamID), "resource_id_length", len(r.ResourceID))
 			continue
 		}
 		options = append(options, optionObj(exposeURLOptionLabel(&r), r.ResourceID))
@@ -240,7 +240,7 @@ func (h *Handler) urlResourceSelectOptions(ctx context.Context, log *slog.Logger
 		}
 	}
 	if page.HasMore && len(options) < exposeURLMaxOptions {
-		log.Debug("protect url: scanned first resource page only", "scan_limit", listResourcesScanLimit, "team_id", teamID)
+		log.Debug("protect url: scanned first resource page only", "scan_limit", listResourcesScanLimit, "team_id", sanitizeLogValue(teamID))
 	}
 	return options, ""
 }
@@ -293,12 +293,12 @@ func truncateRunes(s string, maxRunes int) string {
 func (h *Handler) handleExposeURLSubmission(w http.ResponseWriter, payload *ViewSubmission) {
 	var meta ExposeURLModalMetadata
 	if err := json.Unmarshal([]byte(payload.View.PrivateMetadata), &meta); err != nil {
-		slog.Warn("protect url modal metadata parse failed", "error", err, "team_id", payload.Team.ID, "user_id", payload.User.ID, "view_id", payload.View.ID)
+		slog.Warn("protect url modal metadata parse failed", "error", err, "team_id", sanitizeLogValue(payload.Team.ID), "user_id", sanitizeLogValue(payload.User.ID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondExposeURLModalError(w, "Could not verify this dialog. Run /qurl-admin protect again.")
 		return
 	}
 	if meta.TeamID == "" || meta.ChannelID == "" || meta.UserID == "" || meta.ResponseURL == "" {
-		slog.Warn("protect url modal metadata incomplete", "team_id", payload.Team.ID, "user_id", payload.User.ID, "view_id", payload.View.ID)
+		slog.Warn("protect url modal metadata incomplete", "team_id", sanitizeLogValue(payload.Team.ID), "user_id", sanitizeLogValue(payload.User.ID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondExposeURLModalError(w, "Could not verify this dialog. Run /qurl-admin protect again.")
 		return
 	}
@@ -306,12 +306,12 @@ func (h *Handler) handleExposeURLSubmission(w http.ResponseWriter, payload *View
 	// cross-checks prevent replaying one admin's modal as another user or across
 	// workspaces.
 	if payload.Team.ID == "" || payload.Team.ID != meta.TeamID {
-		slog.Warn("protect url modal team mismatch", "payload_team_id", payload.Team.ID, "metadata_team_id", meta.TeamID, "view_id", payload.View.ID)
+		slog.Warn("protect url modal team mismatch", "payload_team_id", sanitizeLogValue(payload.Team.ID), "metadata_team_id", sanitizeLogValue(meta.TeamID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondExposeURLModalError(w, "This dialog was opened for a different workspace. Run /qurl-admin protect again.")
 		return
 	}
 	if payload.User.ID == "" || payload.User.ID != meta.UserID {
-		slog.Warn("protect url modal user mismatch", "payload_user_id", payload.User.ID, "metadata_user_id", meta.UserID, "view_id", payload.View.ID)
+		slog.Warn("protect url modal user mismatch", "payload_user_id", sanitizeLogValue(payload.User.ID), "metadata_user_id", sanitizeLogValue(meta.UserID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondExposeURLModalError(w, "Only the admin who opened this dialog can submit it. Run /qurl-admin protect again.")
 		return
 	}
@@ -333,23 +333,23 @@ func (h *Handler) handleExposeURLSubmission(w http.ResponseWriter, payload *View
 	defer cancel()
 	authorization, isAdmin, err := h.authorizePolicyWrite(adminCtx, meta.TeamID, meta.UserID)
 	if err != nil {
-		slog.Log(adminCtx, storeErrorLogLevel(adminCtx, err, slog.LevelError), "protect url modal admin check failed", "error", err, "team_id", meta.TeamID, "user_id", meta.UserID, "view_id", payload.View.ID)
+		slog.Log(adminCtx, storeErrorLogLevel(adminCtx, err, slog.LevelError), "protect url modal admin check failed", "error", err, "team_id", sanitizeLogValue(meta.TeamID), "user_id", sanitizeLogValue(meta.UserID), "view_id", sanitizeLogValue(payload.View.ID))
 		reply := policyAuthorizationReply(err)
 		respondExposeURLModalError(w, reply)
 		return
 	}
 	if !isAdmin {
-		slog.Warn("protect url modal denied: non-admin", "team_id", meta.TeamID, "user_id", meta.UserID, "view_id", payload.View.ID)
+		slog.Warn("protect url modal denied: non-admin", "team_id", sanitizeLogValue(meta.TeamID), "user_id", sanitizeLogValue(meta.UserID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondExposeURLModalError(w, "This action is admin-only.")
 		return
 	}
 
 	log := slog.With(
 		"command", "protect_url_modal",
-		"team_id", meta.TeamID,
-		"channel_id", meta.ChannelID,
-		"user_id", meta.UserID,
-		"view_id", payload.View.ID,
+		"team_id", sanitizeLogValue(meta.TeamID),
+		"channel_id", sanitizeLogValue(meta.ChannelID),
+		"user_id", sanitizeLogValue(meta.UserID),
+		"view_id", sanitizeLogValue(payload.View.ID),
 	)
 	if !h.startAsyncWorker(log, func(ctx context.Context, log *slog.Logger) {
 		ctx = authorization.Context(ctx)
@@ -403,22 +403,22 @@ func parseExposeURLModalArgs(values map[string]map[string]interactionStateValue)
 func (h *Handler) handleExposeURLCreateSubmission(w http.ResponseWriter, payload *ViewSubmission) {
 	var meta ExposeURLModalMetadata
 	if err := json.Unmarshal([]byte(payload.View.PrivateMetadata), &meta); err != nil {
-		slog.Warn("protect url create modal metadata parse failed", "error", err, "team_id", payload.Team.ID, "user_id", payload.User.ID, "view_id", payload.View.ID)
+		slog.Warn("protect url create modal metadata parse failed", "error", err, "team_id", sanitizeLogValue(payload.Team.ID), "user_id", sanitizeLogValue(payload.User.ID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondExposeURLModalError(w, "Could not verify this dialog. Run /qurl-admin protect again.")
 		return
 	}
 	if meta.TeamID == "" || meta.ChannelID == "" || meta.UserID == "" || meta.ResponseURL == "" {
-		slog.Warn("protect url create modal metadata incomplete", "team_id", payload.Team.ID, "user_id", payload.User.ID, "view_id", payload.View.ID)
+		slog.Warn("protect url create modal metadata incomplete", "team_id", sanitizeLogValue(payload.Team.ID), "user_id", sanitizeLogValue(payload.User.ID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondExposeURLModalError(w, "Could not verify this dialog. Run /qurl-admin protect again.")
 		return
 	}
 	if payload.Team.ID == "" || payload.Team.ID != meta.TeamID {
-		slog.Warn("protect url create modal team mismatch", "payload_team_id", payload.Team.ID, "metadata_team_id", meta.TeamID, "view_id", payload.View.ID)
+		slog.Warn("protect url create modal team mismatch", "payload_team_id", sanitizeLogValue(payload.Team.ID), "metadata_team_id", sanitizeLogValue(meta.TeamID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondExposeURLModalError(w, "This dialog was opened for a different workspace. Run /qurl-admin protect again.")
 		return
 	}
 	if payload.User.ID == "" || payload.User.ID != meta.UserID {
-		slog.Warn("protect url create modal user mismatch", "payload_user_id", payload.User.ID, "metadata_user_id", meta.UserID, "view_id", payload.View.ID)
+		slog.Warn("protect url create modal user mismatch", "payload_user_id", sanitizeLogValue(payload.User.ID), "metadata_user_id", sanitizeLogValue(meta.UserID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondExposeURLModalError(w, "Only the admin who opened this dialog can submit it. Run /qurl-admin protect again.")
 		return
 	}
@@ -437,23 +437,23 @@ func (h *Handler) handleExposeURLCreateSubmission(w http.ResponseWriter, payload
 	defer cancel()
 	authorization, isAdmin, err := h.authorizePolicyWrite(adminCtx, meta.TeamID, meta.UserID)
 	if err != nil {
-		slog.Log(adminCtx, storeErrorLogLevel(adminCtx, err, slog.LevelError), "protect url create modal admin check failed", "error", err, "team_id", meta.TeamID, "user_id", meta.UserID, "view_id", payload.View.ID)
+		slog.Log(adminCtx, storeErrorLogLevel(adminCtx, err, slog.LevelError), "protect url create modal admin check failed", "error", err, "team_id", sanitizeLogValue(meta.TeamID), "user_id", sanitizeLogValue(meta.UserID), "view_id", sanitizeLogValue(payload.View.ID))
 		reply := policyAuthorizationReply(err)
 		respondExposeURLModalError(w, reply)
 		return
 	}
 	if !isAdmin {
-		slog.Warn("protect url create modal denied: non-admin", "team_id", meta.TeamID, "user_id", meta.UserID, "view_id", payload.View.ID)
+		slog.Warn("protect url create modal denied: non-admin", "team_id", sanitizeLogValue(meta.TeamID), "user_id", sanitizeLogValue(meta.UserID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondExposeURLModalError(w, "This action is admin-only.")
 		return
 	}
 
 	log := slog.With(
 		"command", "protect_url_create_modal",
-		"team_id", meta.TeamID,
-		"channel_id", meta.ChannelID,
-		"user_id", meta.UserID,
-		"view_id", payload.View.ID,
+		"team_id", sanitizeLogValue(meta.TeamID),
+		"channel_id", sanitizeLogValue(meta.ChannelID),
+		"user_id", sanitizeLogValue(meta.UserID),
+		"view_id", sanitizeLogValue(payload.View.ID),
 	)
 	if !h.startAsyncWorker(log, func(ctx context.Context, log *slog.Logger) {
 		ctx = authorization.Context(ctx)
@@ -521,7 +521,7 @@ func (h *Handler) createOrFindAndExposeURLResource(ctx context.Context, log *slo
 func (h *Handler) createOrFindAndExposeURLResourceResult(ctx context.Context, log *slog.Logger, teamID, channelID string, args *exposeURLCreateArgs, copyText exposeURLProtectionCopy) actionCoreResult {
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "protect url resource: API key lookup failed", "op", copyText.logOp, "error", err, "team_id", teamID)
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "protect url resource: API key lookup failed", "op", copyText.logOp, "error", err, "team_id", sanitizeLogValue(teamID))
 		if reply := policyMutationReply(err); reply != "" {
 			return newActionCoreResult(false, reply, reply)
 		}
@@ -538,17 +538,17 @@ func (h *Handler) createOrFindAndExposeURLResourceResult(ctx context.Context, lo
 		Name:      args.ChannelAlias,
 	})
 	if err != nil {
-		log.Warn("protect url resource: resource create/find failed", "op", copyText.logOp, "error", err, "team_id", teamID)
+		log.Warn("protect url resource: resource create/find failed", "op", copyText.logOp, "error", err, "team_id", sanitizeLogValue(teamID))
 		return newActionCoreResult(false, sanitizeAPIError(err, exposeURLProtectFailedPrefix), "URL resource could not be protected.")
 	}
 	if resource == nil || resource.ResourceID == "" {
-		log.Error("protect url resource: qurl-service returned no resource_id", "op", copyText.logOp, "team_id", teamID)
+		log.Error("protect url resource: qurl-service returned no resource_id", "op", copyText.logOp, "team_id", sanitizeLogValue(teamID))
 		return newActionCoreResult(false, exposeURLProtectFailedMsg, "URL resource could not be protected.")
 	}
 
 	err = h.aliasStore.BindChannelAlias(ctx, teamID, channelID, args.ChannelAlias, resource.ResourceID)
 	if reply := policyMutationReply(err); reply != "" {
-		log.Warn("channel policy scope changed", "error", err, "team_id", teamID, "channel_id", channelID)
+		log.Warn("channel policy scope changed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID))
 		return newActionCoreResult(false, reply, reply)
 	}
 	if errors.Is(err, slackdata.ErrAliasAlreadyBound) {
@@ -557,10 +557,10 @@ func (h *Handler) createOrFindAndExposeURLResourceResult(ctx context.Context, lo
 	if err != nil {
 		// The qURL resource intentionally remains after a bind failure. A retry is
 		// safe because qurl-service's URL create path is idempotent by target URL.
-		log.Error("protect url resource: alias bind failed", "op", copyText.logOp, "error", err, "team_id", teamID, "channel_id", channelID, "alias", args.ChannelAlias, "resource_id", resource.ResourceID)
+		log.Error("protect url resource: alias bind failed", "op", copyText.logOp, "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "alias", sanitizeLogValue(args.ChannelAlias), "resource_id", resource.ResourceID)
 		return newActionCoreResult(false, "URL resource is ready, but Slack could not protect it in this channel. "+copyText.retrySentence+".", "URL protection did not complete because Slack could not protect it in this channel; the URL resource is ready.")
 	}
-	log.Info("URL resource created/found and protected in Slack channel", "op", copyText.logOp, "team_id", teamID, "channel_id", channelID, "channel_alias", args.ChannelAlias, "resource_id", resource.ResourceID)
+	log.Info("URL resource created/found and protected in Slack channel", "op", copyText.logOp, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "channel_alias", sanitizeLogValue(args.ChannelAlias), "resource_id", resource.ResourceID)
 	return newActionCoreResult(true, fmt.Sprintf("URL resource is ready as `$%s` in this channel. Run `/qurl get $%s` to create a qURL.", args.ChannelAlias, args.ChannelAlias), "URL resource is ready in this channel.")
 }
 
@@ -577,23 +577,23 @@ func (h *Handler) bindURLResourceToChannel(ctx context.Context, log *slog.Logger
 		if errors.As(err, &userErr) {
 			return userErr.msg
 		}
-		log.Error("protect url modal: unexpected resource lookup error", "error", err, "team_id", teamID, "resource_id", resourceID)
+		log.Error("protect url modal: unexpected resource lookup error", "error", err, "team_id", sanitizeLogValue(teamID), "resource_id", sanitizeLogValue(resourceID))
 		return exposeURLResourceFailedMsg
 	}
 
 	err = h.aliasStore.BindChannelAlias(ctx, teamID, channelID, channelAlias, resource.ResourceID)
 	if reply := policyMutationReply(err); reply != "" {
-		log.Warn("channel policy scope changed", "error", err, "team_id", teamID, "channel_id", channelID)
+		log.Warn("channel policy scope changed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID))
 		return reply
 	}
 	if errors.Is(err, slackdata.ErrAliasAlreadyBound) {
 		return fmt.Sprintf("Alias `$%s` is already bound in this channel. Run `/qurl-admin unset-alias $%s` first, or pick a different alias.", channelAlias, channelAlias)
 	}
 	if err != nil {
-		log.Error("protect url: alias bind failed", "error", err, "team_id", teamID, "channel_id", channelID, "alias", channelAlias, "resource_id", resource.ResourceID)
+		log.Error("protect url: alias bind failed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "alias", sanitizeLogValue(channelAlias), "resource_id", resource.ResourceID)
 		return exposeURLResourceFailedMsg
 	}
-	log.Info("URL resource protected in Slack channel via modal", "team_id", teamID, "channel_id", channelID, "channel_alias", channelAlias, "resource_id", resource.ResourceID)
+	log.Info("URL resource protected in Slack channel via modal", "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "channel_alias", sanitizeLogValue(channelAlias), "resource_id", resource.ResourceID)
 	if resource.Alias != "" {
 		return fmt.Sprintf("URL resource `$%s` is now available as `$%s` in this channel. Run `/qurl get $%s` to create a qURL.", resource.Alias, channelAlias, channelAlias)
 	}

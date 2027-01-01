@@ -112,7 +112,7 @@ func (h *Handler) resolveChannelName(ctx context.Context, log *slog.Logger, team
 	defer cancel()
 	name, err := h.cfg.ResolveChannelName(rctx, teamID, enterpriseID, channelID)
 	if err != nil {
-		log.Debug("agent: channel-name resolve failed; using channel id", "channel_id", channelID, "error", err)
+		log.Debug("agent: channel-name resolve failed; using channel id", "channel_id", sanitizeLogValue(channelID), "error", err)
 		// Only cache a DEFINITIVE answer. A ctx timeout/cancel — the 3s budget tripping
 		// because Slack was slow, or the turn being canceled — is "don't know yet": don't
 		// poison the entry for the whole channelNameTTL over one slow response; use the id

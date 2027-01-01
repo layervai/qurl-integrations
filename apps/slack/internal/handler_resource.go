@@ -195,11 +195,11 @@ func (h *Handler) handleExposeURLWizard(w http.ResponseWriter, values url.Values
 	}
 	log := slog.With(
 		"command", "protect_url_wizard",
-		"team_id", teamID,
-		"enterprise_id", enterpriseID,
-		"channel_id", channelID,
-		"user_id", userID,
-		"trigger_id", triggerID,
+		"team_id", sanitizeLogValue(teamID),
+		"enterprise_id", sanitizeLogValue(enterpriseID),
+		"channel_id", sanitizeLogValue(channelID),
+		"user_id", sanitizeLogValue(userID),
+		"trigger_id", sanitizeLogValue(triggerID),
 	)
 	triggerReceivedAt := h.now()
 	responseURL := values.Get(fieldResponseURL)
@@ -303,24 +303,24 @@ func (h *Handler) exposeURLResourceInChannel(ctx context.Context, log *slog.Logg
 		if errors.As(err, &userErr) {
 			return userErr.msg
 		}
-		log.Error("resource protect: unexpected resource lookup error", "error", err, "team_id", teamID)
+		log.Error("resource protect: unexpected resource lookup error", "error", err, "team_id", sanitizeLogValue(teamID))
 		return exposeURLResourceFailedMsg
 	}
 
 	err = h.aliasStore.BindChannelAlias(ctx, teamID, channelID, args.ChannelAlias, resource.ResourceID)
 	if reply := policyMutationReply(err); reply != "" {
-		log.Warn("channel policy scope changed", "error", err, "team_id", teamID, "channel_id", channelID)
+		log.Warn("channel policy scope changed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID))
 		return reply
 	}
 	if errors.Is(err, slackdata.ErrAliasAlreadyBound) {
 		return fmt.Sprintf("Alias `$%s` is already bound in this channel. Run `/qurl-admin unset-alias $%s` first, or pick a different alias.", args.ChannelAlias, args.ChannelAlias)
 	}
 	if err != nil {
-		log.Error("resource protect: alias bind failed", "error", err, "team_id", teamID, "channel_id", channelID, "alias", args.ChannelAlias, "resource_id", resource.ResourceID)
+		log.Error("resource protect: alias bind failed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "alias", sanitizeLogValue(args.ChannelAlias), "resource_id", resource.ResourceID)
 		return exposeURLResourceFailedMsg
 	}
 
-	log.Info("URL resource protected in Slack channel", "team_id", teamID, "channel_id", channelID, "channel_alias", args.ChannelAlias, "resource_alias", resource.Alias, "resource_id", resource.ResourceID)
+	log.Info("URL resource protected in Slack channel", "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "channel_alias", sanitizeLogValue(args.ChannelAlias), "resource_alias", resource.Alias, "resource_id", resource.ResourceID)
 	if resource.Alias != "" {
 		return fmt.Sprintf("URL resource `$%s` is now available as `$%s` in this channel. Run `/qurl get $%s` to create a qURL.", resource.Alias, args.ChannelAlias, args.ChannelAlias)
 	}
@@ -330,7 +330,7 @@ func (h *Handler) exposeURLResourceInChannel(ctx context.Context, log *slog.Logg
 func (h *Handler) resolveURLResourceForExpose(ctx context.Context, log *slog.Logger, teamID string, args *resourceExposeArgs) (*client.Resource, error) {
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "resource protect: API key lookup failed", "error", err, "team_id", teamID)
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "resource protect: API key lookup failed", "error", err, "team_id", sanitizeLogValue(teamID))
 		if reply := policyMutationReply(err); reply != "" {
 			return nil, &userError{msg: reply}
 		}
@@ -341,7 +341,7 @@ func (h *Handler) resolveURLResourceForExpose(ctx context.Context, log *slog.Log
 	// but this keeps Slack connector ownership without a backend API change.
 	page, err := c.ListResources(ctx, client.ListResourcesInput{Limit: listResourcesScanLimit})
 	if err != nil {
-		log.Warn("resource protect: resource lookup failed", "error", err, "team_id", teamID)
+		log.Warn("resource protect: resource lookup failed", "error", err, "team_id", sanitizeLogValue(teamID))
 		return nil, &userError{msg: sanitizeAPIError(err, "Failed to look up URL resource")}
 	}
 
@@ -364,7 +364,7 @@ func (h *Handler) resolveURLResourceForExpose(ctx context.Context, log *slog.Log
 		}
 	}
 	if page.HasMore {
-		log.Debug("resource protect: scanned first resource page only", "scan_limit", listResourcesScanLimit, "team_id", teamID)
+		log.Debug("resource protect: scanned first resource page only", "scan_limit", listResourcesScanLimit, "team_id", sanitizeLogValue(teamID))
 	}
 	if len(matches) == 0 {
 		if args.ResourceID != "" {

@@ -44,11 +44,11 @@ func (h *Handler) handleFeedback(requestCtx context.Context, w http.ResponseWrit
 	}
 	view, err := FeedbackModal(&meta)
 	if err != nil {
-		slog.Error("feedback modal render failed", "error", err, "team_id", teamID)
+		slog.Error("feedback modal render failed", "error", err, "team_id", sanitizeLogValue(teamID))
 		respondSlack(w, "Couldn't open the feedback form. Please try again in a moment.")
 		return
 	}
-	log := slog.With("command", "feedback", "team_id", teamID, "user_id", meta.UserID)
+	log := slog.With("command", "feedback", "team_id", sanitizeLogValue(teamID), "user_id", sanitizeLogValue(meta.UserID))
 	ctx, cancel := context.WithTimeout(requestCtx, slackTriggerOpenViewBudget)
 	defer cancel()
 	// openViewWithGridFallback retries with the Enterprise Grid org token when
@@ -106,7 +106,7 @@ func (h *Handler) handleFeedbackSubmission(w http.ResponseWriter, payload *ViewS
 
 	var meta FeedbackModalMetadata
 	if err := json.Unmarshal([]byte(payload.View.PrivateMetadata), &meta); err != nil {
-		slog.Warn("feedback modal metadata parse failed", "error", err, "team_id", payload.Team.ID, "user_id", payload.User.ID, "view_id", payload.View.ID)
+		slog.Warn("feedback modal metadata parse failed", "error", err, "team_id", sanitizeLogValue(payload.Team.ID), "user_id", sanitizeLogValue(payload.User.ID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondFeedbackModalError(w, "Couldn't read this form. Run `/qurl feedback` again.")
 		return
 	}
@@ -115,12 +115,12 @@ func (h *Handler) handleFeedbackSubmission(w http.ResponseWriter, payload *ViewS
 	// they stop a captured modal from being replayed to post feedback
 	// attributed to a different workspace or user.
 	if payload.Team.ID == "" || payload.Team.ID != meta.TeamID {
-		slog.Warn("feedback modal team mismatch", "payload_team_id", payload.Team.ID, "metadata_team_id", meta.TeamID, "view_id", payload.View.ID)
+		slog.Warn("feedback modal team mismatch", "payload_team_id", sanitizeLogValue(payload.Team.ID), "metadata_team_id", sanitizeLogValue(meta.TeamID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondFeedbackModalError(w, "This form was opened for a different workspace. Run `/qurl feedback` again.")
 		return
 	}
 	if payload.User.ID == "" || payload.User.ID != meta.UserID {
-		slog.Warn("feedback modal user mismatch", "payload_user_id", payload.User.ID, "metadata_user_id", meta.UserID, "view_id", payload.View.ID)
+		slog.Warn("feedback modal user mismatch", "payload_user_id", sanitizeLogValue(payload.User.ID), "metadata_user_id", sanitizeLogValue(meta.UserID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondFeedbackModalError(w, "Only the person who opened this form can submit it. Run `/qurl feedback` again.")
 		return
 	}
@@ -132,12 +132,12 @@ func (h *Handler) handleFeedbackSubmission(w http.ResponseWriter, payload *ViewS
 		// Without the slash command's response_url the async worker can't
 		// confirm receipt, so a successful post would look silent to the user.
 		// Treat it as a structural error so they retry rather than wonder.
-		slog.Warn("feedback modal missing response_url", "team_id", meta.TeamID, "user_id", meta.UserID, "view_id", payload.View.ID)
+		slog.Warn("feedback modal missing response_url", "team_id", sanitizeLogValue(meta.TeamID), "user_id", sanitizeLogValue(meta.UserID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondFeedbackModalError(w, "Couldn't read this form. Run `/qurl feedback` again.")
 		return
 	}
 
-	log := slog.With("command", "feedback_submit", "team_id", meta.TeamID, "user_id", meta.UserID, "view_id", payload.View.ID)
+	log := slog.With("command", "feedback_submit", "team_id", sanitizeLogValue(meta.TeamID), "user_id", sanitizeLogValue(meta.UserID), "view_id", sanitizeLogValue(payload.View.ID))
 	if !h.startAsyncWorker(log, func(ctx context.Context, log *slog.Logger) {
 		h.processFeedback(ctx, log, &meta, args)
 	}) {
@@ -156,16 +156,16 @@ func (h *Handler) handleFeedbackSubmission(w http.ResponseWriter, payload *ViewS
 func (h *Handler) processFeedback(ctx context.Context, log *slog.Logger, meta *FeedbackModalMetadata, args *feedbackArgs) {
 	body, err := FeedbackMessage(meta, args.Type, args.Summary, args.Details)
 	if err != nil {
-		log.Error("feedback message render failed", "error", err, "feedback_type", args.Type)
+		log.Error("feedback message render failed", "error", err, "feedback_type", sanitizeLogValue(args.Type))
 		_ = h.postErrorResponse(log, meta.ResponseURL, "Couldn't send your feedback. Please try `/qurl feedback` again.", false)
 		return
 	}
 	if err := h.cfg.PostFeedback(ctx, body); err != nil {
-		log.Error("feedback webhook post failed", "error", err, "feedback_type", args.Type)
+		log.Error("feedback webhook post failed", "error", err, "feedback_type", sanitizeLogValue(args.Type))
 		_ = h.postErrorResponse(log, meta.ResponseURL, "Couldn't send your feedback right now. Please try `/qurl feedback` again in a moment.", false)
 		return
 	}
-	log.Info("feedback submitted", "feedback_type", args.Type)
+	log.Info("feedback submitted", "feedback_type", sanitizeLogValue(args.Type))
 	_ = h.postResponse(log, meta.ResponseURL, ":white_check_mark: Thanks for the feedback — the qURL team has it.")
 }
 

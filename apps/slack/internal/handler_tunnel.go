@@ -456,11 +456,11 @@ func (h *Handler) handleTunnelInstallWizard(w http.ResponseWriter, values url.Va
 	}
 	log := slog.With(
 		"command", "tunnel_install_wizard",
-		"team_id", teamID,
-		"enterprise_id", enterpriseID,
-		"channel_id", channelID,
-		"user_id", userID,
-		"trigger_id", triggerID,
+		"team_id", sanitizeLogValue(teamID),
+		"enterprise_id", sanitizeLogValue(enterpriseID),
+		"channel_id", sanitizeLogValue(channelID),
+		"user_id", sanitizeLogValue(userID),
+		"trigger_id", sanitizeLogValue(triggerID),
 	)
 	triggerReceivedAt := h.now()
 	if !h.startAsyncWorker(log, func(ctx context.Context, log *slog.Logger) {
@@ -581,8 +581,8 @@ func (h *Handler) openViewWithGridFallback(ctx context.Context, log *slog.Logger
 		return err
 	}
 	log.Warn("workspace Slack bot token missing; retrying modal with Enterprise Grid install token",
-		"team_id", teamID,
-		"enterprise_id", enterpriseID,
+		"team_id", sanitizeLogValue(teamID),
+		"enterprise_id", sanitizeLogValue(enterpriseID),
 	)
 	return h.cfg.OpenView(ctx, enterpriseID, triggerID, view)
 }
@@ -729,7 +729,7 @@ func (h *Handler) buildTunnelInstall(ctx context.Context, log *slog.Logger, team
 	// mints a fresh short-lived key.
 	aliasStatus, err := h.ensureTunnelAlias(ctx, teamID, channelID, args.Alias, resource.ResourceID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel install: channel shortcut bind failed", "error", err, "shortcut", args.Alias, "resource_id", resource.ResourceID)
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel install: channel shortcut bind failed", "error", err, "shortcut", sanitizeLogValue(args.Alias), "resource_id", resource.ResourceID)
 		return nil, aliasStatus, err
 	}
 
@@ -1031,7 +1031,7 @@ func tunnelInstallAgentAuditFromMetadata(log *slog.Logger, meta *TunnelInstallMo
 		if log == nil {
 			log = slog.Default()
 		}
-		log.Warn("tunnel install agent metadata action mismatch", "action", meta.Agent.Action, "expected_action", agent.ActionProtectConnector)
+		log.Warn("tunnel install agent metadata action mismatch", "action", sanitizeLogValue(meta.Agent.Action), "expected_action", agent.ActionProtectConnector)
 		return audit, false
 	}
 	// Submit-side half of the protect-connector provenance carry-through; the

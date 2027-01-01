@@ -78,7 +78,7 @@ func (h *Handler) handleAgentToggle(requestCtx context.Context, w http.ResponseW
 	// Audit the config change: a successful toggle is a security-relevant mutation, so
 	// it must reach on-call like the other admin writes — the AdminAction gate label
 	// otherwise only surfaces in CloudWatch on the denial path.
-	slog.Info("agent toggle succeeded", "team_id", teamID, "user_id", userID, "enabled", enable)
+	slog.Info("agent toggle succeeded", "team_id", sanitizeLogValue(teamID), "user_id", sanitizeLogValue(userID), "enabled", enable)
 	if enable {
 		respondSlack(w, "Conversation mode is now *on* for this workspace — members can @mention or DM the qURL Secure Access Agent."+h.agentToggleOrgDarkSuffix())
 		return
@@ -91,7 +91,7 @@ func (h *Handler) handleAgentToggle(requestCtx context.Context, w http.ResponseW
 func (h *Handler) agentToggleStatus(ctx context.Context, teamID string) string {
 	enabled, set, err := h.cfg.AdminStore.AgentEnabledFor(ctx, teamID)
 	if err != nil {
-		slog.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "agent toggle: status read failed", "team_id", teamID, "error", err)
+		slog.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "agent toggle: status read failed", "team_id", sanitizeLogValue(teamID), "error", err)
 		return "Couldn't read the conversation-mode setting right now. Please try again."
 	}
 	if !set {

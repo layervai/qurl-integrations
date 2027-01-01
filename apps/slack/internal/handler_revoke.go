@@ -163,7 +163,7 @@ func (h *Handler) processRevoke(ctx context.Context, log *slog.Logger, values ur
 	if !ok {
 		// Unreachable: the value is two short fields, well under the cap. Bail
 		// loudly rather than posting a button that can't carry the resource_id.
-		log.Error("revoke: revoke-button value exceeded Slack's cap", "team_id", teamID, "resource_id", resourceID)
+		log.Error("revoke: revoke-button value exceeded Slack's cap", "team_id", sanitizeLogValue(teamID), "resource_id", resourceID)
 		_ = h.postResponse(log, responseURL, ":warning: "+commonRevokeFailedMessage)
 		return
 	}

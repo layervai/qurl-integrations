@@ -1142,12 +1142,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	slog.Info("received request", "path", r.URL.Path, "method", r.Method)
+	slog.Info("received request", "path", sanitizeLogValue(r.URL.Path), "method", r.Method)
 
 	// Honest oversize declarations get rejected before allocation.
 	// MaxBytesReader still catches dishonest senders during the read.
 	if r.ContentLength > maxRequestBodyBytes {
-		slog.Info("oversize body rejected", "path", r.URL.Path, "reason", "content_length_pre_check", "declared", r.ContentLength)
+		slog.Info("oversize body rejected", "path", sanitizeLogValue(r.URL.Path), "reason", "content_length_pre_check", "declared", r.ContentLength)
 		respondPayloadTooLarge(w)
 		return
 	}
@@ -1158,11 +1158,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// above; bucket them together so dashboards see one 413 stream.
 		var mbErr *http.MaxBytesError
 		if errors.As(err, &mbErr) {
-			slog.Info("oversize body rejected", "path", r.URL.Path, "reason", "max_bytes_during_read")
+			slog.Info("oversize body rejected", "path", sanitizeLogValue(r.URL.Path), "reason", "max_bytes_during_read")
 			respondPayloadTooLarge(w)
 			return
 		}
-		slog.Warn("failed to read request body", "error", err, "path", r.URL.Path)
+		slog.Warn("failed to read request body", "error", err, "path", sanitizeLogValue(r.URL.Path))
 		respondJSON(w, http.StatusBadRequest, map[string]string{errEnvelopeKey: "invalid body"})
 		return
 	}
@@ -1425,7 +1425,7 @@ func (h *Handler) handleSlashCommand(requestCtx context.Context, w http.Response
 	if setupMatched && text != setupVerb {
 		logText = "setup <email>"
 	}
-	slog.Info("slash command", "command", command, "text", logText)
+	slog.Info("slash command", "command", sanitizeLogValue(command), "text", sanitizeLogValue(logText))
 
 	// Normalize an empty command (malformed/synthetic payload) to the prod
 	// user literal once, here at the HTTP entry, so dispatch, help, and the
@@ -1545,7 +1545,7 @@ func (h *Handler) dispatchUserCommand(requestCtx context.Context, w http.Respons
 	default:
 		// Surfaced to telemetry so a workspace using a stale slash-command
 		// spec is visible in dashboards (rather than only via user reports).
-		slog.Info("unknown slash subcommand", "command", command, "text", text)
+		slog.Info("unknown slash subcommand", "command", sanitizeLogValue(command), "text", sanitizeLogValue(text))
 		respondSlack(w, fmt.Sprintf("Unknown subcommand: %s. Try `%s help`.", inlineCode(echoText(text)), command))
 	}
 }
@@ -1642,7 +1642,7 @@ func (h *Handler) dispatchAdminCommand(requestCtx context.Context, w http.Respon
 		}
 		respondSlack(w, fmt.Sprintf("%s belongs on %s. Use `%s %s` instead, or run `%s help`.", inlineCode(echoText(firstWord(text))), inlineCode(userCmd), userCmd, suggestedText, userCmd))
 	default:
-		slog.Info("unknown admin slash subcommand", "command", command, "text", text)
+		slog.Info("unknown admin slash subcommand", "command", sanitizeLogValue(command), "text", sanitizeLogValue(text))
 		respondSlack(w, fmt.Sprintf("Unknown admin subcommand: %s. Try `%s help`.", inlineCode(echoText(text)), command))
 	}
 }
@@ -2041,7 +2041,7 @@ func (h *Handler) uninstallWorkspaceReply(ctx context.Context, teamID, userID st
 			}
 			for _, workspaceID := range ids {
 				purgeCtx, purgeCancel := context.WithTimeout(baseCtx, lifecyclePurgeTimeout)
-				_ = h.purgeWorkspaceWithRetry(purgeCtx, purgeLog.With("workspace_id", workspaceID), workspaceID, purgeCutoff, purgeScopeDisconnect)
+				_ = h.purgeWorkspaceWithRetry(purgeCtx, purgeLog.With("workspace_id", sanitizeLogValue(workspaceID)), workspaceID, purgeCutoff, purgeScopeDisconnect)
 				purgeCancel()
 			}
 		})
@@ -2406,10 +2406,10 @@ func (h *Handler) logEventDrift(err error, driftField string, env *slackEventEnv
 		"error", err,
 		"drift_field", driftField,
 		"body_length", bodyLength,
-		"envelope_type", env.Type,
-		"inner_event_type", env.Event.Type,
-		"team_id", env.TeamID,
-		"event_id", env.EventID,
+		"envelope_type", sanitizeLogValue(env.Type),
+		"inner_event_type", sanitizeLogValue(env.Event.Type),
+		"team_id", sanitizeLogValue(env.TeamID),
+		"event_id", sanitizeLogValue(env.EventID),
 	)
 }
 
@@ -2542,9 +2542,9 @@ func (h *Handler) handleEvent(w http.ResponseWriter, body []byte) {
 		slog.Warn(lifecycleDropDriftReason,
 			"event_type", lifecycleEventTypeForLog(env.Event.Type),
 			"drift_field", driftField,
-			"team_id", env.TeamID,
-			"enterprise_id", env.EnterpriseID,
-			"event_id", env.EventID,
+			"team_id", sanitizeLogValue(env.TeamID),
+			"enterprise_id", sanitizeLogValue(env.EnterpriseID),
+			"event_id", sanitizeLogValue(env.EventID),
 			"has_team_id", env.TeamID != "",
 			"has_enterprise_id", env.EnterpriseID != "",
 			"has_event_id", env.EventID != "",

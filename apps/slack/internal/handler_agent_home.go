@@ -38,9 +38,9 @@ func (h *Handler) handleAppHomeOpened(env *slackEventEnvelope) {
 	log := slog.With(
 		"surface", "agent",
 		"event", slackEventTypeAppHomeOpened,
-		"team_id", teamID,
-		"enterprise_id", enterpriseID,
-		"user_id", userID,
+		"team_id", sanitizeLogValue(teamID),
+		"enterprise_id", sanitizeLogValue(enterpriseID),
+		"user_id", sanitizeLogValue(userID),
 	)
 	if !h.startAsyncWorker(log, func(ctx context.Context, log *slog.Logger) {
 		if !h.workspaceAgentEnabled(ctx, log, teamID) {

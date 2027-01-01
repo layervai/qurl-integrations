@@ -65,9 +65,9 @@ func parseTunnelEditButtonValue(value string) (tunnelEditButtonValue, error) {
 func (h *Handler) handleListEditClick(w http.ResponseWriter, payload *interactionPayload, action interactionAction) {
 	log := slog.With(
 		"command", "list_edit_tunnel",
-		"team_id", payload.Team.ID,
-		"channel_id", payload.Channel.ID,
-		"user_id", payload.User.ID,
+		"team_id", sanitizeLogValue(payload.Team.ID),
+		"channel_id", sanitizeLogValue(payload.Channel.ID),
+		"user_id", sanitizeLogValue(payload.User.ID),
 	)
 	responseURL := payload.ResponseURL
 	failOpen := func() {
@@ -167,13 +167,13 @@ func (h *Handler) exposedChannelsForEdit(ctx context.Context, log *slog.Logger, 
 	found, err := h.cfg.AdminStore.ChannelsForResource(ctx, meta.TeamID, meta.ResourceID)
 	if err != nil {
 		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "list edit: channel enumeration failed — pre-filling current channel only",
-			"error", err, "team_id", meta.TeamID, "resource_id", meta.ResourceID)
+			"error", err, "team_id", sanitizeLogValue(meta.TeamID), "resource_id", sanitizeLogValue(meta.ResourceID))
 		return channels
 	}
 	for _, c := range found {
 		if !addIfRoom(c) {
 			log.Warn("list edit: protected-channel count exceeds cap; truncating modal pre-fill (un-shown channels keep access)",
-				"cap", listEditMaxChannels, "resource_id", meta.ResourceID)
+				"cap", listEditMaxChannels, "resource_id", sanitizeLogValue(meta.ResourceID))
 			break
 		}
 	}
@@ -190,12 +190,12 @@ func (h *Handler) exposedChannelsForEdit(ctx context.Context, log *slog.Logger, 
 func (h *Handler) handleTunnelEditSubmission(w http.ResponseWriter, payload *ViewSubmission) {
 	var meta TunnelEditModalMetadata
 	if err := json.Unmarshal([]byte(payload.View.PrivateMetadata), &meta); err != nil {
-		slog.Warn("tunnel edit modal metadata parse failed", "error", err, "team_id", payload.Team.ID, "user_id", payload.User.ID, "view_id", payload.View.ID)
+		slog.Warn("tunnel edit modal metadata parse failed", "error", err, "team_id", sanitizeLogValue(payload.Team.ID), "user_id", sanitizeLogValue(payload.User.ID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondTunnelEditModalError(w, "Could not verify this dialog. Run /qurl list and tap Edit again.")
 		return
 	}
 	if meta.TeamID == "" || meta.ChannelID == "" || meta.UserID == "" || meta.ResponseURL == "" || meta.ResourceID == "" {
-		slog.Warn("tunnel edit modal metadata incomplete", "team_id", payload.Team.ID, "user_id", payload.User.ID, "view_id", payload.View.ID)
+		slog.Warn("tunnel edit modal metadata incomplete", "team_id", sanitizeLogValue(payload.Team.ID), "user_id", sanitizeLogValue(payload.User.ID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondTunnelEditModalError(w, "Could not verify this dialog. Run /qurl list and tap Edit again.")
 		return
 	}
@@ -203,12 +203,12 @@ func (h *Handler) handleTunnelEditSubmission(w http.ResponseWriter, payload *Vie
 	// cross-checks prevent replaying one admin's modal as another user or
 	// across workspaces.
 	if payload.Team.ID == "" || payload.Team.ID != meta.TeamID {
-		slog.Warn("tunnel edit modal team mismatch", "payload_team_id", payload.Team.ID, "metadata_team_id", meta.TeamID, "view_id", payload.View.ID)
+		slog.Warn("tunnel edit modal team mismatch", "payload_team_id", sanitizeLogValue(payload.Team.ID), "metadata_team_id", sanitizeLogValue(meta.TeamID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondTunnelEditModalError(w, "This dialog was opened for a different workspace. Run /qurl list and tap Edit again.")
 		return
 	}
 	if payload.User.ID == "" || payload.User.ID != meta.UserID {
-		slog.Warn("tunnel edit modal user mismatch", "payload_user_id", payload.User.ID, "metadata_user_id", meta.UserID, "view_id", payload.View.ID)
+		slog.Warn("tunnel edit modal user mismatch", "payload_user_id", sanitizeLogValue(payload.User.ID), "metadata_user_id", sanitizeLogValue(meta.UserID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondTunnelEditModalError(w, "Only the admin who opened this dialog can submit it. Run /qurl list and tap Edit again.")
 		return
 	}
@@ -232,24 +232,24 @@ func (h *Handler) handleTunnelEditSubmission(w http.ResponseWriter, payload *Vie
 	defer cancel()
 	authorization, isAdmin, err := h.authorizePolicyWrite(adminCtx, meta.TeamID, meta.UserID)
 	if err != nil {
-		slog.Log(adminCtx, storeErrorLogLevel(adminCtx, err, slog.LevelError), "tunnel edit modal admin check failed", "error", err, "team_id", meta.TeamID, "user_id", meta.UserID, "view_id", payload.View.ID)
+		slog.Log(adminCtx, storeErrorLogLevel(adminCtx, err, slog.LevelError), "tunnel edit modal admin check failed", "error", err, "team_id", sanitizeLogValue(meta.TeamID), "user_id", sanitizeLogValue(meta.UserID), "view_id", sanitizeLogValue(payload.View.ID))
 		reply := policyAuthorizationReply(err)
 		respondTunnelEditModalError(w, reply)
 		return
 	}
 	if !isAdmin {
-		slog.Warn("tunnel edit modal denied: non-admin", "team_id", meta.TeamID, "user_id", meta.UserID, "view_id", payload.View.ID)
+		slog.Warn("tunnel edit modal denied: non-admin", "team_id", sanitizeLogValue(meta.TeamID), "user_id", sanitizeLogValue(meta.UserID), "view_id", sanitizeLogValue(payload.View.ID))
 		respondTunnelEditModalError(w, "This action is admin-only.")
 		return
 	}
 
 	log := slog.With(
 		"command", "tunnel_edit_modal",
-		"team_id", meta.TeamID,
-		"channel_id", meta.ChannelID,
-		"user_id", meta.UserID,
-		"resource_id", meta.ResourceID,
-		"view_id", payload.View.ID,
+		"team_id", sanitizeLogValue(meta.TeamID),
+		"channel_id", sanitizeLogValue(meta.ChannelID),
+		"user_id", sanitizeLogValue(meta.UserID),
+		"resource_id", sanitizeLogValue(meta.ResourceID),
+		"view_id", sanitizeLogValue(payload.View.ID),
 	)
 	if !h.startAsyncWorker(log, func(ctx context.Context, log *slog.Logger) {
 		ctx = authorization.Context(ctx)
@@ -415,7 +415,7 @@ func (h *Handler) processTunnelEdit(ctx context.Context, log *slog.Logger, meta 
 	// alias-only edit doesn't overwrite a concurrent set-display-name.
 	if nameChanged {
 		if _, err := c.UpdateResource(ctx, meta.ResourceID, &client.UpdateResourceInput{Description: &displayName}); err != nil {
-			log.Error("tunnel edit: display name update failed", "error", err, "resource_id", meta.ResourceID)
+			log.Error("tunnel edit: display name update failed", "error", err, "resource_id", sanitizeLogValue(meta.ResourceID))
 			_ = h.postResponse(log, meta.ResponseURL, sanitizeAPIError(err, "Failed to update the Display Name"))
 			return
 		}
@@ -464,7 +464,7 @@ func (h *Handler) reconcileChannelAliases(ctx context.Context, log *slog.Logger,
 	if err != nil {
 		// Without the current set we can't compute adds/removes safely. Report
 		// the read failure rather than guessing.
-		log.Error("tunnel edit: channel policy read failed", "error", err, "resource_id", meta.ResourceID)
+		log.Error("tunnel edit: channel policy read failed", "error", err, "resource_id", sanitizeLogValue(meta.ResourceID))
 		res.hadError = true
 		return res
 	}
@@ -487,7 +487,7 @@ func (h *Handler) reconcileChannelAliases(ctx context.Context, log *slog.Logger,
 		case errors.Is(err, slackdata.ErrAliasAlreadyBound):
 			res.conflicts = append(res.conflicts, a)
 		case err != nil:
-			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: bind alias failed", "error", err, "alias", a, "resource_id", meta.ResourceID)
+			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: bind alias failed", "error", err, "alias", a, "resource_id", sanitizeLogValue(meta.ResourceID))
 			if reply := policyMutationReply(err); reply != "" {
 				res.hadError = true
 				res.policyError = reply
@@ -515,7 +515,7 @@ func (h *Handler) reconcileChannelAliases(ctx context.Context, log *slog.Logger,
 		case err == nil, errors.Is(err, slackdata.ErrAliasNotFound):
 			res.removed = append(res.removed, a)
 		default:
-			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: unbind alias failed", "error", err, "alias", a, "resource_id", meta.ResourceID)
+			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: unbind alias failed", "error", err, "alias", a, "resource_id", sanitizeLogValue(meta.ResourceID))
 			if reply := policyMutationReply(err); reply != "" {
 				res.hadError = true
 				res.policyError = reply
@@ -590,7 +590,7 @@ func (h *Handler) reconcileChannelExposure(ctx context.Context, log *slog.Logger
 			continue
 		}
 		if err := h.cfg.AdminStore.ExposeResourceToChannel(ctx, meta.TeamID, c, meta.ResourceID); err != nil {
-			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: expose channel failed", "error", err, "channel_id", c, "resource_id", meta.ResourceID)
+			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: expose channel failed", "error", err, "channel_id", c, "resource_id", sanitizeLogValue(meta.ResourceID))
 			if reply := policyMutationReply(err); reply != "" {
 				res.hadError = true
 				res.policyError = reply
@@ -610,7 +610,7 @@ func (h *Handler) reconcileChannelExposure(ctx context.Context, log *slog.Logger
 			continue
 		}
 		if err := h.cfg.AdminStore.RevokeResourceFromChannel(ctx, meta.TeamID, c, meta.ResourceID); err != nil {
-			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: revoke channel failed", "error", err, "channel_id", c, "resource_id", meta.ResourceID)
+			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: revoke channel failed", "error", err, "channel_id", c, "resource_id", sanitizeLogValue(meta.ResourceID))
 			if reply := policyMutationReply(err); reply != "" {
 				res.hadError = true
 				res.policyError = reply
@@ -650,7 +650,7 @@ func (h *Handler) channelHasAliasForResource(ctx context.Context, log *slog.Logg
 	entries, err := h.cfg.AdminStore.GetChannelPolicy(ctx, teamID, channelID)
 	if err != nil {
 		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelWarn), "tunnel edit: post-revoke alias re-check failed; reporting channel as revoked",
-			"error", err, "channel_id", channelID, "resource_id", resourceID)
+			"error", err, "channel_id", sanitizeLogValue(channelID), "resource_id", sanitizeLogValue(resourceID))
 		return false
 	}
 	for _, e := range entries {
