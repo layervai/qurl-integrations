@@ -1057,7 +1057,7 @@ func mintAndPersist(w http.ResponseWriter, cfg Config, accessToken, teamID, user
 				"event", setupBindingPersistFailureEvent,
 				"error", perr,
 				"team_id", slacklog.Value(teamID),
-				"key_id", keyID,
+				"key_id", slacklog.Value(keyID),
 				"retry_window_hours", replayWindowHours,
 				"cleanup_after_window_hours", replayWindowHours,
 				"operator_action", setupBindingPersistFailureOperatorAction)
@@ -1162,7 +1162,7 @@ func revokeOrphanKeyAsync(minter QURLAPIKeyMinter, accessToken, keyID, teamID st
 		// qurl-service keys and may leave usable orphan credentials behind.
 		logOAuthDependencyAuthFailure(slog.Default(), err, "oauth_callback_orphan_revoke")
 		slog.Warn("oauth/callback orphan-key revoke failed",
-			"error", err, "key_id", keyID, "team_id", slacklog.Value(teamID))
+			"error", err, "key_id", slacklog.Value(keyID), "team_id", slacklog.Value(teamID))
 	}
 }
 

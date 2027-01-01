@@ -727,7 +727,7 @@ func (s *Store) RemoveAdmin(ctx context.Context, teamID, targetUserID string) er
 		// check would no-op silently — log the corruption signal so
 		// on-call sees it (the admin still gets the normal
 		// CCFE-or-success path from the UpdateItem below).
-		slog.Warn("RemoveAdmin: workspace_mappings row missing owner_id (storage corruption); owner-check bypassed", "team_id", slacklog.Value(teamID), "target_user_id", targetUserID)
+		slog.Warn("RemoveAdmin: workspace_mappings row missing owner_id (storage corruption); owner-check bypassed", "team_id", slacklog.Value(teamID), "target_user_id", slacklog.Value(targetUserID))
 	case targetUserID:
 		return &Error{
 			StatusCode: http.StatusBadRequest,
