@@ -798,12 +798,29 @@ describe('signed webhook delivery time', () => {
     }
   });
 
+  test.each(['0123456789', '1700000000000', 'invalid', '1700000000, 1700000000'])('rejects malformed attempt time %s', async value => {
+    expect((await send(deliveryHeaders(raw, undefined, value))).status).toBe(401);
+    expect(mockAudit).toHaveBeenCalledWith(AUDIT_EVENTS.QURL_WEBHOOK_REPLAY_REJECTED, expect.objectContaining({ total_in_window: null }));
+    expect(mockRecordQurlView).not.toHaveBeenCalled();
+  });
+
+  test('requires the lowercase v2 proof even with a valid v1 signature', async () => {
+    const headers = deliveryHeaders(raw);
+    const uppercase = { ...headers, 'QURL-Signature-V2': headers['QURL-Signature-V2'].toUpperCase() };
+    delete headers['QURL-Signature-V2'];
+    expect((await send(headers)).status).toBe(401);
+    expect((await send(uppercase)).status).toBe(401);
+    expect(mockRecordQurlView).not.toHaveBeenCalled();
+  });
+
   test('rejects a stripped timestamp and a changed timestamp with a valid body signature', async () => {
     const headers = deliveryHeaders(raw);
     const changed = { ...headers, 'QURL-Timestamp': String(Number(headers['QURL-Timestamp']) - 1) };
     delete headers['QURL-Timestamp'];
     expect((await send(headers)).status).toBe(401);
+    expect(mockAudit).toHaveBeenCalledWith(AUDIT_EVENTS.QURL_WEBHOOK_REPLAY_REJECTED, expect.any(Object));
     expect((await send(changed)).status).toBe(401);
+    expect(mockAudit).toHaveBeenCalledWith(AUDIT_EVENTS.QURL_WEBHOOK_SIGNATURE_INVALID, expect.any(Object));
     expect(mockRecordQurlView).not.toHaveBeenCalled();
   });
 });

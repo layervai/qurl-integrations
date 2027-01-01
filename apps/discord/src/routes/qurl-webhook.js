@@ -38,6 +38,9 @@ const { parseExpiryMs } = require('../utils/time');
 
 const router = express.Router();
 
+// TODO(upstream-contract): qurl-service SignDeliveryAttempt signs Unix seconds
+// and the exact body, with a v2 prefix. Keep retry times and clock limits in sync.
+const ATTEMPT_MAX_SKEW_SEC = 300;
 const SIGNATURE_HEADER = 'qurl-signature';
 // Lowercase only by design: Node's crypto.digest('hex') and Go's
 // hex.EncodeToString both emit lowercase. A future cross-language
@@ -159,7 +162,7 @@ function verifyAndResolve(req) {
   if (!verifyHmacSha256(signed, secret, attempt)) {
     return { result: VERIFY_RESULTS.SIG_INVALID, ownerId };
   }
-  if (Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300) {
+  if (Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > ATTEMPT_MAX_SKEW_SEC) {
     return { result: VERIFY_RESULTS.REPLAY, ownerId };
   }
   return { result: VERIFY_RESULTS.OK, ownerId, body };
@@ -1038,8 +1041,9 @@ router.post('/qurl', async (req, res) => {
   // chosen deliberately; do not loosen without re-deriving the
   // threat model.
   if (result !== VERIFY_RESULTS.OK) {
+    // A valid body with a stale attempt is rejected and audited. Do not
+    // throttle fresh retries from the shared sender during clock recovery.
     const isHmacFailure = result === VERIFY_RESULTS.SIG_INVALID
-      || result === VERIFY_RESULTS.REPLAY
       || result === VERIFY_RESULTS.SIG_HEADER_MISSING
       || result === VERIFY_RESULTS.SIG_HEADER_MALFORMED;
     const isUnknownOwner = result === VERIFY_RESULTS.OWNER_UNKNOWN
