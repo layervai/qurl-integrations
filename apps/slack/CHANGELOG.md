@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.12](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.11...slack-v0.6.12) (2027-01-01)
+
+
+### Bug Fixes
+
+* **slack:** escape line breaks in request and interaction diagnostics ([#2293](https://github.com/layervai/qurl-integrations/issues/2293)) ([a88e255](https://github.com/layervai/qurl-integrations/commit/a88e2559811196e2c1d0dad99d73d3777ec9741b))
+
 ## [0.6.11](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.10...slack-v0.6.11) (2027-01-01)
 
 
