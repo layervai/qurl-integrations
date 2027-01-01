@@ -1,5 +1,5 @@
 {
-  "apps/slack": "0.6.9",
+  "apps/slack": "0.6.10",
   "apps/discord": "0.2.15",
   "apps/chrome-extension": "1.3.0",
   "apps/edge-extension": "1.3.0",
