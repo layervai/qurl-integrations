@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.17](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.16...discord-v0.2.17) (2027-01-01)
+
+
+### Bug Fixes
+
+* **discord:** drop redundant webhook state and unused test binding ([#2287](https://github.com/layervai/qurl-integrations/issues/2287)) ([702fdcf](https://github.com/layervai/qurl-integrations/commit/702fdcf824f327c43e74248d43f8ef8224be81a4))
+
 ## [0.2.16](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.15...discord-v0.2.16) (2027-01-01)
 
 
