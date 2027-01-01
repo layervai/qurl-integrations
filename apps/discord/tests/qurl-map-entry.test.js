@@ -21,7 +21,7 @@ describe('handleQurlMap — slash entry', () => {
     expect(mockSupersedeOrCreate).toHaveBeenCalled();
     const payload = mockSupersedeOrCreate.mock.calls[0][0].payload;
     expect(payload.resourceType).toBe('maps');
-    expect(payload.locationUrl).toMatch(/google\.com\/maps\/place\/Eiffel/);
+    expect(payload.locationUrl).toBe('https://www.google.com/maps/place/Eiffel+Tower/@48.8,2.3');
     expect(payload.locationName).toMatch(/Eiffel Tower/);
   });
 

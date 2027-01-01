@@ -148,7 +148,7 @@ jest.mock('../src/connector', () => ({
   reUploadBuffer: mockReUploadBuffer,
   mintLinks: mockMintLinks,
   uploadJsonToConnector: mockUploadJsonToConnector,
-  isAllowedSourceUrl: (url) => typeof url === 'string' && url.startsWith('https://cdn.discordapp.com'),
+  isAllowedSourceUrl: (url) => typeof url === 'string' && url.startsWith('https://cdn.discordapp.com/'),
 }));
 
 jest.mock('../src/qurl', () => ({
@@ -2181,7 +2181,7 @@ describe('handleAddRecipients — file path failure modes', () => {
     });
     mockDownloadAndUpload.mockRejectedValueOnce(Object.assign(new Error('Connector re-upload failed (403)'), { status: 403 }));
 
-    const result = await handleAddRecipients(
+    await handleAddRecipients(
       'send-403', makeUsersCollection([{ id: 'u1', username: 'Alice', bot: false }]),
       makeInteraction(), 'apikey',
     );
