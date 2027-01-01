@@ -124,7 +124,6 @@ const {
   buildDeliveryPayload,
   buildDeliveryEmbed,
   buildStepThroughButton,
-  buildTrustButton,
   packBulkDeliveryComponents,
   buildRevokedDMPayload,
   resolveSenderAlias,

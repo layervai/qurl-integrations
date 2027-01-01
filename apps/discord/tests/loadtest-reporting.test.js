@@ -1,6 +1,4 @@
 
-const fs = require('fs');
-const path = require('path');
 let parser;
 let traverse;
 beforeAll(async () => {
@@ -10,7 +8,6 @@ beforeAll(async () => {
 
 const {
   readFlag,
-  resolveGuardInputs,
   roundReportLine,
   tallyFailure,
   errorTallyLines,

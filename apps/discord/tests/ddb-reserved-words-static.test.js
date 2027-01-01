@@ -1,6 +1,10 @@
 
 const fs = require('fs');
 const path = require('path');
+
+const fixtureDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ddb-reserved-words-static-'));
+afterAll(() => fs.rmSync(fixtureDir, { recursive: true, force: true }));
+
 let parser;
 let traverse;
 beforeAll(async () => {
@@ -102,7 +106,7 @@ function findViolations(file) {
 }
 
 function withFixture(source, fn) {
-  const fixturePath = path.join(require('os').tmpdir(), `ddb-static-fixture-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.js`);
+  const fixturePath = path.join(fixtureDir, 'fixture.js');
   fs.writeFileSync(fixturePath, source);
   try { return fn(fixturePath); } finally { fs.unlinkSync(fixturePath); }
 }

@@ -1,5 +1,4 @@
 const {
-  withFreshEnv,
   withFreshConfig,
   captureFreshConfig,
 } = require('./helpers/fresh-config');

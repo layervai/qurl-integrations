@@ -120,7 +120,6 @@ jest.mock('form-data', () => {
 });
 
 const { Readable } = require('stream');
-const originalFromWeb = Readable.fromWeb;
 Readable.fromWeb = jest.fn(() => new Readable({ read() { this.push(null); } }));
 
 const originalFetch = globalThis.fetch;
@@ -809,7 +808,6 @@ describe('Connector client', () => {
 
 describe('Places client', () => {
   let places;
-  const configModule = require('../src/config');
 
   beforeEach(() => {
     jest.resetModules();
@@ -1097,7 +1095,7 @@ describe('handleAddRecipients', () => {
       reUploadBuffer: mockReUploadBuffer,
       mintLinks: mockMintLinks,
       uploadJsonToConnector: mockUploadJsonToConnector,
-      isAllowedSourceUrl: (url) => typeof url === 'string' && url.startsWith('https://cdn.discordapp.com'),
+      isAllowedSourceUrl: (url) => typeof url === 'string' && url.startsWith('https://cdn.discordapp.com/'),
     }));
 
     jest.mock('../src/places', () => ({

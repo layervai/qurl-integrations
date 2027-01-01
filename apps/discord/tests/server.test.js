@@ -1,4 +1,3 @@
-const crypto = require('crypto');
 
 jest.mock('../src/discord', () => ({
   sendDM: jest.fn(),
