@@ -2074,7 +2074,7 @@ func (h *Handler) uninstallWorkspaceReply(ctx context.Context, teamID, userID st
 		case errors.Is(err, auth.ErrWorkspaceAPIKeyDeleteUnsupported):
 			return uninstallUnsupportedMessage, false
 		default:
-			slog.Error("/qurl uninstall: DeleteAPIKey failed", "error", err, "team_id", slacklog.ID(teamID), "caller_user_id", slacklog.ID(userID))
+			slog.Error("/qurl uninstall: DeleteAPIKey failed", "error", sanitizeLogValue(err.Error()), "team_id", slacklog.ID(teamID), "caller_user_id", slacklog.ID(userID))
 			return ":warning: could not disconnect qURL from this workspace. Try again in a moment.", false
 		}
 	}
@@ -2117,7 +2117,7 @@ func (h *Handler) revokeWorkspaceUpstreamKey(ctx context.Context, teamID, userID
 		// partial-row-cleanup messaging, so fall through to it.
 		return false, nil
 	case err != nil:
-		slog.Error("/qurl uninstall: could not read stored qURL key id before revoke", "error", err, "team_id", slacklog.ID(teamID), "caller_user_id", slacklog.ID(userID))
+		slog.Error("/qurl uninstall: could not read stored qURL key id before revoke", "error", sanitizeLogValue(err.Error()), "team_id", slacklog.ID(teamID), "caller_user_id", slacklog.ID(userID))
 		return false, err
 	}
 	if keyID == "" {
@@ -2137,7 +2137,7 @@ func (h *Handler) revokeWorkspaceUpstreamKey(ctx context.Context, teamID, userID
 			// not-connected authority.
 			return false, nil
 		}
-		slog.Error("/qurl uninstall: could not build client to revoke upstream key", "error", err, "team_id", slacklog.ID(teamID), "caller_user_id", slacklog.ID(userID))
+		slog.Error("/qurl uninstall: could not build client to revoke upstream key", "error", sanitizeLogValue(err.Error()), "team_id", slacklog.ID(teamID), "caller_user_id", slacklog.ID(userID))
 		return false, err
 	}
 	// For a live key this DELETE always 403s → local-only degrade (by design, see

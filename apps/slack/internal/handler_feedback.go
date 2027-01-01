@@ -156,7 +156,7 @@ func (h *Handler) handleFeedbackSubmission(w http.ResponseWriter, payload *ViewS
 func (h *Handler) processFeedback(ctx context.Context, log *slog.Logger, meta *FeedbackModalMetadata, args *feedbackArgs) {
 	body, err := FeedbackMessage(meta, args.Type, args.Summary, args.Details)
 	if err != nil {
-		log.Error("feedback message render failed", "error", err, "feedback_type", sanitizeLogValue(args.Type))
+		log.Error("feedback message render failed", "error", sanitizeLogValue(err.Error()), "feedback_type", sanitizeLogValue(args.Type))
 		_ = h.postErrorResponse(log, meta.ResponseURL, "Couldn't send your feedback. Please try `/qurl feedback` again.", false)
 		return
 	}

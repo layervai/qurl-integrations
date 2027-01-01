@@ -22,3 +22,10 @@ func TestBlockActionIDsEscapeOnlyTheLogCopy(t *testing.T) {
 		t.Fatal("action IDs must be escaped only in the log copy")
 	}
 }
+
+func TestRequestIDAttrEscapesLineBreaks(t *testing.T) {
+	got := withRequestIDAttr("req\r\nentry", "status", 503)
+	if len(got) != 4 || got[0] != "request_id" || got[1] != `req\r\nentry` || got[2] != "status" || got[3] != 503 {
+		t.Fatalf("unexpected attributes: %#v", got)
+	}
+}

@@ -438,7 +438,7 @@ func (s *Store) BindWorkspace(ctx context.Context, m *WorkspaceMapping) error {
 			// Log the provider prefix (e.g. `auth0|`) — not the full sub —
 			// so on-call can confirm "yes, pre-pivot row" from CloudWatch
 			// without a DDB read. The prefix carries no per-user identifier.
-			slog.Warn("BindWorkspace: existing owner_id is shape-bad (pre-pivot Auth0 sub) — reclaiming row for caller (first-come-claims)", "team_id", m.TeamID, "new_owner", ownerID, "legacy_owner_prefix", LegacyOwnerPrefix(existingOwner), "legacy_owner_len", len(existingOwner))
+			slog.Warn("BindWorkspace: existing owner_id is shape-bad (pre-pivot Auth0 sub) — reclaiming row for caller (first-come-claims)", "team_id", slacklog.Value(m.TeamID), "new_owner", slacklog.Value(ownerID), "legacy_owner_prefix", LegacyOwnerPrefix(existingOwner), "legacy_owner_len", len(existingOwner))
 			// Preserve the orphaned row's original created_at so the reclaim
 			// keeps the one durable signal that this workspace predates the
 			// #510 migration (the comment on reclaimLegacyWorkspace explains
@@ -452,7 +452,7 @@ func (s *Store) BindWorkspace(ctx context.Context, m *WorkspaceMapping) error {
 			// through to AlreadyBound, the safe default), but log so the
 			// malformed row is grep-able rather than silently routing to the
 			// generic rebind-refused page.
-			slog.Warn("BindWorkspace: row exists but owner_id is empty — likely a manually edited row; refusing rebind (AlreadyBound)", "team_id", m.TeamID, "admin_count", len(readStringSet(check.Item, attrAdminSlackUserIDs)))
+			slog.Warn("BindWorkspace: row exists but owner_id is empty — likely a manually edited row; refusing rebind (AlreadyBound)", "team_id", slacklog.Value(m.TeamID), "admin_count", len(readStringSet(check.Item, attrAdminSlackUserIDs)))
 		}
 	}
 	// ErrCodeWorkspaceAlreadyBound fires for every non-owner rebind

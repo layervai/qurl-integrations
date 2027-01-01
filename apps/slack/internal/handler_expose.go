@@ -213,7 +213,7 @@ var (
 func (h *Handler) urlResourceSelectOptions(ctx context.Context, log *slog.Logger, teamID string) (options []map[string]any, userMsg string) {
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "protect url: API key lookup failed", "error", err, "team_id", sanitizeLogValue(teamID))
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "protect url: API key lookup failed", "error", sanitizeLogValue(err.Error()), "team_id", sanitizeLogValue(teamID))
 		if reply := policyMutationReply(err); reply != "" {
 			return nil, reply
 		}
@@ -521,7 +521,7 @@ func (h *Handler) createOrFindAndExposeURLResource(ctx context.Context, log *slo
 func (h *Handler) createOrFindAndExposeURLResourceResult(ctx context.Context, log *slog.Logger, teamID, channelID string, args *exposeURLCreateArgs, copyText exposeURLProtectionCopy) actionCoreResult {
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "protect url resource: API key lookup failed", "op", copyText.logOp, "error", err, "team_id", sanitizeLogValue(teamID))
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "protect url resource: API key lookup failed", "op", copyText.logOp, "error", sanitizeLogValue(err.Error()), "team_id", sanitizeLogValue(teamID))
 		if reply := policyMutationReply(err); reply != "" {
 			return newActionCoreResult(false, reply, reply)
 		}

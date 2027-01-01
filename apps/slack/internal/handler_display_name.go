@@ -326,7 +326,7 @@ func (h *Handler) resolveAndResetTunnelDisplayName(ctx context.Context, log *slo
 func (h *Handler) resolveTunnelByID(ctx context.Context, log *slog.Logger, teamID, channelID, id string) (c *client.Client, resource *client.Resource, userMsg string) {
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "display-name: failed to get API key", "error", err, "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id))
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "display-name: failed to get API key", "error", sanitizeLogValue(err.Error()), "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id))
 		return nil, nil, authErrorMessage(err, commandUser)
 	}
 	page, err := c.ListResources(ctx, client.ListResourcesInput{Slug: id})

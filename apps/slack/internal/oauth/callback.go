@@ -705,7 +705,7 @@ func replaceWorkspaceAPIKey(w http.ResponseWriter, cfg Config, accessToken, team
 	}
 	if err != nil {
 		slog.Error("oauth/callback explicit-mode key identity lookup failed",
-			"error", err, "team_id", slacklog.Value(teamID), "mode", string(mode))
+			"error", slacklog.Value(err.Error()), "team_id", slacklog.Value(teamID), "mode", string(mode))
 		renderOAuthErrorPage(w, http.StatusInternalServerError, "Couldn't update qURL key",
 			"qURL™ is connected to this Slack workspace, but the stored workspace key could not be read. Run /qurl setup <email> with --rotate or --repoint again in a few minutes. If it keeps failing, please contact your qURL administrator.")
 		return "", false
@@ -913,7 +913,7 @@ func reuseStoredWorkspaceKey(w http.ResponseWriter, cfg Config, teamID string) (
 	}
 	if err != nil {
 		slog.Error("oauth/callback existing workspace key lookup failed",
-			"error", err, "team_id", slacklog.Value(teamID))
+			"error", slacklog.Value(err.Error()), "team_id", slacklog.Value(teamID))
 		renderOAuthErrorPage(w, http.StatusInternalServerError, "Couldn't connect qURL",
 			"qURL™ is already connected to this Slack workspace, but the stored workspace key could not be read.",
 			"Run /qurl setup <email> again in a few minutes. If it keeps failing, please contact your qURL administrator.")
@@ -929,7 +929,7 @@ func reuseStoredWorkspaceKey(w http.ResponseWriter, cfg Config, teamID string) (
 			keyID, keyIDErr := cfg.Provider.APIKeyID(keyIDCtx, teamID)
 			if keyIDErr != nil && !errors.Is(keyIDErr, auth.ErrWorkspaceNotConfigured) {
 				slog.Error("oauth/callback invalid workspace key metadata lookup failed",
-					"error", keyIDErr, "team_id", slacklog.Value(teamID))
+					"error", slacklog.Value(keyIDErr.Error()), "team_id", slacklog.Value(teamID))
 				renderOAuthErrorPage(w, http.StatusInternalServerError, "Couldn't connect qURL",
 					"qURL™ is connected to this Slack workspace, but the stored workspace key metadata could not be read. Run /qurl setup <email> with --rotate or --repoint again in a few minutes. If it keeps failing, please contact your qURL administrator.")
 				return "", false, false

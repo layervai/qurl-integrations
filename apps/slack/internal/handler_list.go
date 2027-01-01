@@ -1148,7 +1148,7 @@ func (h *Handler) channelAliasesByResourceID(ctx context.Context, log *slog.Logg
 func mapListResourcesError(log *slog.Logger, teamID string, err error) string {
 	var apiErr *client.APIError
 	if errors.As(err, &apiErr) {
-		log.Warn(listResourcesFailedLogMessage, withRequestIDAttr(apiErr.RequestID, "error", err, "team_id", teamID, "status", apiErr.StatusCode, "code", apiErr.Code)...)
+		log.Warn(listResourcesFailedLogMessage, withRequestIDAttr(apiErr.RequestID, "error", sanitizeLogValue(err.Error()), "team_id", sanitizeLogValue(teamID), "status", apiErr.StatusCode, "code", sanitizeLogValue(apiErr.Code))...)
 		if apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden {
 			return authFailureMessage
 		}

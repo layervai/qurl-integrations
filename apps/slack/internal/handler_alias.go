@@ -407,7 +407,7 @@ func (h *Handler) resolveAndBindTunnelSlugAliasResult(ctx context.Context, log *
 		return newActionCoreResult(false, reply, reply)
 	}
 	if err != nil {
-		log.Error("setalias tunnel slug target resolution failed", "error", err, "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "alias", sanitizeLogValue(alias), "slug", sanitizeLogValue(slug))
+		log.Error("setalias tunnel slug target resolution failed", "error", sanitizeLogValue(err.Error()), "team_id", sanitizeLogValue(teamID), "channel_id", sanitizeLogValue(channelID), "alias", sanitizeLogValue(alias), "slug", sanitizeLogValue(slug))
 		if errors.Is(err, errTunnelSlugNotFound) {
 			return newActionCoreResult(false, fmt.Sprintf("qURL Connector `$%s` was not found. Run `/qurl-admin protect-connector %s` first, then retry this alias.", slug, slug), "qURL Connector was not found.")
 		}
