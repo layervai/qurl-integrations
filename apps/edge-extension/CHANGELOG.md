@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/layervai/qurl-integrations/compare/edge-extension-v1.3.0...edge-extension-v1.4.0) (2027-01-01)
+
+
+### Miscellaneous Chores
+
+* **edge-extension:** Synchronize browser-extensions versions
+
 ## [1.3.0](https://github.com/layervai/qurl-integrations/compare/edge-extension-v1.2.0...edge-extension-v1.3.0) (2027-01-01)
 
 

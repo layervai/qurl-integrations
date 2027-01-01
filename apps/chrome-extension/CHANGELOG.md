@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.4.0](https://github.com/layervai/qurl-integrations/compare/chrome-extension-v1.3.0...chrome-extension-v1.4.0) (2027-01-01)
+
+
+### Features
+
+* verify issued links before Discord, Teams and Gmail delivery ([#2231](https://github.com/layervai/qurl-integrations/issues/2231)) ([0eb5828](https://github.com/layervai/qurl-integrations/commit/0eb5828e8f6acf10a8032bbc9f423b2cb0b20d4b))
+
+
+### Bug Fixes
+
+* **chrome-extension:** correct late Gmail insertion status ([#1849](https://github.com/layervai/qurl-integrations/issues/1849)) ([e1544eb](https://github.com/layervai/qurl-integrations/commit/e1544eb5d38a0ad876c75defe51b00a0d88d7772))
+* **deps:** patch websocket dependencies and refresh integration libraries ([#2267](https://github.com/layervai/qurl-integrations/issues/2267)) ([3652849](https://github.com/layervai/qurl-integrations/commit/3652849a0a9c9739262a5d21adffe684ff1fe440)), closes [#2266](https://github.com/layervai/qurl-integrations/issues/2266) [#2265](https://github.com/layervai/qurl-integrations/issues/2265) [#2264](https://github.com/layervai/qurl-integrations/issues/2264) [#2263](https://github.com/layervai/qurl-integrations/issues/2263) [#2261](https://github.com/layervai/qurl-integrations/issues/2261) [#2260](https://github.com/layervai/qurl-integrations/issues/2260) [#2250](https://github.com/layervai/qurl-integrations/issues/2250) [#2243](https://github.com/layervai/qurl-integrations/issues/2243) [#2238](https://github.com/layervai/qurl-integrations/issues/2238) [#2236](https://github.com/layervai/qurl-integrations/issues/2236) [#2235](https://github.com/layervai/qurl-integrations/issues/2235) [#2234](https://github.com/layervai/qurl-integrations/issues/2234) [#2228](https://github.com/layervai/qurl-integrations/issues/2228) [#2226](https://github.com/layervai/qurl-integrations/issues/2226)
+
 ## [1.3.0](https://github.com/layervai/qurl-integrations/compare/chrome-extension-v1.2.0...chrome-extension-v1.3.0) (2027-01-01)
 
 ### Bug Fixes
