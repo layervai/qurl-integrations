@@ -52,6 +52,9 @@
   },
   "overrides": {
     "undici": "^6.29.0",
-    "lodash": "^4.17.21"
+    "lodash": "^4.17.21",
+    "glob": "15.0.14",
+    "minimatch": "11.0.26",
+    "@isaacs/nonrecursive-glob-match": "1.1.13"
   }
 }
