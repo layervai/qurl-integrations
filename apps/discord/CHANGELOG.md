@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.16](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.15...discord-v0.2.16) (2027-01-01)
+
+
+### Bug Fixes
+
+* **discord:** protect reclaim ledgers and smoke test files ([#2281](https://github.com/layervai/qurl-integrations/issues/2281)) ([62d5d45](https://github.com/layervai/qurl-integrations/commit/62d5d4590b8b92e451bd13a2a472885b0b0fd1c4))
+
 ## [0.2.15](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.14...discord-v0.2.15) (2027-01-01)
 
 
