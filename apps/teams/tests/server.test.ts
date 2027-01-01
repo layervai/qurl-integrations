@@ -77,12 +77,17 @@ describe('Teams OAuth routes', () => {
     }
   });
 
-  it('admits new clients when the window is full', async () => {
+  it('retains a recently active client when the window is full', async () => {
     const handler = routes().get('/oauth/qurl/start')!;
-    for (let i = 0; i <= 4096; i++) {
+    const hit = (address: string) => invoke(handler, { state: OPAQUE_STATE }, undefined, address);
+    await hit('192.0.2.1');
+    for (let i = 1; i < 4096; i++) {
       const result = await invoke(handler, { state: OPAQUE_STATE }, undefined, '2001:db8:' + i.toString(16) + '::1');
       expect(result.status).toBe(302);
     }
+    for (let i = 1; i < 120; i++) await hit('::ffff:192.0.2.1');
+    expect((await hit('192.0.2.2')).status).toBe(302);
+    expect((await hit('192.0.2.1')).status).toBe(429);
   });
 
   it.each(['start', 'callback'])('limits %s before state access and resets after a minute', async route => {

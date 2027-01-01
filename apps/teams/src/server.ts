@@ -372,7 +372,7 @@ export async function createProductionTeamsConfig(): Promise<TeamsProductionConf
   const expressApp = express();
   // TODO(upstream-contract): enable only behind a fixed, enforced proxy
   // chain that appends the actual source address at each hop.
-  const hops = optionalEnv('TEAMS_TRUSTED_PROXY_HOPS');
+  const hops = env('TEAMS_TRUSTED_PROXY_HOPS');
   if (!/^[0-9]$/.test(hops)) throw new Error('TEAMS_TRUSTED_PROXY_HOPS must be a single digit');
   expressApp.set('trust proxy', Number(hops));
   const configuredServiceUrl = process.env.TEAMS_SERVICE_URL?.trim();
