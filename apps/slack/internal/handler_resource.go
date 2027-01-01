@@ -330,7 +330,7 @@ func (h *Handler) exposeURLResourceInChannel(ctx context.Context, log *slog.Logg
 func (h *Handler) resolveURLResourceForExpose(ctx context.Context, log *slog.Logger, teamID string, args *resourceExposeArgs) (*client.Resource, error) {
 	c, err := h.authenticatedClient(ctx, teamID)
 	if err != nil {
-		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "resource protect: API key lookup failed", "error", err, "team_id", sanitizeLogValue(teamID))
+		log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "resource protect: API key lookup failed", "error", sanitizeLogValue(err.Error()), "team_id", sanitizeLogValue(teamID))
 		if reply := policyMutationReply(err); reply != "" {
 			return nil, &userError{msg: reply}
 		}

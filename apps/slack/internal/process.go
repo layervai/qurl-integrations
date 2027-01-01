@@ -181,7 +181,7 @@ func withRequestIDAttr(requestID string, attrs ...any) []any {
 		return attrs
 	}
 	out := make([]any, 0, len(attrs)+2)
-	out = append(out, "request_id", requestID)
+	out = append(out, "request_id", sanitizeLogValue(requestID))
 	return append(out, attrs...)
 }
 

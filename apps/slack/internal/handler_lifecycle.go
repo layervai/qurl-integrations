@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/layervai/qurl-integrations/apps/slack/internal/slackdata"
+	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
 	"github.com/layervai/qurl-integrations/shared/auth"
 )
 
@@ -330,7 +331,7 @@ func (h *Handler) handleLifecycleEvent(ctx context.Context, env *slackEventEnvel
 		// A failed handoff has no queue record to inspect. Keep only the signed
 		// partition identities and exact cutoff needed for operator reconciliation.
 		log.Error("lifecycle purge was not durably accepted", "cleanup_action_required", true,
-			"workspace_ids", workspaceIDs, "agent_state_only_workspace_ids", agentStateOnlyIDs,
+			"workspace_ids", slacklog.Values(workspaceIDs), "agent_state_only_workspace_ids", slacklog.Values(agentStateOnlyIDs),
 			"purge_cutoff", purgeCutoff.UTC().Format(time.RFC3339Nano))
 	}
 	return enqueueErr
