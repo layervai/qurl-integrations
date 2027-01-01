@@ -1,0 +1,49 @@
+name: Verify WinGet 4.18.0
+on:
+  push:
+    branches: [test/winget-4-18-0]
+permissions: {}
+jobs:
+  install:
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: amd64
+            digest: '8347fd8821eb90cc605003b03d71931d7ccdfc982c968ab374d38e75edb0d4b4'
+          - runner: windows-11-arm
+            arch: arm64
+            digest: 'a20dd44a2cbd2c4622ae6f6bea88adf4f84df0db5fae6056156f0f9fbc23f5a9'
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Check App Installer and clean machine
+        shell: pwsh
+        run: |
+          if (Get-Command qurl -ErrorAction SilentlyContinue) { throw 'qurl already installed' }
+          if (!(Get-Command winget -ErrorAction SilentlyContinue)) {
+            Install-Module Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force
+            Repair-WinGetPackageManager -Force -Latest
+          }
+          winget --version
+      - name: Install from public community source
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          winget show --id LayerV.Qurl --exact --source winget --versions --accept-source-agreements --disable-interactivity
+          winget install --id LayerV.Qurl --exact --source winget --version 4.18.0 --accept-source-agreements --disable-interactivity
+      - name: Check registered version, command and installed executable
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          winget list --id LayerV.Qurl --exact --source winget --disable-interactivity
+          $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
+          $exe = (Get-Command qurl.exe -CommandType Application).Source
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+          Write-Host "$exe $hash"
+          if ($hash -ne '${{ matrix.digest }}') { throw 'Unexpected executable digest' }
+          $version = qurl version
+          Write-Host $version
+          if ($version -notmatch '^qurl version v?4\.18\.0 \(windows/${{ matrix.arch }}\)$') { throw 'Wrong version or architecture' }
+          qurl --help | Select-Object -First 6
