@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.11](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.10...slack-v0.6.11) (2027-01-01)
+
+
+### Bug Fixes
+
+* **slack:** escape errors and request IDs in operational logs ([#2282](https://github.com/layervai/qurl-integrations/issues/2282)) ([635a39d](https://github.com/layervai/qurl-integrations/commit/635a39d5b8c3db69b0d122d14ceeff4fd0f850ec))
+
 ## [0.6.10](https://github.com/layervai/qurl-integrations/compare/slack-v0.6.9...slack-v0.6.10) (2027-01-01)
 
 
