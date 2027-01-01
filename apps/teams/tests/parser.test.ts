@@ -16,8 +16,13 @@ describe('Teams command parser', () => {
     expect(parseCommand('/qurl set-display-name "my docs"   New  name')).toMatchObject({
       resource: 'my docs', text: 'New  name',
     });
-    expect(() => parseCommand('set-display-name "unfinished')).toThrow('unterminated quoted value');
+    expect(() => parseCommand('set-display-name "unfinished resource name')).toThrow('unterminated quoted value');
     expect(() => parseCommand('set-display-name docs')).toThrow('display name is required');
+  });
+
+  it('handles long resource names with adjacent quoted sections', () => {
+    const resource = '"ab"'.repeat(10000);
+    expect(() => parseCommand(`set-display-name ${resource}`)).toThrow('display name is required');
   });
 
   it('preserves embedded and lone quotes in display names', () => {

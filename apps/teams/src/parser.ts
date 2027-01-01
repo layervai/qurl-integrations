@@ -56,7 +56,7 @@ function alias(value: string): string {
   return result;
 }
 
-// Only the resource uses quoting rules. Leave the display name verbatim.
+// As in Slack, only the resource uses quoting rules. Leave the display name verbatim.
 function commandTokens(raw: string): string[] {
   const prefix = /^(?:\/?qurl(?:-admin)?\s+)?set-display-name\s+/i.exec(raw);
   if (!prefix) return tokenize(raw);
