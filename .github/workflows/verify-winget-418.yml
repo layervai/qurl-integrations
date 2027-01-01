@@ -27,21 +27,18 @@ jobs:
             Repair-WinGetPackageManager -Force -Latest
           }
           winget --version
-      - name: Install from submitted manifest
+      - name: Install from public community source
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          mkdir manifests
-          [IO.File]::WriteAllBytes("$PWD/manifests/LayerV.Qurl.yaml", [Convert]::FromBase64String('IyB5YW1sLWxhbmd1YWdlLXNlcnZlcjogJHNjaGVtYT1odHRwczovL2FrYS5tcy93aW5nZXQtbWFuaWZlc3QudmVyc2lvbi4xLjEyLjAuc2NoZW1hLmpzb24KClBhY2thZ2VJZGVudGlmaWVyOiBMYXllclYuUXVybApQYWNrYWdlVmVyc2lvbjogNC4xOC4wCkRlZmF1bHRMb2NhbGU6IGVuLVVTCk1hbmlmZXN0VHlwZTogdmVyc2lvbgpNYW5pZmVzdFZlcnNpb246IDEuMTIuMAo='))
-          [IO.File]::WriteAllBytes("$PWD/manifests/LayerV.Qurl.installer.yaml", [Convert]::FromBase64String('IyB5YW1sLWxhbmd1YWdlLXNlcnZlcjogJHNjaGVtYT1odHRwczovL2FrYS5tcy93aW5nZXQtbWFuaWZlc3QuaW5zdGFsbGVyLjEuMTIuMC5zY2hlbWEuanNvbgoKUGFja2FnZUlkZW50aWZpZXI6IExheWVyVi5RdXJsClBhY2thZ2VWZXJzaW9uOiA0LjE4LjAKSW5zdGFsbGVyVHlwZTogemlwCk5lc3RlZEluc3RhbGxlclR5cGU6IHBvcnRhYmxlCk5lc3RlZEluc3RhbGxlckZpbGVzOgotIFJlbGF0aXZlRmlsZVBhdGg6IHF1cmwuZXhlCiAgUG9ydGFibGVDb21tYW5kQWxpYXM6IHF1cmwKSW5zdGFsbGVyczoKLSBBcmNoaXRlY3R1cmU6IHg2NAogIEluc3RhbGxlclVybDogaHR0cHM6Ly9naXRodWIuY29tL2xheWVydmFpL3F1cmwtaW50ZWdyYXRpb25zL3JlbGVhc2VzL2Rvd25sb2FkL3Y0LjE4LjAvcXVybF80LjE4LjBfd2luZG93c19hbWQ2NC56aXAKICBJbnN0YWxsZXJTaGEyNTY6IDIzMzVGRjU2Q0MyODI3MjdDQTA4NUU5MTg0MjRBQTEzNjE2N0Q1Rjg0NTgwMzYyRjc0MDRERTFEMjZFQUI3QjMKLSBBcmNoaXRlY3R1cmU6IGFybTY0CiAgSW5zdGFsbGVyVXJsOiBodHRwczovL2dpdGh1Yi5jb20vbGF5ZXJ2YWkvcXVybC1pbnRlZ3JhdGlvbnMvcmVsZWFzZXMvZG93bmxvYWQvdjQuMTguMC9xdXJsXzQuMTguMF93aW5kb3dzX2FybTY0LnppcAogIEluc3RhbGxlclNoYTI1NjogREQzQzg0NDNCRTBDQjA1MDQxOEI5M0Q3ODY4MDkzNzRCOTk3RTcxMDZCQ0Y4RUQ0QTM2OEU3NDMzMUExMDI4RApNYW5pZmVzdFR5cGU6IGluc3RhbGxlcgpNYW5pZmVzdFZlcnNpb246IDEuMTIuMAo='))
-          [IO.File]::WriteAllBytes("$PWD/manifests/LayerV.Qurl.locale.en-US.yaml", [Convert]::FromBase64String('IyB5YW1sLWxhbmd1YWdlLXNlcnZlcjogJHNjaGVtYT1odHRwczovL2FrYS5tcy93aW5nZXQtbWFuaWZlc3QuZGVmYXVsdExvY2FsZS4xLjEyLjAuc2NoZW1hLmpzb24KClBhY2thZ2VJZGVudGlmaWVyOiBMYXllclYuUXVybApQYWNrYWdlVmVyc2lvbjogNC4xOC4wClBhY2thZ2VMb2NhbGU6IGVuLVVTClB1Ymxpc2hlcjogTGF5ZXJWClB1Ymxpc2hlclVybDogaHR0cHM6Ly9sYXllcnYuYWkvClByaXZhY3lVcmw6IGh0dHBzOi8vbGF5ZXJ2LmFpL3ByaXZhY3kvClBhY2thZ2VOYW1lOiBRdXJsClBhY2thZ2VVcmw6IGh0dHBzOi8vbGF5ZXJ2LmFpL3F1cmwvCkxpY2Vuc2U6IE1JVCBMaWNlbnNlCkxpY2Vuc2VVcmw6IGh0dHBzOi8vZ2l0aHViLmNvbS9sYXllcnZhaS9xdXJsLWludGVncmF0aW9ucy9ibG9iL3Y0LjE4LjAvTElDRU5TRQpTaG9ydERlc2NyaXB0aW9uOiBTaGFyZSBsb2NhbCBhcHBzIGFuZCBmaWxlcyBwcml2YXRlbHkgd2l0aCBzaW5nbGUtdXNlLCBpZGVudGl0eS1ib3VuZCBsaW5rcy4KRGVzY3JpcHRpb246IFRoZSBxVVJMIGNvbW1hbmQtbGluZSB0b29sIHNoYXJlcyBsb2NhbCB3ZWIgYXBwcywgcHJpdmF0ZSBBUElzIGFuZCBmaWxlcyB0aHJvdWdoIGV4cGlyaW5nIGFjY2VzcyBsaW5rcy4gSXQgcmVsaWVzIG9uIExheWVyVidzIG9ubGluZSBzZXJ2aWNlLCBjb25uZWN0aW5nIG91dGJvdW5kIHRvIExheWVyViB0byBwdWJsaXNoIHJlc291cmNlcyBhbmQgaXNzdWUgbGlua3MsIHNvIGFuIGludGVybmV0IGNvbm5lY3Rpb24gaXMgcmVxdWlyZWQuCk1hbmlmZXN0VHlwZTogZGVmYXVsdExvY2FsZQpNYW5pZmVzdFZlcnNpb246IDEuMTIuMAo='))
-          winget settings --enable LocalManifestFiles
-          winget install --manifest manifests --accept-source-agreements --disable-interactivity
+          winget source update --name winget
+          winget show --id LayerV.Qurl --exact --source winget --versions --accept-source-agreements --disable-interactivity
+          winget install --id LayerV.Qurl --exact --source winget --version 4.18.0 --accept-source-agreements --disable-interactivity
       - name: Check registered version, command and installed executable
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          winget list --name Qurl --source winget --disable-interactivity
+          winget list --id LayerV.Qurl --exact --source winget --disable-interactivity
           $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
           $exe = (Get-Command qurl.exe -CommandType Application).Source
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
