@@ -269,3 +269,23 @@ func decodeInteractionLogLine(t *testing.T, line []byte) map[string]any {
 	}
 	return fields
 }
+
+func TestSubmissionLogEscapesLineBreaks(t *testing.T) {
+	t.Parallel()
+	payload := testViewSubmission(map[string]map[string]interactionStateValue{
+		"unknown\r\nkey":       {},
+		tunnelInstallBlockSlug: {tunnelInstallActionSlug: {Value: "first\nsecond"}},
+	})
+	payload.View.CallbackID = "callback\r\nforged"
+	var buf bytes.Buffer
+	LogViewSubmission(slog.New(slog.NewJSONHandler(&buf, nil)), payload)
+	fields := decodeInteractionLogLine(t, buf.Bytes())
+	state := fields["state_values"].(map[string]any)
+	if fields["callback_id"] != `callback\r\nforged` || state[`unknown\r\nkey`] != `<redacted: unknown\r\nkey>` ||
+		state[tunnelInstallBlockSlug].(map[string]any)[tunnelInstallActionSlug] != `first\nsecond` {
+		t.Fatal("unescaped diagnostic field")
+	}
+	if payload.View.CallbackID != "callback\r\nforged" {
+		t.Fatal("log changed the payload")
+	}
+}
