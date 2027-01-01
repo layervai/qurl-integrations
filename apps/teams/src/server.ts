@@ -90,13 +90,38 @@ function logOAuthFailure(logger: Logger | undefined, message: string, error: unk
   logger?.[expected ? 'warn' : 'error'](message, { error });
 }
 
+// Use the socket peer. Neither a query value nor a forwarded header can
+// create new buckets. Ingress still enforces per-client limits across replicas.
+function oauthRateLimit() {
+  const counts = new Map<string, number>();
+  let reset = Date.now() + 60_000;
+  return (request: Request, response: ServerResponse): boolean => {
+    const now = Date.now();
+    if (now >= reset) {
+      counts.clear();
+      reset = now + 60_000;
+    }
+    const peer = request.socket.remoteAddress ?? 'unknown';
+    const count = counts.get(peer) ?? 0;
+    if (count >= 120 || (count === 0 && counts.size >= 4096)) {
+      response.setHeader('Retry-After', String(Math.ceil((reset - now) / 1000)));
+      html(response, 429, 'Too many requests', 'Wait a minute and try again.');
+      return false;
+    }
+    counts.set(peer, count + 1);
+    return true;
+  };
+}
+
 export function installOAuthRoutes(options: TeamsServerOptions): void {
   const { expressApp } = options;
   expressApp.get('/health', (_request, response) => {
     response.status(200).type('application/json').set('Cache-Control', 'no-store').send({ ok: true });
   });
 
+  const startAllowed = oauthRateLimit();
   expressApp.get('/oauth/qurl/start', async (request, response) => {
+    if (!startAllowed(request, response)) return;
     try {
       const state = request.query.state;
       if (typeof state !== 'string') throw new OAuthCoreError('INVALID_STATE', 'Invalid setup link.');
@@ -117,7 +142,9 @@ export function installOAuthRoutes(options: TeamsServerOptions): void {
     }
   });
 
+  const callbackAllowed = oauthRateLimit();
   expressApp.get('/oauth/qurl/callback', async (request, response) => {
+    if (!callbackAllowed(request, response)) return;
     let status = 400;
     let title = 'qURL setup failed';
     let message = 'The qURL setup could not be completed. Return to Teams and run setup again.';

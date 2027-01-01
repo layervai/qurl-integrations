@@ -317,13 +317,12 @@ or retry.
   before binding. These rows have no TTL, and never-bound tenants cannot use
   normal owner-authorized uninstall cleanup. Choose a retention/deletion policy
   before activation.
-- The OAuth routes (`/oauth/qurl/start`, `/oauth/qurl/callback`) carry no
-  application-level rate limit. They are unauthenticated public entrypoints and
-  each request performs one DynamoDB operation, so the ingress in front of this
-  service is expected to provide that limit. The `qurl-teams-ddb` module already
-  provisions an `operation-receipts` table with a `receipt_rate_key` sort key
-  and TTL, which is where an application-level limiter would keep its counters
-  if the ingress-level control turns out not to be enough.
+- Each OAuth route allows 120 requests per socket peer per minute per
+  process before state access. Each window tracks at most 4096 peers.
+  Additional peers receive HTTP 429 until the next window. Start and callback
+  use separate counters. Clients behind one proxy share its budget. Keep
+  per-client limits at ingress across replicas and check proxy capacity
+  before activation.
 
 ## Deployment
 

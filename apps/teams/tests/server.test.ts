@@ -52,7 +52,7 @@ function routes(input: {
   return registered;
 }
 
-async function invoke(handler: RouteHandler, query: Record<string, string>, cookie?: string): Promise<{ readonly status?: number; readonly headers: Map<string, string>; readonly body: string; readonly redirect?: string }> {
+async function invoke(handler: RouteHandler, query: Record<string, string>, cookie?: string, remoteAddress = '127.0.0.1'): Promise<{ readonly status?: number; readonly headers: Map<string, string>; readonly body: string; readonly redirect?: string }> {
   const headers = new Map<string, string>();
   let status: number | undefined;
   let body = '';
@@ -64,11 +64,32 @@ async function invoke(handler: RouteHandler, query: Record<string, string>, cook
     status: (value: number) => ({ type: () => ({ set: () => ({ send: (payload: unknown) => { status = value; body = JSON.stringify(payload); } }) }) }),
     set: (name: string, value: string) => ({ redirect: (redirectStatus: number, url: string) => { headers.set(name, value); status = redirectStatus; redirect = url; } }),
   };
-  await handler({ query, header: (name: string) => name === 'cookie' ? cookie : undefined } as unknown as Request, response as unknown as ServerResponse & never);
+  await handler({ socket: { remoteAddress }, query, header: (name: string) => name === 'cookie' ? cookie : undefined } as unknown as Request, response as unknown as ServerResponse & never);
   return { ...(status === undefined ? {} : { status }), headers, body, ...(redirect ? { redirect } : {}) };
 }
 
 describe('Teams OAuth routes', () => {
+  it.each(['start', 'callback'])('limits %s before state access and resets after a minute', async route => {
+    const registered = routes();
+    const handler = registered.get('/oauth/qurl/' + route)!;
+    const query = { state: OPAQUE_STATE, code: 'code' };
+    for (let i = 0; i < 120; i++) {
+      expect((await invoke(handler, query)).status).toBe(route === 'start' ? 302 : 200);
+    }
+    const blocked = await invoke(handler, { state: 'different' });
+    expect(blocked.status).toBe(429);
+    expect(Number(blocked.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(blocked.headers.has('Set-Cookie')).toBe(false);
+    expect((await invoke(handler, query, undefined, '127.0.0.2')).status).not.toBe(429);
+    expect((await invoke(registered.get('/health')!, {})).status).toBe(200);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    try {
+      expect((await invoke(handler, query)).status).not.toBe(429);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it.each(['start', 'callback'])('logs ordinary %s rejections as warnings while preserving dependency errors', async route => {
     const cases = [
       [new OAuthCoreError('INVALID_STATE', 'Invalid state.'), 'warn'],
