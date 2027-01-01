@@ -1,5 +1,4 @@
-
-const crypto = require('crypto');
+const deliveryHeaders = require('./helpers/delivery-headers');
 
 jest.mock('../src/discord', () => ({
   assignContributorRole: jest.fn(),
@@ -34,10 +33,6 @@ const request = require('supertest');
 const { app } = require('../src/server');
 const subs = require('../src/webhook-subscriptions');
 
-function qurlServiceSign(rawBody, secret) {
-  return crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
-}
-
 function buildPayload({ ownerId }) {
   return {
     id: 'evt_seam_1',
@@ -70,12 +65,12 @@ describe('webhook-subscriptions → receiver integration (seam contract)', () =>
 
     const payload = buildPayload({ ownerId: 'usr_integration' });
     const raw = JSON.stringify(payload);
-    const sig = qurlServiceSign(raw, 'sec_integration');
+    const headers = deliveryHeaders(raw, 'sec_integration');
 
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', sig)
+      .set(headers)
       .send(raw);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'recorded' });
@@ -95,12 +90,12 @@ describe('webhook-subscriptions → receiver integration (seam contract)', () =>
 
     const payload = buildPayload({ ownerId: 'usr_unknown' });
     const raw = JSON.stringify(payload);
-    const sig = qurlServiceSign(raw, 'sec_known');
+    const headers = deliveryHeaders(raw, 'sec_known');
 
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', sig)
+      .set(headers)
       .send(raw);
     expect(res.status).toBe(503);
   });
@@ -120,12 +115,12 @@ describe('webhook-subscriptions → receiver integration (seam contract)', () =>
 
     const payload = buildPayload({ ownerId: 'usr_unknown' });
     const raw = JSON.stringify(payload);
-    const sig = qurlServiceSign(raw, 'sec_known');
+    const headers = deliveryHeaders(raw, 'sec_known');
 
     const res = await request(app)
       .post('/webhooks/qurl')
       .set('Content-Type', 'application/json')
-      .set('QURL-Signature', sig)
+      .set(headers)
       .send(raw);
     expect(res.status).toBe(401);
   });

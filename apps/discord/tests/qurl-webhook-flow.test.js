@@ -1,5 +1,4 @@
-
-const crypto = require('crypto');
+const deliveryHeaders = require('./helpers/delivery-headers');
 
 jest.mock('../src/discord', () => ({
   assignContributorRole: jest.fn(),
@@ -65,10 +64,6 @@ const { app } = require('../src/server');
 const { _test } = require('../src/commands');
 const { monitorLinkStatus, activeMonitors } = _test;
 
-function qurlServiceSign(rawBody, secret) {
-  return crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
-}
-
 function buildQurlAccessedPayload({ id, qurlId, resourceId, accessCount, consumed }) {
   return {
     id,
@@ -82,11 +77,11 @@ function buildQurlAccessedPayload({ id, qurlId, resourceId, accessCount, consume
 
 async function deliverWebhook(payload) {
   const raw = JSON.stringify(payload);
-  const sig = qurlServiceSign(raw, process.env.QURL_WEBHOOK_SECRET);
+  const headers = deliveryHeaders(raw, process.env.QURL_WEBHOOK_SECRET);
   return request(app)
     .post('/webhooks/qurl')
     .set('Content-Type', 'application/json')
-    .set('QURL-Signature', sig)
+    .set(headers)
     .send(raw);
 }
 

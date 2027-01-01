@@ -1,7 +1,8 @@
 // qURL webhook receiver — POST /webhooks/qurl
 //
 // Wire contract (qurl-service/internal/domain/webhook.go::WebhookEvent +
-// SignPayload):
+// SignPayload + SignDeliveryAttempt):
+//   QURL-Timestamp is Unix seconds for this attempt, signed by QURL-Signature-V2.
 //   header  `QURL-Signature`  bare hex HMAC-SHA256 (NO `sha256=` prefix —
 //                             that's GitHub's shape)
 //   body    {id, type, data:{qurl_id, resource_id, access_count, consumed},
@@ -71,6 +72,7 @@ const unknownOwnerIpLimiter = createBadSigLimiter({ max: 1500, windowMs: 60_000 
 // downstream switch.
 const VERIFY_RESULTS = Object.freeze({
   OK: 'ok',
+  REPLAY: 'replay',
   RAW_BODY_MISSING: 'raw_body_missing',         // middleware bug; should never happen
   SIG_HEADER_MISSING: 'sig_header_missing',
   SIG_HEADER_MALFORMED: 'sig_header_malformed',
@@ -145,6 +147,20 @@ function verifyAndResolve(req) {
 
   if (!verifyHmacSha256(req.rawBody, secret, signature)) {
     return { result: VERIFY_RESULTS.SIG_INVALID, ownerId };
+  }
+  // Sign each retry independently. The event time in the body can be old.
+  const timestamp = req.headers['qurl-timestamp'];
+  const attempt = req.headers['qurl-signature-v2'];
+  if (typeof timestamp !== 'string' || !/^[1-9][0-9]{9}$/.test(timestamp)
+      || typeof attempt !== 'string' || !SIGNATURE_PATTERN.test(attempt)) {
+    return { result: VERIFY_RESULTS.REPLAY, ownerId };
+  }
+  const signed = Buffer.concat([Buffer.from(`v2.${timestamp}.`), req.rawBody]);
+  if (!verifyHmacSha256(signed, secret, attempt)) {
+    return { result: VERIFY_RESULTS.SIG_INVALID, ownerId };
+  }
+  if (Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300) {
+    return { result: VERIFY_RESULTS.REPLAY, ownerId };
   }
   return { result: VERIFY_RESULTS.OK, ownerId, body };
 }
@@ -1023,6 +1039,7 @@ router.post('/qurl', async (req, res) => {
   // threat model.
   if (result !== VERIFY_RESULTS.OK) {
     const isHmacFailure = result === VERIFY_RESULTS.SIG_INVALID
+      || result === VERIFY_RESULTS.REPLAY
       || result === VERIFY_RESULTS.SIG_HEADER_MISSING
       || result === VERIFY_RESULTS.SIG_HEADER_MALFORMED;
     const isUnknownOwner = result === VERIFY_RESULTS.OWNER_UNKNOWN
@@ -1044,7 +1061,9 @@ router.post('/qurl', async (req, res) => {
     // unknown-owner dashboard line); SIG_* are HMAC-failure signal.
     const auditEvent = isUnknownOwner
       ? AUDIT_EVENTS.QURL_WEBHOOK_CACHE_MISS_UNKNOWN_OWNER
-      : AUDIT_EVENTS.QURL_WEBHOOK_SIGNATURE_INVALID;
+      : result === VERIFY_RESULTS.REPLAY
+        ? AUDIT_EVENTS.QURL_WEBHOOK_REPLAY_REJECTED
+        : AUDIT_EVENTS.QURL_WEBHOOK_SIGNATURE_INVALID;
     // Truncate + strip non-printables on the attacker-controlled
     // ownerId before logging. Mega-string blows up log volume; control
     // chars (\n, \r, escape sequences) confuse line-oriented log
@@ -1068,14 +1087,6 @@ router.post('/qurl', async (req, res) => {
     logger.warn('qURL webhook missing or non-string body.id (per-event replay key)');
     return res.status(200).json({ status: 'invalid-payload' });
   }
-
-  // TODO(freshness): the signature pins payload integrity but not
-  // freshness. A captured event with a never-seen `id` and a
-  // sufficiently-advanced access_count would still be accepted long
-  // after capture. qurl-service includes a signed `timestamp` field;
-  // adding a `now() - body.timestamp > N` rejection would close the
-  // replay window. Out of scope for this PR (qurl-service is the only
-  // valid emitter today).
 
   if (eventType === QURL_WEBHOOK_EVENTS.EXPIRED) {
     return handleQurlExpired(req, res, { data, eventId });

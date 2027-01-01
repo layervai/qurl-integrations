@@ -1,5 +1,4 @@
-
-const crypto = require('crypto');
+const deliveryHeaders = require('./helpers/delivery-headers');
 
 jest.mock('../src/discord', () => ({
   assignContributorRole: jest.fn(),
@@ -65,10 +64,6 @@ process.env.BASE_URL = 'http://localhost:3000';
 const request = require('supertest');
 const { app } = require('../src/server');
 
-function signBody(rawJson, secret = 'test-qurl-secret') {
-  return crypto.createHmac('sha256', secret).update(rawJson).digest('hex');
-}
-
 const QURL_ID = 'q_aaaaaaaaaa1';
 const RESOURCE_ID = 'r_111';
 const SEND_ID = 'snd-1';
@@ -105,7 +100,7 @@ function signedRequest(payload) {
   return request(app)
     .post('/webhooks/qurl')
     .set('Content-Type', 'application/json')
-    .set('QURL-Signature', signBody(raw))
+    .set(deliveryHeaders(raw))
     .send(raw);
 }
 
