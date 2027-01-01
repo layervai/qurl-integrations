@@ -90,13 +90,45 @@ function logOAuthFailure(logger: Logger | undefined, message: string, error: unk
   logger?.[expected ? 'warn' : 'error'](message, { error });
 }
 
+// Bound per-route memory and rate. Fixed windows allow bursts across the
+// boundary. Ingress must still enforce per-client limits across replicas.
+const WINDOW_MS = 60_000;
+const MAX_CLIENTS = 4096;
+const MAX_REQUESTS = 120;
+function oauthRateLimit() {
+  const counts = new Map<string, number>();
+  let reset = Date.now() + WINDOW_MS;
+  return (request: Request, response: ServerResponse): boolean => {
+    const now = Date.now();
+    if (now >= reset) {
+      counts.clear();
+      reset = now + WINDOW_MS;
+    }
+    const peer = request.ip ?? 'unknown';
+    const count = counts.get(peer) ?? 0;
+    if (count >= MAX_REQUESTS) {
+      response.setHeader('Retry-After', String(Math.ceil((reset - now) / 1000)));
+      html(response, 429, 'Too many requests', 'Wait a minute and try again.');
+      return false;
+    }
+    if (!count && counts.size >= MAX_CLIENTS) {
+      const oldest = counts.keys().next();
+      if (!oldest.done) counts.delete(oldest.value);
+    }
+    counts.set(peer, count + 1);
+    return true;
+  };
+}
+
 export function installOAuthRoutes(options: TeamsServerOptions): void {
   const { expressApp } = options;
   expressApp.get('/health', (_request, response) => {
     response.status(200).type('application/json').set('Cache-Control', 'no-store').send({ ok: true });
   });
 
+  const startAllowed = oauthRateLimit();
   expressApp.get('/oauth/qurl/start', async (request, response) => {
+    if (!startAllowed(request, response)) return;
     try {
       const state = request.query.state;
       if (typeof state !== 'string') throw new OAuthCoreError('INVALID_STATE', 'Invalid setup link.');
@@ -117,7 +149,9 @@ export function installOAuthRoutes(options: TeamsServerOptions): void {
     }
   });
 
+  const callbackAllowed = oauthRateLimit();
   expressApp.get('/oauth/qurl/callback', async (request, response) => {
+    if (!callbackAllowed(request, response)) return;
     let status = 400;
     let title = 'qURL setup failed';
     let message = 'The qURL setup could not be completed. Return to Teams and run setup again.';
@@ -331,6 +365,11 @@ export async function createProductionTeamsConfig(): Promise<TeamsProductionConf
   const binder = new HttpProviderBinder({ endpoint: qurlEndpoint, data, logger });
   const callback = new OAuthCallbackCore({ state: oauthState, tokenClient, idTokenVerifier: verifier, providerBinder: binder, logger });
   const expressApp = express();
+  // TODO(upstream-contract): enable only behind a fixed, enforced proxy
+  // chain that appends the actual source address at each hop.
+  const hops = process.env.TEAMS_TRUSTED_PROXY_HOPS?.trim() || '0';
+  if (!/^[0-9]$/.test(hops)) throw new Error('TEAMS_TRUSTED_PROXY_HOPS must be a single digit');
+  expressApp.set('trust proxy', Number(hops));
   const configuredServiceUrl = process.env.TEAMS_SERVICE_URL?.trim();
   const serviceUrl = configuredServiceUrl ? validateTeamsServiceUrl(configuredServiceUrl) : undefined;
   const app = new App({
