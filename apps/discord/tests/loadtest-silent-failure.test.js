@@ -1096,7 +1096,7 @@ describe('loadtest script — static checks on call sites no test can reach', ()
     { writer: 'openLedger', primitive: 'openSync' },
     { writer: 'pruneLedger', primitive: 'ftruncateSync' },
     { writer: 'recordResource', primitive: 'appendFileSync' },
-    { writer: 'pruneLedger', primitive: 'writeFileSync' },
+    { writer: 'pruneLedger', primitive: 'writeSync' },
   ];
 
   const LEDGER_TARGET = /^(?:LEDGER_PATH|ledgerPath)$/;

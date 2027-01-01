@@ -136,6 +136,7 @@
  */
 
 const fs = require('fs');
+const { randomUUID } = require('node:crypto');
 const os = require('os');
 const path = require('path');
 
@@ -876,7 +877,7 @@ const TEST_LOCATION_URL = 'https://www.google.com/maps/place/?q=place_id:ChIJLU7
 // in a world-writable /tmp can be pre-created as a symlink, and appendFileSync
 // follows symlinks. The contents are only resource ids, but the write
 // primitive is real.
-const DEFAULT_LEDGER_PATH = path.join(os.tmpdir(), `loadtest-ledger-${require("node:crypto").randomUUID()}.jsonl`);
+const DEFAULT_LEDGER_PATH = path.join(os.tmpdir(), `loadtest-ledger-${randomUUID()}.jsonl`);
 const { ledgerPath: LEDGER_PATH } = resolveLedgerArg(args, DEFAULT_LEDGER_PATH);
 
 // Validate the opened object, not a path that can be replaced after stat.
@@ -886,7 +887,8 @@ function openLedger(ledgerPath, flags) {
   const fd = fs.openSync(ledgerPath, flags | O_NOFOLLOW | O_NONBLOCK, 0o600);
   try {
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1) throw Object.assign(new Error('Expected a regular ledger without links'), { code: 'INVALID_LEDGER' });
+    if (stat.isDirectory()) throw Object.assign(new Error('Ledger is a directory'), { code: 'EISDIR' });
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error(`Refusing non-regular or linked ledger: ${ledgerPath}`);
     return fd;
   } catch (error) {
     fs.closeSync(fd);
@@ -1033,7 +1035,7 @@ function readLedger(ledgerPath, quiet = false) {
   try {
     text = ledgerText(ledgerPath);
   } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'INVALID_LEDGER') return null;
+    if (error.code === 'ENOENT' || error.code === 'EISDIR') return null;
     throw error;
   }
   const ids = [];
@@ -1069,7 +1071,7 @@ function ledgerEndpoints(ledgerPath) {
   try {
     text = ledgerText(ledgerPath);
   } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'INVALID_LEDGER') return endpoints;
+    if (error.code === 'ENOENT' || error.code === 'EISDIR') return endpoints;
     throw error;
   }
   for (const line of text.split('\n')) {
@@ -1100,23 +1102,30 @@ function ledgerEndpoints(ledgerPath) {
 // that class of loss impossible rather than merely fixed once.
 function pruneLedger(ledgerPath, remainingIds) {
   try {
-    const kept = [];
-    const seen = new Set();
-    for (const line of ledgerText(ledgerPath).split('\n')) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const { resource_id: id } = JSON.parse(trimmed);
-        if (id && remainingIds.has(id) && !seen.has(id)) {
-          seen.add(id);
-          kept.push(trimmed);
-        }
-      } catch { /* torn line: carries no id, so there is nothing to keep */ }
-    }
-    const fd = openLedger(ledgerPath, fs.constants.O_WRONLY);
+    const fd = openLedger(ledgerPath, fs.constants.O_RDWR);
     try {
-      fs.ftruncateSync(fd);
-      fs.writeFileSync(fd, kept.length ? `${kept.join('\n')}\n` : '');
+      const kept = [];
+      const seen = new Set();
+      for (const line of fs.readFileSync(fd, 'utf8').split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const { resource_id: id } = JSON.parse(trimmed);
+          if (id && remainingIds.has(id) && !seen.has(id)) {
+            seen.add(id);
+            kept.push(trimmed);
+          }
+        } catch { /* torn line: carries no id, so there is nothing to keep */ }
+      }
+      const body = Buffer.from(kept.length ? `${kept.join('\n')}\n` : '');
+      // The read advanced the descriptor. Write at explicit offsets and
+      // truncate only after all remaining entries are on the same file.
+      for (let offset = 0; offset < body.length;) {
+        const written = fs.writeSync(fd, body, offset, body.length - offset, offset);
+        if (!written) throw new Error('Ledger write made no progress');
+        offset += written;
+      }
+      fs.ftruncateSync(fd, body.length);
     } finally {
       fs.closeSync(fd);
     }
@@ -2491,7 +2500,7 @@ async function main() {
 // tests/loadtest-reclaim.test.js.
 if (require.main === module) {
   main().catch(async (e) => {
-    console.error('Fatal:', e);
+    console.error('FATAL:', e.message);
     // The run may already have created resources before falling over. Reclaim
     // them rather than leave them on a shared tenancy.
     try {
