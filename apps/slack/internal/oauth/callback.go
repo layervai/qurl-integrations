@@ -1,8 +1,6 @@
 package oauth
 
 import (
-	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
-
 	"context"
 	"crypto/hmac"
 	"encoding/json"
@@ -19,6 +17,8 @@ import (
 
 	"github.com/layervai/qurl-integrations/apps/slack/internal/slackaudit"
 	"github.com/layervai/qurl-integrations/shared/auth"
+
+	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
 )
 
 const (
@@ -835,7 +835,7 @@ func replaceWorkspaceAPIKey(w http.ResponseWriter, cfg Config, accessToken, team
 	}
 	if err := validateIdempotencyKey(replacementIdempotencyKey(teamID, keyID)); err != nil {
 		slog.Error("oauth/callback rotation replacement idempotency key invalid before revoke",
-			"error", err, "team_id", slacklog.Value(teamID), "key_id", keyID)
+			"error", err, "team_id", slacklog.Value(teamID), "key_id", slacklog.Value(keyID))
 		renderOAuthErrorPage(w, http.StatusInternalServerError, "Couldn't rotate qURL key",
 			"Slack could not build a safe qURL™ retry key for this workspace key identity. No key was revoked. Contact LayerV support to rotate this workspace key.")
 		return "", false
@@ -866,24 +866,24 @@ func confirmStoredKeyAlreadyRevoked(w http.ResponseWriter, cfg Config, accessTok
 		revoked, err := cfg.Minter.APIKeyRevoked(statusCtx, accessToken, keyID)
 		if err == nil && revoked {
 			slog.Warn("oauth/callback rotation old key was already revoked — continuing retry",
-				"team_id", slacklog.Value(teamID), "key_id", keyID)
+				"team_id", slacklog.Value(teamID), "key_id", slacklog.Value(keyID))
 			return true
 		}
 		if err != nil {
 			slog.Warn("oauth/callback rotation old-key revoke status check failed",
-				"error", err, "team_id", slacklog.Value(teamID), "key_id", keyID)
+				"error", err, "team_id", slacklog.Value(teamID), "key_id", slacklog.Value(keyID))
 			renderOAuthErrorPage(w, http.StatusBadGateway, "Couldn't rotate qURL key",
 				"qURL™ could not confirm whether the previous workspace key was already revoked. Run /qurl setup <email> with --rotate or --repoint again in a few minutes. If it keeps failing, please contact your qURL administrator.")
 			return false
 		}
 		slog.Warn("oauth/callback rotation old key not found and not confirmed revoked",
-			"team_id", slacklog.Value(teamID), "key_id", keyID)
+			"team_id", slacklog.Value(teamID), "key_id", slacklog.Value(keyID))
 		renderOAuthErrorPage(w, http.StatusConflict, "Couldn't rotate qURL key",
 			"The current workspace key could not be confirmed as revoked under this qURL™ account. A recent revoke may still be propagating, the stored key identity may be stale or deleted at qURL, or the key may belong to a different qURL account. Wait a minute, then sign in as the account that owns the existing key and run /qurl setup <email> with --rotate or --repoint again. If it keeps failing, rotate the workspace key from qURL account/API-key management or contact LayerV support.")
 		return false
 	}
 	slog.Warn("oauth/callback rotation old-key revoke failed",
-		"error", revokeErr, "team_id", slacklog.Value(teamID), "key_id", keyID)
+		"error", revokeErr, "team_id", slacklog.Value(teamID), "key_id", slacklog.Value(keyID))
 	renderOAuthErrorPage(w, http.StatusBadGateway, "Couldn't rotate qURL key",
 		"qURL™ could not revoke the previous workspace key. Run /qurl setup <email> with --rotate or --repoint again in a few minutes. If it keeps failing, please contact your qURL administrator.")
 	return false
@@ -936,7 +936,7 @@ func reuseStoredWorkspaceKey(w http.ResponseWriter, cfg Config, teamID string) (
 			}
 			if keyID != "" {
 				slog.Warn("oauth/callback invalid metadata-bearing workspace key requires explicit rotation",
-					"team_id", slacklog.Value(teamID), "key_id", keyID)
+					"team_id", slacklog.Value(teamID), "key_id", slacklog.Value(keyID))
 				renderOAuthErrorPage(w, http.StatusConflict, "qURL key needs rotation",
 					"The stored workspace key is no longer accepted by qURL™. It may have been revoked or deleted at qURL. Run /qurl setup <email> with --rotate or --repoint to recover safely; plain setup will not mint a separate replacement while Slack still has the old key identity.")
 				return "", false, false
@@ -1042,7 +1042,7 @@ func mintAndPersist(w http.ResponseWriter, cfg Config, accessToken, teamID, user
 	// storage is disabled (see SetAPIKeyWithMetadata).
 	if perr := cfg.Provider.SetInitialAPIKeyWithMetadata(persistCtx, teamID, apiKey, keyID, keyPrefix, qurlAccountID, userID); perr != nil {
 		if errors.Is(perr, auth.ErrWorkspaceAPIKeyConflict) {
-			slog.Info("oauth/callback another setup attempt stored the workspace key", "team_id", strings.ReplaceAll(strings.ReplaceAll(teamID, "\n", ""), "\r", ""), "key_id", keyID)
+			slog.Info("oauth/callback another setup attempt stored the workspace key", "team_id", strings.ReplaceAll(strings.ReplaceAll(teamID, "\n", ""), "\r", ""), "key_id", slacklog.Value(keyID))
 			if !minted.BindingBacked {
 				scheduleOrphanRevoke(cfg, accessToken, keyID, teamID)
 			}
@@ -1063,7 +1063,7 @@ func mintAndPersist(w http.ResponseWriter, cfg Config, accessToken, teamID, user
 				"operator_action", setupBindingPersistFailureOperatorAction)
 		} else {
 			slog.Error("oauth/callback persist failed — revoking legacy fallback key",
-				"error", perr, "team_id", slacklog.Value(teamID), "key_id", keyID)
+				"error", perr, "team_id", slacklog.Value(teamID), "key_id", slacklog.Value(keyID))
 			scheduleOrphanRevoke(cfg, accessToken, keyID, teamID)
 		}
 		renderOAuthErrorPage(w, http.StatusInternalServerError, "qURL setup did not finish",

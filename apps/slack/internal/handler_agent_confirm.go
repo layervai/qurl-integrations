@@ -518,7 +518,7 @@ func (h *Handler) processAgentConfirm(ctx context.Context, log *slog.Logger, pay
 	// channel, so this is near-always true. The load-bearing channel-scope
 	// enforcement is the token re-resolution against the click's channel at execute.
 	if payload.Channel.ID != pa.ChannelID {
-		log.Warn("agent confirm: channel mismatch", "click_channel", sanitizeLogValue(payload.Channel.ID), "action_channel", pa.ChannelID)
+		log.Warn("agent confirm: channel mismatch", "click_channel", sanitizeLogValue(payload.Channel.ID), "action_channel", sanitizeLogValue(pa.ChannelID))
 		_ = h.postResponse(log, responseURL, agentConfirmScopeMismatchReply)
 		return
 	}
@@ -544,7 +544,7 @@ func (h *Handler) processAgentConfirm(ctx context.Context, log *slog.Logger, pay
 	// (an abandoned card is reaped by the 10-min TTL anyway). pa.Asker=="" fails
 	// closed (an asker-less get can never match a real clicker).
 	if askerOnly(pa.Action) && (pa.Asker == "" || payload.User.ID != pa.Asker) {
-		log.Warn("agent confirm: non-asker click on a get card", "asker", pa.Asker, "clicker", sanitizeLogValue(payload.User.ID))
+		log.Warn("agent confirm: non-asker click on a get card", "asker", sanitizeLogValue(pa.Asker), "clicker", sanitizeLogValue(payload.User.ID))
 		_ = h.postResponse(log, responseURL, agentConfirmGetNotAskerReply)
 		return
 	}

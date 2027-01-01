@@ -255,7 +255,7 @@ func findActionByID(actions []interactionAction, actionID string) (interactionAc
 func blockActionIDs(actions []interactionAction) []string {
 	ids := make([]string, 0, len(actions))
 	for _, a := range actions {
-		ids = append(ids, a.ActionID)
+		ids = append(ids, sanitizeLogValue(a.ActionID))
 	}
 	return ids
 }

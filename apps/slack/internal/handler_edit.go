@@ -487,7 +487,7 @@ func (h *Handler) reconcileChannelAliases(ctx context.Context, log *slog.Logger,
 		case errors.Is(err, slackdata.ErrAliasAlreadyBound):
 			res.conflicts = append(res.conflicts, a)
 		case err != nil:
-			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: bind alias failed", "error", err, "alias", a, "resource_id", sanitizeLogValue(meta.ResourceID))
+			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: bind alias failed", "error", err, "alias", sanitizeLogValue(a), "resource_id", sanitizeLogValue(meta.ResourceID))
 			if reply := policyMutationReply(err); reply != "" {
 				res.hadError = true
 				res.policyError = reply
@@ -515,7 +515,7 @@ func (h *Handler) reconcileChannelAliases(ctx context.Context, log *slog.Logger,
 		case err == nil, errors.Is(err, slackdata.ErrAliasNotFound):
 			res.removed = append(res.removed, a)
 		default:
-			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: unbind alias failed", "error", err, "alias", a, "resource_id", sanitizeLogValue(meta.ResourceID))
+			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: unbind alias failed", "error", err, "alias", sanitizeLogValue(a), "resource_id", sanitizeLogValue(meta.ResourceID))
 			if reply := policyMutationReply(err); reply != "" {
 				res.hadError = true
 				res.policyError = reply
@@ -590,7 +590,7 @@ func (h *Handler) reconcileChannelExposure(ctx context.Context, log *slog.Logger
 			continue
 		}
 		if err := h.cfg.AdminStore.ExposeResourceToChannel(ctx, meta.TeamID, c, meta.ResourceID); err != nil {
-			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: expose channel failed", "error", err, "channel_id", c, "resource_id", sanitizeLogValue(meta.ResourceID))
+			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: expose channel failed", "error", err, "channel_id", sanitizeLogValue(c), "resource_id", sanitizeLogValue(meta.ResourceID))
 			if reply := policyMutationReply(err); reply != "" {
 				res.hadError = true
 				res.policyError = reply
@@ -610,7 +610,7 @@ func (h *Handler) reconcileChannelExposure(ctx context.Context, log *slog.Logger
 			continue
 		}
 		if err := h.cfg.AdminStore.RevokeResourceFromChannel(ctx, meta.TeamID, c, meta.ResourceID); err != nil {
-			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: revoke channel failed", "error", err, "channel_id", c, "resource_id", sanitizeLogValue(meta.ResourceID))
+			log.Log(ctx, storeErrorLogLevel(ctx, err, slog.LevelError), "tunnel edit: revoke channel failed", "error", err, "channel_id", sanitizeLogValue(c), "resource_id", sanitizeLogValue(meta.ResourceID))
 			if reply := policyMutationReply(err); reply != "" {
 				res.hadError = true
 				res.policyError = reply

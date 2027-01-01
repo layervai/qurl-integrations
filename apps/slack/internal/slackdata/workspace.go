@@ -1,8 +1,6 @@
 package slackdata
 
 import (
-	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
-
 	"context"
 	"crypto/rand"
 	"errors"
@@ -15,6 +13,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
 )
 
 // Attribute names on the workspace_mappings table. Mirror the schema

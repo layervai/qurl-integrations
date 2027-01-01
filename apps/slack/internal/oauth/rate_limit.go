@@ -1,8 +1,6 @@
 package oauth
 
 import (
-	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
-
 	"log/slog"
 	"math"
 	"net"
@@ -12,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
 )
 
 // In-memory buckets are per process. Multiple Slack OAuth replicas behind the

@@ -294,10 +294,10 @@ func (h *Handler) resolveAndResetTunnelDisplayName(ctx context.Context, log *slo
 	// connector slug can differ, so reset off the resolved resource, not id.
 	reset := defaultTunnelDisplayName(resource.Slug)
 	if _, err := c.UpdateResource(ctx, resource.ResourceID, &client.UpdateResourceInput{Description: &reset}); err != nil {
-		log.Error("unset-display-name update failed", "error", err, "team_id", sanitizeLogValue(teamID), "id", id, "resource_id", resource.ResourceID)
+		log.Error("unset-display-name update failed", "error", err, "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id), "resource_id", resource.ResourceID)
 		return sanitizeAPIError(err, "Failed to reset the Display Name")
 	}
-	slog.Info("tunnel display name reset", "team_id", sanitizeLogValue(teamID), "id", id, "resource_id", resource.ResourceID)
+	slog.Info("tunnel display name reset", "team_id", sanitizeLogValue(teamID), "id", sanitizeLogValue(id), "resource_id", resource.ResourceID)
 	return fmt.Sprintf("✅ Display Name reset for %s.", inlineCode(id))
 }
 

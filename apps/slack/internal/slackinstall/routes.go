@@ -8,8 +8,6 @@
 package slackinstall
 
 import (
-	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
-
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -28,6 +26,8 @@ import (
 
 	slackoauth "github.com/layervai/qurl-integrations/apps/slack/internal/oauth"
 	"github.com/layervai/qurl-integrations/shared/auth"
+
+	"github.com/layervai/qurl-integrations/apps/slack/internal/slacklog"
 )
 
 const (
