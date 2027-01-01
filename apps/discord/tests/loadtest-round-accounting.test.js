@@ -1,7 +1,10 @@
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+
+const fixtureDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'loadtest-round-accounting-'));
+afterAll(() => fs.rmSync(fixtureDir, { recursive: true, force: true }));
+
 
 const mockReUploadBuffer = jest.fn();
 const mockMintLinks = jest.fn();
@@ -21,7 +24,7 @@ const TOKENS = 10; // MINT_BATCH_SIZE, asserted against the export below.
 let tmpFile;
 
 beforeAll(() => {
-  tmpFile = path.join(os.tmpdir(), `loadtest-accounting-${process.pid}.bin`);
+  tmpFile = path.join(fixtureDir, `loadtest-accounting-${process.pid}.bin`);
   fs.writeFileSync(tmpFile, Buffer.alloc(64, 'A'));
 });
 

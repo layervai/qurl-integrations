@@ -66,7 +66,6 @@ jest.mock('../src/discord', () => ({
   sendDM: mockSendDM,
 }));
 
-const mockUploadToConnector = jest.fn();
 const mockDownloadAndUpload = jest.fn();
 const mockReUploadBuffer = jest.fn();
 const mockMintLinks = jest.fn();
@@ -76,7 +75,7 @@ jest.mock('../src/connector', () => ({
   reUploadBuffer: mockReUploadBuffer,
   mintLinks: mockMintLinks,
   uploadJsonToConnector: mockUploadJsonToConnector,
-  isAllowedSourceUrl: (url) => typeof url === 'string' && url.startsWith('https://cdn.discordapp.com'),
+  isAllowedSourceUrl: (url) => typeof url === 'string' && url.startsWith('https://cdn.discordapp.com/'),
 }));
 
 const mockCreateOneTimeLink = jest.fn();

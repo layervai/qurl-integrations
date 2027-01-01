@@ -132,9 +132,7 @@ crypto.randomUUID = jest.fn(() => 'mock-uuid-1234');
 
 const { commands, handleCommand, registerCommands, _test } = require('../src/commands');
 const {
-  isGoogleMapsURL, sanitizeFilename, sanitizeMessage,
-  isAllowedFileType, isOnCooldown, setCooldown, batchSettled, expiryToISO,
-  sendCooldowns, handleAddRecipients,
+  sendCooldowns,
 } = _test;
 
 const { makeInteraction: makeBaseInteraction } = require('./helpers/discord-mock');
@@ -436,7 +434,7 @@ describe('handleCommand — INTERACTION_HANDLED audit emission', () => {
         reply: jest.fn().mockRejectedValue(new Error('Missing Permissions')),
       })],
     ];
-    for (const [name, mkInteraction] of scenarios) {
+    for (const [, mkInteraction] of scenarios) {
       logger.audit.mockClear();
       await handleCommand(mkInteraction());
       const interactionCalls = logger.audit.mock.calls.filter(

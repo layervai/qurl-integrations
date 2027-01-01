@@ -80,7 +80,7 @@ jest.mock('../../src/connector', () => ({
   mintLinks: jest.fn(),
   detectWatermark: (...a) => mockDetectWatermark(...a),
   uploadJsonToConnector: jest.fn(),
-  isAllowedSourceUrl: (url) => typeof url === 'string' && url.startsWith('https://cdn.discordapp.com'),
+  isAllowedSourceUrl: (url) => typeof url === 'string' && url.startsWith('https://cdn.discordapp.com/'),
 }));
 
 jest.mock('../../src/qurl', () => ({

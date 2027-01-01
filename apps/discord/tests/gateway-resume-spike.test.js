@@ -1,12 +1,15 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const os = require('node:os');
+
+const fixtureDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'gateway-resume-spike-'));
+afterAll(() => fs.rmSync(fixtureDir, { recursive: true, force: true }));
+
 
 const { loadSession, persistSession, clearSession, classifyResult } = require('../scripts/gateway-resume-spike');
 
 function tempPath(name) {
-  return path.join(os.tmpdir(), `spike-test-${process.pid}-${Date.now()}-${name}.json`);
+  return path.join(fixtureDir, `spike-test-${process.pid}-${Date.now()}-${name}.json`);
 }
 
 afterEach(() => {

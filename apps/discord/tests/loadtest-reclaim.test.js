@@ -3,6 +3,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const fixtureDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'loadtest-reclaim-'));
+afterAll(() => fs.rmSync(fixtureDir, { recursive: true, force: true }));
+
+
 jest.mock('../src/qurl', () => ({
   createOneTimeLink: jest.fn(),
   deleteLink: jest.fn(),
@@ -29,14 +33,14 @@ const {
 let created = [];
 
 function tempLedger(contents) {
-  const p = path.join(os.tmpdir(), `loadtest-ledger-test-${process.pid}-${created.length}.jsonl`);
+  const p = path.join(fixtureDir, `loadtest-ledger-test-${process.pid}-${created.length}.jsonl`);
   fs.writeFileSync(p, contents);
   created.push(p);
   return p;
 }
 
 function absentLedgerPath(name) {
-  const p = path.join(os.tmpdir(), `loadtest-ledger-absent-${process.pid}-${name}.jsonl`);
+  const p = path.join(fixtureDir, `loadtest-ledger-absent-${process.pid}-${name}.jsonl`);
   created.push(p);
   return p;
 }
@@ -105,7 +109,7 @@ describe('readLedger', () => {
   });
 
   it('returns null for a path that does not exist', () => {
-    const missing = path.join(os.tmpdir(), `loadtest-ledger-absent-${process.pid}.jsonl`);
+    const missing = path.join(fixtureDir, `loadtest-ledger-absent-${process.pid}.jsonl`);
     expect(readLedger(missing)).toBeNull();
   });
 
@@ -219,8 +223,8 @@ describe('runRound ledgering', () => {
   }
 
   it('records the one parent shared by every batch', async () => {
-    const payload = path.join(os.tmpdir(), `loadtest-payload-${process.pid}.bin`);
-    const ledger = path.join(os.tmpdir(), `loadtest-round-ledger-${process.pid}.jsonl`);
+    const payload = path.join(fixtureDir, `loadtest-payload-${process.pid}.bin`);
+    const ledger = path.join(fixtureDir, `loadtest-round-ledger-${process.pid}.jsonl`);
     fs.writeFileSync(payload, 'x');
     created.push(payload, ledger);
 
@@ -243,7 +247,7 @@ describe('runRound ledgering', () => {
   });
 
   it('records the CRID, not the public key, for a location link', async () => {
-    const ledger = path.join(os.tmpdir(), `loadtest-location-ledger-${process.pid}.jsonl`);
+    const ledger = path.join(fixtureDir, `loadtest-location-ledger-${process.pid}.jsonl`);
     created.push(ledger);
     const { createOneTimeLink } = require('../src/qurl');
     createOneTimeLink.mockReset();
@@ -512,7 +516,7 @@ describe('reclaim', () => {
   });
 
   it('reports a missing ledger instead of a clean sweep', async () => {
-    const missing = path.join(os.tmpdir(), `loadtest-ledger-absent-${process.pid}-2.jsonl`);
+    const missing = path.join(fixtureDir, `loadtest-ledger-absent-${process.pid}-2.jsonl`);
     const result = await reclaim(missing);
     expect(result).toMatchObject({ missing: true });
     expect(deleteLink).not.toHaveBeenCalled();
