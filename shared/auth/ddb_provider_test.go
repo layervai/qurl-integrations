@@ -2527,3 +2527,16 @@ func TestDDBProviderInitialKeySaveIsConditional(t *testing.T) {
 		t.Fatal("explicit replacement must remain writable")
 	}
 }
+
+func TestAuditID(t *testing.T) {
+	for _, id := range []string{"", "T123ABC", "tenant_01-admin", strings.Repeat("a", 128)} {
+		if auditID(id) != id {
+			t.Error("valid audit ID changed")
+		}
+	}
+	for _, id := range []string{"T123\r\nforged", "A\x1b", "U\u2028X", "a=b", "a b", strings.Repeat("A", 129)} {
+		if auditID(id) != "[invalid-id]" {
+			t.Error("untrusted ID was not replaced")
+		}
+	}
+}
