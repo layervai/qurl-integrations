@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.18](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.17...discord-v0.2.18) (2027-01-02)
+
+
+### Bug Fixes
+
+* **discord:** require fresh signed webhook attempts ([#2291](https://github.com/layervai/qurl-integrations/issues/2291)) ([7f085cb](https://github.com/layervai/qurl-integrations/commit/7f085cb34cd79f0b33c3348cfda8ed6e50664deb))
+
 ## [0.2.17](https://github.com/layervai/qurl-integrations/compare/discord-v0.2.16...discord-v0.2.17) (2027-01-01)
 
 
