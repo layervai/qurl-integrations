@@ -149,6 +149,6 @@ tool golang.org/x/vuln/cmd/govulncheck
 // v1.0.12 retains tunnel TLS diagnostics and adds opt-in ML-DSA authentication.
 // Only a Connector that supplies a managed trust root activates the new protocol.
 // v1.0.13 lets the Connector request MPTCP for direct TCP tunnels.
-replace github.com/fatedier/frp => github.com/layervai/frp v1.0.13
+replace github.com/fatedier/frp => github.com/layervai/frp v1.0.14
 
 ignore node_modules
